@@ -38,7 +38,7 @@ public class Issue124CollectionsService {
         // CALL v_nums.trim(...)
         // CALL v_nums(...)
         vCnt = (long) (0L);
-        vAmt = -vAmt;
+        vAmt = (vAmt).negate();
         List<Map<String, Object>> _bulkResult_0 = issue124CollectionsMapper.selectEmp(pMode);
         for (Map<String, Object> _bulkRow : _bulkResult_0) {
             // TODO: BULK COLLECT extraction for vRectab requires manual implementation

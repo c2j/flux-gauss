@@ -51,7 +51,6 @@ public class Issue144WhileDateArithService {
             }
             return new java.text.SimpleDateFormat("yyyyMMdd").format(vSectionStartDay);
         }
-        return "";
     }
 
     // Source: issue_144_while_date_arith.prc_interest_by_amount (PROCEDURE) — issue_144_while_date_arith.sql:63-75

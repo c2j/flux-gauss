@@ -444,7 +444,7 @@ public class GaussCompleteExamplesService {
             }
         }
         // cursor p_cursor closed
-        pSummary.set(String.valueOf("Total: " + vCount + ", Senior: " + vSeniorCount + ", Avg Salary: " + (vTotal.divide((java.util.Objects.equals(vCount, 0) ? null : java.math.BigDecimal.valueOf(vCount)))).setScale((int)(2), java.math.RoundingMode.HALF_UP)));
+        pSummary.set(String.valueOf("Total: " + vCount + ", Senior: " + vSeniorCount + ", Avg Salary: ".toString().concat((vTotal.divide((java.util.Objects.equals(vCount, 0) ? null : java.math.BigDecimal.valueOf(vCount)))).setScale((int)(2), java.math.RoundingMode.HALF_UP).toString())));
     }
 
     // Source: pkg_cursor_lifecycle.proc_full_pipeline (PROCEDURE) — gauss_complete_examples.sql:785-794

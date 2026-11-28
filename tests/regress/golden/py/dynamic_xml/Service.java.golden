@@ -16,13 +16,19 @@ public class DynamicXmlService {
     public DynamicXmlService(DynamicXmlMapper dynamicXmlMapper) {
         this.dynamicXmlMapper = dynamicXmlMapper;
     }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        return Integer.parseInt(String.valueOf(v));
+    }
     // Source: pkg_dynamic_xml.proc_conditional_query (PROCEDURE) — pkg_dynamic_xml.sql:47-78
     public void procConditionalQuery(String pTableName, String pWhereClause, String pOrderBy, Integer pLimit) {
         String vSql = null;
         Integer vCount = 0;
         // CALL DBE_OUTPUT.PRINT_LINE(...)
         dynamicXmlMapper.selectProcConditionalQuery(pWhereClause, pOrderBy, pLimit);
-        vCount = dynamicXmlMapper.selectAuditLogCount(pTableName, pWhereClause, pOrderBy, pLimit);
+        vCount = _toInteger(dynamicXmlMapper.selectAuditLogCount(pTableName, pWhereClause, pOrderBy, pLimit));
         if (vCount == null) vCount = 0;
     }
 

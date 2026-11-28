@@ -26,6 +26,12 @@ public class Issue3435DtoNamingService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         return new java.math.BigDecimal(String.valueOf(v));
     }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        return Integer.parseInt(String.valueOf(v));
+    }
     // Source: pkg_issue34_order.proc_create_order (PROCEDURE) — issue_34_35_dto_naming.sql:71-114
     @Transactional
     public void procCreateOrder(String pCustomerName, String pProductCode, Integer pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<java.math.BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {
@@ -54,7 +60,7 @@ public class Issue3435DtoNamingService {
         pOrderCount.set(null);
         pTotalRevenue.set(null);
         pAvgAmount.set(null);
-        pOrderCount.set(((Number) issue3435DtoNamingMapper.selectTIssue34OrderCount(pStatus, pMinAmount)).intValue());
+        pOrderCount.set(((Number) _toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount(pStatus, pMinAmount))).intValue());
         pTotalRevenue.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderSumTotalAmount(pStatus, pMinAmount)));
         pAvgAmount.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderAvgTotalAmount(pStatus, pMinAmount)));
     }
@@ -67,7 +73,7 @@ public class Issue3435DtoNamingService {
         pRowsUpdated.set(null);
         pOldStatus.set(String.valueOf(issue3435DtoNamingMapper.selectTIssue34Order(pOrderId, pNewStatus, pUpdatedBy)));
         _sqlRowCount = issue3435DtoNamingMapper.updateTIssue34Order(pOrderId, pNewStatus, pUpdatedBy);
-        pRowsUpdated.set(((Number) issue3435DtoNamingMapper.selectTIssue34OrderCount_1(pOrderId, pNewStatus, pUpdatedBy)).intValue());
+        pRowsUpdated.set(((Number) _toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount_1(pOrderId, pNewStatus, pUpdatedBy))).intValue());
         _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34OrderLog_1(pOrderId, pNewStatus, pUpdatedBy);
     }
 }

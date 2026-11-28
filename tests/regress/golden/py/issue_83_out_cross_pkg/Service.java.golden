@@ -34,7 +34,7 @@ public class Issue83OutCrossPkgService {
         Long vRows = 0L;
         Long vMonths = 0L;
         // CALL pkg_callee.build_incremental(...)
-        if (vRows.compareTo(Long.valueOf(0)) > 0) {
+        if (vRows > 0) {
         }
         // CALL pkg_callee.plan_increment(...)
     }
