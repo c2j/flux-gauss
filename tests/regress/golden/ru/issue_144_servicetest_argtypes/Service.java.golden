@@ -1,0 +1,39 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ServicetestArgtypesMapper;
+import java.math.BigDecimal;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_servicetest_argtypes.sql
+public class Issue144ServicetestArgtypesService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ServicetestArgtypesService.class);
+
+    private final Issue144ServicetestArgtypesMapper issue144ServicetestArgtypesMapper;
+
+    public Issue144ServicetestArgtypesService(Issue144ServicetestArgtypesMapper issue144ServicetestArgtypesMapper) {
+        this.issue144ServicetestArgtypesMapper = issue144ServicetestArgtypesMapper;
+    }
+
+    // Source: issue_144_servicetest_argtypes.prc_argtypes_defaults (PROCEDURE) — {FIXTURES_ROOT}/issue_144_servicetest_argtypes.sql:25-44
+    @Transactional
+    public void prcArgtypesDefaults(int pCnt, long pParDay, long pParKind, long pRate, double pAmt, java.math.BigDecimal pDec, String pFlag, AtomicReference<String> pResult) {
+        String __SQLERRM__ = "";
+        int __SQLCODE__ = 0;
+        Long vCnt = ((Number)(0L)).longValue();
+        try {
+            vCnt = pCnt + pParDay + pParKind;
+            issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(pCnt,  pParDay,  pParKind,  pRate,  pAmt,  pDec,  pFlag,  vCnt);
+            pResult.set("ok");
+        } catch (Exception __e1) {
+            __SQLERRM__ = __e1.getMessage();
+            __SQLCODE__ = -1;
+            pResult.set("err");
+        }
+    }
+}

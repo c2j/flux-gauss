@@ -1,0 +1,43 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ServicetestArgtypesMapper;
+import com.example.demo.service.Issue144ServicetestArgtypesService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_144_servicetest_argtypes.sql
+class Issue144ServicetestArgtypesServiceTest {
+
+    @Mock
+    private Issue144ServicetestArgtypesMapper issue144ServicetestArgtypesMapper;
+
+    @InjectMocks
+    private Issue144ServicetestArgtypesService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcArgtypesDefaults_success() {
+        Integer pCnt = 1;
+        Long pParDay = 100L;
+        Long pParKind = 100L;
+        Long pRate = 100L;
+        Double pAmt = 1.0d;
+        java.math.BigDecimal pDec = new java.math.BigDecimal("99.99");
+        String pFlag = "1";
+        AtomicReference<String> pResultRef = new AtomicReference<>(null);
+        when(issue144ServicetestArgtypesMapper.insertTIssue144Argtypes((Integer) any(), (Long) any(), (Long) any(), (Long) any(), (Object) any(), (java.math.BigDecimal) any(), (String) any(), (Long) any())).thenReturn(1);
+        service.prcArgtypesDefaults(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, pResultRef);
+        verify(issue144ServicetestArgtypesMapper, atLeast(0)).insertTIssue144Argtypes((Integer) any(), (Long) any(), (Long) any(), (Long) any(), (Object) any(), (java.math.BigDecimal) any(), (String) any(), (Long) any());
+    }
+}
