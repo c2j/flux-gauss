@@ -1,0 +1,11 @@
+package com.example.demo.mapper;
+
+import java.math.BigDecimal;
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue144ServicetestArgtypesMapper {
+
+    // {FIXTURES_ROOT}/issue_144_servicetest_argtypes.sql:25 — issue_144_servicetest_argtypes.prc_argtypes_defaults
+    int insertTIssue144Argtypes(@Param("pCnt") Integer pCnt, @Param("pParDay") Long pParDay, @Param("pParKind") Long pParKind, @Param("pRate") Long pRate, @Param("pAmt") Double pAmt, @Param("pDec") java.math.BigDecimal pDec, @Param("pFlag") String pFlag, @Param("vCnt") Long vCnt);
+}

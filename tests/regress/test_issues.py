@@ -1493,12 +1493,13 @@ class TestIssue83_OutCrossPkgCall:
 
     def test_cross_pkg_out_args_pass_reference_not_get(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
-        # 同文件同 schema 包合并为 1 个 Service（#70 行为），caller 过程落入 CalleeService
+        # 同文件同 schema 包合并为 1 个 Service（#70 行为），caller 过程落入 CalleeService；
+        # 合并后同服务内调用渲染为 this.f(...)（#144 batch6b，同 rust 009 merge_file_packages）
         svc = _read_generated(out_dir, "src/main/java/com/example/demo/service/CalleeService.java")
-        assert "calleeService.buildIncremental(pRunId, vRows, vMonths);" in svc, (
+        assert "this.buildIncremental(pRunId, vRows, vMonths);" in svc, (
             f"OUT args must pass the AtomicReference itself, got:\n{svc[:1500]}"
         )
-        assert "calleeService.planIncrement(\"x\", vRows, vMonths);" in svc, (
+        assert "this.planIncrement(\"x\", vRows, vMonths);" in svc, (
             f"OUT args must pass the AtomicReference itself, got:\n{svc[:1500]}"
         )
 
@@ -1513,8 +1514,9 @@ class TestIssue103_HandlerCallArgs:
     def test_handler_cross_pkg_calls_keep_all_args(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, "src/main/java/com/example/demo/service/CalleeService.java")
-        assert "calleeService.simpleLog(pX);" in svc, f"handler 1-arg call missing:\n{svc[:1500]}"
-        assert "calleeService.simpleLog(pX, \"detail\");" in svc, (
+        # 同源文件多包合并进同一 Service → this.f(...)（#144 batch6b）
+        assert "this.simpleLog(pX);" in svc, f"handler 1-arg call missing:\n{svc[:1500]}"
+        assert "this.simpleLog(pX, \"detail\");" in svc, (
             f"handler 2-arg call must keep both args:\n{svc[:1500]}"
         )
 
