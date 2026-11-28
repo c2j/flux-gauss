@@ -26,7 +26,7 @@ public class Issue72StringToNumberService {
         vFlag = "1";
         vCount = (long) (Long.parseLong(vFlag));
         vAmt = (long) (((vFlag != null ? Double.parseDouble(String.valueOf(vFlag)) : 0.0d) * (0.5d)));
-        if (vCount.compareTo(Long.valueOf(0)) > 0) {
+        if (vCount > 0) {
             pOSucceed.set("0");
         }
     }
@@ -40,7 +40,7 @@ public class Issue72StringToNumberService {
         vStr = "abc";
         vLen = (long) (String.valueOf(pIn).length());
         vNext = (long) (String.valueOf(vStr).length() + 1);
-        if (vLen.compareTo(Long.valueOf(0)) > 0 && vNext.compareTo(Long.valueOf(0)) > 0) {
+        if (vLen > 0 && vNext > 0) {
             pOSucceed.set("0");
         }
     }

@@ -49,7 +49,7 @@ public class Issue144ComparetoNumService {
         if (new java.math.BigDecimal(vTxt).compareTo(new java.math.BigDecimal("3")) >= 0) {
             vFlag = true;
         }
-        if (new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(vNum)) < 0) {
+        if (new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(String.valueOf(vNum))) < 0) {
             vFlag = true;
         }
     }

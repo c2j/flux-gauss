@@ -18,6 +18,12 @@ public class Issue48LongComparetoStringService {
     public Issue48LongComparetoStringService(Issue48LongComparetoStringMapper issue48LongComparetoStringMapper) {
         this.issue48LongComparetoStringMapper = issue48LongComparetoStringMapper;
     }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        return Integer.parseInt(String.valueOf(v));
+    }
     // Source: pkg_issue48_compare.proc_check_pro_id (PROCEDURE) — issue_48_long_compareto_string.sql:51-75
     public void procCheckProId(Long pProId, AtomicReference<String> pResult) {
         Long vProId = 0L;
@@ -31,7 +37,7 @@ public class Issue48LongComparetoStringService {
         } else {
             pResult.set("NO_MATCH");
         }
-        vCount = issue48LongComparetoStringMapper.selectDualCount(pProId);
+        vCount = _toInteger(issue48LongComparetoStringMapper.selectDualCount(pProId));
         if (vCount == null) vCount = 0;
         if (java.util.Objects.equals(vCount, 0)) {
             pResult.set(String.valueOf(String.valueOf(pResult.get()).concat(String.valueOf("_ZERO"))));
@@ -45,7 +51,7 @@ public class Issue48LongComparetoStringService {
             pLabel.set("ZERO");
         } else if (java.util.Objects.equals(pCount, 100L)) {
             pLabel.set("HUNDRED");
-        } else if (pCount.compareTo(Long.valueOf(1000)) > 0) {
+        } else if (pCount > 1000) {
             pLabel.set("LARGE");
         } else {
             pLabel.set("OTHER");

@@ -195,7 +195,9 @@ class TestCoerceTypeIdentity:
         assert fg._coerce_type("x", "Integer", "Integer") == "x"
 
     def test_object_source_returns_expr(self):
-        assert fg._coerce_type("x", "Object", "Integer") == "x"
+        # #144 batch5f: Object→Integer 裸透传是编译错误，改走 _toInteger
+        # helper（Object 形参收原始值装箱，helper 内 Number/parse 分派）。
+        assert fg._coerce_type("x", "Object", "Integer") == "_toInteger(x)"
 
     def test_object_target_returns_expr(self):
         assert fg._coerce_type("x", "Integer", "Object") == "x"

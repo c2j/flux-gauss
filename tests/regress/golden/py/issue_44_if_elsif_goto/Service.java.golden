@@ -25,6 +25,12 @@ public class Issue44IfElsifGotoService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         return new java.math.BigDecimal(String.valueOf(v));
     }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        return Integer.parseInt(String.valueOf(v));
+    }
     // Source: pkg_issue44_bugs.proc_dynamic_sql_if_else (PROCEDURE) — issue_44_if_elsif_goto.sql:56-95
     public void procDynamicSqlIfElse(String pStatus, String pDate, AtomicReference<String> pResult) {
         String vSql = null;
@@ -38,7 +44,7 @@ public class Issue44IfElsifGotoService {
         if (pDate != null) {
             vSql = vSql + " AND created_at >= TO_DATE('" + pDate + "', 'YYYYMMDD')";
         }
-        vCount = issue44IfElsifGotoMapper.selectTIssue44OrdersCount(pStatus, pDate);
+        vCount = _toInteger(issue44IfElsifGotoMapper.selectTIssue44OrdersCount(pStatus, pDate));
         if (vCount == null) vCount = 0;
         if (vCount > 0) {
             vName = String.valueOf(issue44IfElsifGotoMapper.selectTIssue44Orders(pStatus, pDate));
