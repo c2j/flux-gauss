@@ -17414,7 +17414,21 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
                     return f"new java.math.BigDecimal(\"{dv}\")"
                 if "string" in lower_jt:
                     return f'"{dv}"'
-                return dv
+                # #144 batch6: a bare numeric literal only compiles where the
+                # target accepts it (int/Integer, or widening to double/float).
+                # Boxed Long/Double/Float and non-numeric types need a typed
+                # rendering — `Long p = 0;` fails testCompile.
+                _jt = param.java_type
+                _is_int_lit = "." not in dv
+                if _jt in ("Long", "long"):
+                    return dv + "L" if _is_int_lit else _default_test_value(_jt, jn, pkg=pkg)
+                if _jt in ("Integer", "int", "Short", "short", "Byte", "byte"):
+                    return dv if _is_int_lit else _default_test_value(_jt, jn, pkg=pkg)
+                if _jt in ("Double", "double"):
+                    return (dv if not _is_int_lit else dv + ".0") + "d"
+                if _jt in ("Float", "float"):
+                    return (dv if not _is_int_lit else dv + ".0") + "f"
+                return _default_test_value(_jt, jn, pkg=pkg)
     # 4. Fallback
     return _default_test_value(param.java_type, jn, pkg=pkg)
 
