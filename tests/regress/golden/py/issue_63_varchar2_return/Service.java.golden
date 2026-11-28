@@ -30,8 +30,8 @@ public class Issue63Varchar2ReturnService {
             _row = issue63Varchar2ReturnMapper.selectTIssue63Fund(pIDate, pIPriceDate, pISecurityId);
             if (_row == null) _row = java.util.Collections.emptyMap();
             _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
-            vMarketPrice = (_row.get("market_price") != null ? String.valueOf(_row.get("market_price")) : "");
-            vBonusValue = (_row.get("bonus_value") != null ? String.valueOf(_row.get("bonus_value")) : "");
+            vMarketPrice = String.valueOf((_row.get("market_price") != null ? String.valueOf(_row.get("market_price")) : ""));
+            vBonusValue = String.valueOf((_row.get("bonus_value") != null ? String.valueOf(_row.get("bonus_value")) : ""));
         } catch (Exception e) { // OTHERS
             // WHEN OTHERS
             vMarketPrice = "0";
