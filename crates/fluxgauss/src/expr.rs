@@ -1300,8 +1300,25 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
 
 fn infer_arg_type_from_expr(expr: &str, proc: &ProcedureInfo) -> &'static str {
     let trimmed = expr.trim();
-    if let Some(ty) = proc.local_vars.get(&trimmed.to_lowercase()) {
-        return match ty.as_str() {
+    // Issue #144 batch5 (Python `_lookup_var_type` parameters fallback 对偶):
+    // SELECT INTO / mapper targets are often IN/OUT params, not locals —
+    // without this fallback an Object→String/Long coercion decision is missed.
+    let name_l = trimmed.to_lowercase();
+    // Python `_lookup_var_type` 对偶：声明键保留 SQL 原始大小写，
+    // 引用可能是另一种大小写 —— 逐一比较而非精确 get；形参查
+    // name 与 snake_to_camel(name) 两种形态（Python 的 java_name）。
+    let ty =
+        proc.local_vars.iter().find(|(vn, _)| vn.to_lowercase() == name_l).map(|(_, vt)| vt.as_str()).or_else(|| {
+            proc.parameters
+                .iter()
+                .find(|p| {
+                    p.name.eq_ignore_ascii_case(trimmed)
+                        || crate::naming::snake_to_camel(&p.name).eq_ignore_ascii_case(trimmed)
+                })
+                .map(|p| p.java_type.as_str())
+        });
+    if let Some(ty) = ty {
+        return match ty {
             "int" | "long" | "Integer" | "Long" => "long",
             "String" => "String",
             t if t.contains("BigDecimal") => "BigDecimal",
