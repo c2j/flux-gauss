@@ -10,7 +10,7 @@
 
     <!-- Source: {FIXTURES_ROOT}/issue_144_chain_loop_field.sql:21-61 — pkg_issue144cols.prc_move_cols.insertPrcMoveCols -->
     <insert id="insertPrcMoveCols">
-        insert into ${vTargetTable}(${vColumns}) select ${vColumns} from ${vSourceTable} where INST_NUM = #{pIInstNum} AND INST_DATA_DATE = #{pIDataDate}${vSqlDiff}
+        insert into ${vTargetTable}(${vColumns}) select ${vColumns} from ${vSourceTable} where INST_NUM = #{pIInstNum, jdbcType=NUMERIC, javaType=Long} AND INST_DATA_DATE = #{pIDataDate, jdbcType=VARCHAR, javaType=String}${vSqlDiff}
     </insert>
 
 </mapper>

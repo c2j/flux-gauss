@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::AppConfig;
 use crate::context::AnalysisContext;
@@ -474,6 +474,8 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
                         &sql_file.to_string_lossy(),
                         &base_package,
                     );
+                    let mut result = result;
+                    merge_file_packages(&mut result, sql_file, &mut skipped);
                     let package_names: Vec<String> =
                         result.packages.iter().map(|pkg| pkg.package_name.clone()).collect();
                     let java_package = result.packages.first().map(|pkg| pkg.java_package.as_str()).unwrap_or("");
@@ -530,8 +532,9 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
             let _ = incremental.save_cached_ast(sql_file, &json);
         }
 
-        let result =
+        let mut result =
             crate::extract::extract_from_parse_output(&parse_output, &sql_file.to_string_lossy(), &base_package);
+        merge_file_packages(&mut result, sql_file, &mut skipped);
         let package_names: Vec<String> = result.packages.iter().map(|pkg| pkg.package_name.clone()).collect();
         let java_package = result.packages.first().map(|pkg| pkg.java_package.as_str()).unwrap_or("");
         let _ = incremental.update_file_packages(sql_file, &package_names, java_package);
@@ -586,6 +589,45 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
     }
 
     ParsedPackages { packages, summaries, warnings, skipped, errors, filter_dropped: Vec::new() }
+}
+
+/// Issue #144 P0 (Python parity): one source file yields ONE PackageInfo —
+/// all PACKAGE/PROCEDURE declarations in the file merge into a single
+/// Service/Mapper/Test. `package_name` follows Python's rule: the first
+/// extracted procedure's `package`, falling back to the file stem. Each
+/// ProcedureInfo keeps its own `package` so qualified call resolution still
+/// sees the original package qualifier.
+fn merge_file_packages(result: &mut crate::extract::ExtractionResult, sql_file: &Path, skipped: &mut Vec<SkippedItem>) {
+    if result.packages.len() <= 1 {
+        return;
+    }
+    // Python `procedures[0]` = 文件内按语句序的第一个过程；用
+    // source_start_line 取同一序位（包 flush 顺序不一定等于语句序）。
+    let first_proc_package = result
+        .packages
+        .iter()
+        .flat_map(|pkg| pkg.procedures.iter())
+        .min_by_key(|p| p.source_start_line)
+        .map(|p| p.package.clone())
+        .unwrap_or_default();
+    let merged_name = if first_proc_package.is_empty() {
+        sql_file.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown").to_string()
+    } else {
+        first_proc_package
+    };
+    let mut merged = result.packages.remove(0);
+    merged.package_name = merged_name.clone();
+    for pkg in result.packages.drain(..) {
+        merge_package_info(&mut merged, pkg, skipped);
+    }
+    // 合并后 proc.package 统一为所属 PackageInfo 名：限定调用
+    // `pkg_x.f()` 命中合并包名时 `is_self_call` 判定为 `this.`（同文件
+    // 兄弟包调用在单 Service 语义下本就是自调用）；原始限定名仍保留在
+    // proc.name / proc.source_file 中供注释与过滤使用。
+    for proc in &mut merged.procedures {
+        proc.package = merged_name.clone();
+    }
+    result.packages = vec![merged];
 }
 
 fn merge_package_info(existing: &mut PackageInfo, incoming: PackageInfo, skipped: &mut Vec<SkippedItem>) {

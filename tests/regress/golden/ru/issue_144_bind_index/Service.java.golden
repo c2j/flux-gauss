@@ -35,9 +35,9 @@ public class Issue144BindIndexService {
         }
         vSql = vSql.replace(":element_name", "col_a as \"A\"");
         if (java.util.Objects.equals(vParaNum, 1L)) {
-            issue144BindIndexMapper.selectPrcBindIndex(pSeqno,  pFundId,  vCol, 0);
+            issue144BindIndexMapper.selectPrcBindIndex(pSeqno,  pFundId);
         } else {
-            issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno,  pFundId,  vCol, 0);
+            issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno,  pFundId);
         }
     }
 }

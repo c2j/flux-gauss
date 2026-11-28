@@ -461,6 +461,46 @@ pub(crate) fn resolve_var_java_type(expr: &str, proc: &ProcedureInfo) -> Option<
     None
 }
 
+/// Issue #144 batch4c (Python `_inner_type_is_string` 对偶): carrier/声明
+/// 内层类型是否 String-ish。裸子串 "String" 会误中 `Map<String, Object>`。
+pub(crate) fn inner_type_is_string(inner_type: &str) -> bool {
+    let t = inner_type.trim();
+    t.contains("String") && !t.contains('<')
+}
+
+/// Issue #144 batch4c (Python `_todo_stub_typed` 对偶): 未解析函数 stub
+/// （`/* TOBEFIX/TODO: implement … */ null`）按目标内层类型换类型保真空值，
+/// 保留注释本体 —— 裸 null 在 `AtomicReference<>` 菱形推断下无法定型。
+pub(crate) fn todo_stub_typed(expr: &str, inner_type: &str) -> String {
+    let t = inner_type.trim();
+    if t.is_empty() {
+        return expr.to_string();
+    }
+    if inner_type_is_string(t) {
+        let e = expr.trim_start();
+        return if e.starts_with("String.valueOf(") { expr.to_string() } else { format!("String.valueOf({})", expr) };
+    }
+    let stub = if t.starts_with("Map<") || t.starts_with("java.util.Map") {
+        "new java.util.HashMap<>()".to_string()
+    } else if t.starts_with("List<") || t.starts_with("java.util.List") || t.starts_with("java.util.ArrayList") {
+        "new java.util.ArrayList<>()".to_string()
+    } else if t.starts_with("Set<") || t.starts_with("java.util.Set") {
+        "new java.util.HashSet<>()".to_string()
+    } else if t == "Object" || matches!(t, "long" | "int" | "double" | "float" | "boolean" | "char" | "byte" | "short")
+    {
+        return expr.to_string();
+    } else {
+        format!("({}) null", t)
+    };
+    let trimmed = expr.trim_end();
+    if trimmed.ends_with("null") {
+        if let Some(idx) = trimmed.rfind("null") {
+            return format!("{}{}", &trimmed[..idx], stub);
+        }
+    }
+    format!("{} {}", expr, stub)
+}
+
 /// True when the expression is a single unqualified variable reference, i.e. the
 /// only shape for which `resolve_var_java_type` describes the EXPRESSION rather
 /// than merely its receiver.
@@ -1157,7 +1197,15 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
         } else {
             trimmed.to_string()
         };
-        return format!("new java.util.concurrent.atomic.AtomicReference<>({})", wrapped);
+        // Issue #144 batch4c (Python `_plan_out_arg` fallback 对偶): 显式类型
+        // 参数 `new AtomicReference<T>(…)` 替代菱形推断；TODO-stub 结尾 null
+        // 按内层类型保真（`_todo_stub_typed`）。
+        let wrapped = if (wrapped.contains("TOBEFIX") || wrapped.contains("TODO: implement")) && !inner.is_empty() {
+            todo_stub_typed(&wrapped, &inner)
+        } else {
+            wrapped
+        };
+        return format!("new java.util.concurrent.atomic.AtomicReference<{}>({})", inner, wrapped);
     }
 
     // Optional<Integer>-or-null producers (array_position/array_length):
@@ -1422,7 +1470,16 @@ fn promote_or_pass_through_arg(a: &str, java_type: &str, proc: &ProcedureInfo) -
     if let Some(inner) = caller_inner {
         if inner != java_type {
             let coerced = coerce_arg_to_type(&format!("{}.get()", a), java_type, proc);
-            return format!("new java.util.concurrent.atomic.AtomicReference<>({})", coerced);
+            // Issue #144 batch4c: 显式类型参数 + TODO-stub 类型保真
+            // (Python `_plan_out_arg` fallback 对偶)。
+            let slot_inner = java_type.trim_start_matches("AtomicReference<").trim_end_matches('>').trim().to_string();
+            let coerced =
+                if (coerced.contains("TOBEFIX") || coerced.contains("TODO: implement")) && !slot_inner.is_empty() {
+                    todo_stub_typed(&coerced, &slot_inner)
+                } else {
+                    coerced
+                };
+            return format!("new java.util.concurrent.atomic.AtomicReference<{}>({})", slot_inner, coerced);
         }
         return a.to_string();
     }
@@ -3019,6 +3076,11 @@ fn binary_op_to_java(
             if is_nullish_java_expr(strip_outer_parens(&l)) || is_nullish_java_expr(strip_outer_parens(&r)) {
                 return null_comparison_result(&l, &r);
             }
+            // Issue #144 batch4d: String×数值 / BigDecimal compareTo 适配
+            // (Python `_str_expr_num_compare` + is_bd 对偶)，先于 batch4a/级联。
+            if let Some(c) = batch4d_compare_fix(&l, &r, left, right, proc, "=") {
+                return c;
+            }
             // Issue #144 batch4a: numeric-vs-String `=` → numeric comparison
             // (Python `_num_str_equality_fix` 对偶).
             if let Some((nl, nr)) = num_str_equality_fix(&l, &r, left, right, proc) {
@@ -3065,6 +3127,10 @@ fn binary_op_to_java(
             // `IF p != NULL` run unconditionally; wrong).
             if is_nullish_java_expr(strip_outer_parens(&l)) || is_nullish_java_expr(strip_outer_parens(&r)) {
                 return null_comparison_result(&l, &r);
+            }
+            // Issue #144 batch4d: String×数值 / BigDecimal compareTo 适配。
+            if let Some(c) = batch4d_compare_fix(&l, &r, left, right, proc, op) {
+                return c;
             }
             // Issue #144 batch4a: numeric-vs-String `<>` → numeric comparison.
             if let Some((nl, nr)) = num_str_equality_fix(&l, &r, left, right, proc) {
@@ -3122,6 +3188,11 @@ fn binary_op_to_java(
             if l_null || r_null {
                 // Ordering vs SQL NULL is UNKNOWN — never true (F5).
                 return null_comparison_result(&l, &r);
+            }
+            // Issue #144 batch4d: String×数值直比 / BigDecimal compareTo /
+            // 数字字符串字面量 BigDecimal（Python batch4d 三分支对偶）。
+            if let Some(c) = batch4d_compare_fix(&l, &r, left, right, proc, op) {
+                return c;
             }
             let l_is_str = looks_string_expr(&l, proc);
             let r_is_str = looks_string_expr(&r, proc);
@@ -4993,6 +5064,162 @@ fn num_str_equality_fix(
     None
 }
 
+// ── Issue #144 batch4d: compareTo/比较 数值适配（Python `_str_expr_num_compare`
+// + is_bd String→BigDecimal + Issue#40 数字字符串字面量 BigDecimal 对偶）──
+
+/// 操作数的声明 Java 类型：字符串字面量 → "String"；其余经
+/// `resolve_var_java_type`（局部/参数/包变量）；不可解析 → ""。
+fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &ProcedureInfo) -> String {
+    use ogsql_parser::ast::{Expr, Literal};
+    if matches!(ast, Expr::Literal(Literal::String(_))) {
+        return "String".to_string();
+    }
+    resolve_var_java_type(java, proc).unwrap_or_default()
+}
+
+fn batch4d_ast_is_numeric_literal(e: &ogsql_parser::ast::Expr) -> bool {
+    use ogsql_parser::ast::{Expr, Literal};
+    matches!(e, Expr::Literal(Literal::Integer(_) | Literal::Float(_)))
+}
+
+fn batch4d_ast_is_numeric_string_literal(e: &ogsql_parser::ast::Expr) -> bool {
+    use ogsql_parser::ast::{Expr, Literal};
+    matches!(e, Expr::Literal(Literal::String(s)) if s.trim().parse::<f64>().is_ok())
+}
+
+fn batch4d_ast_is_func_or_colref(e: &ogsql_parser::ast::Expr) -> bool {
+    use ogsql_parser::ast::Expr;
+    matches!(e, Expr::FunctionCall { .. } | Expr::ColumnRef(_) | Expr::ColumnRefOuterJoin(_))
+}
+
+/// String →  boxed 数值类型（`_coerce_type` String→numeric 对偶；
+/// `""`/`''` → null，避免 parseXxx("") 运行时 NumberFormatException）。
+fn batch4d_coerce_string_to_num(expr: &str, boxed: &str) -> String {
+    let e = expr.trim();
+    if e == "\"\"" || e == "''" {
+        return "null".to_string();
+    }
+    match boxed {
+        "Integer" => format!("Integer.parseInt({})", expr),
+        "Long" => format!("Long.parseLong({})", expr),
+        "Double" => format!("Double.parseDouble({})", expr),
+        "Float" => format!("Float.parseFloat({})", expr),
+        "java.math.BigDecimal" => format!("new java.math.BigDecimal({})", expr),
+        _ => expr.to_string(),
+    }
+}
+
+/// is_bd 分支的单侧操作数（Python 11471-11486 对偶）：数值/Integer 字面量
+/// 与 Integer/int 类型 → `BigDecimal.valueOf`；String 类型 → `new BigDecimal`。
+fn batch4d_bd_operand(java: &str, ast: &ogsql_parser::ast::Expr, ty: &str) -> String {
+    // Python 仅覆盖 Integer/int → valueOf；Long/Double/Float 裸传会产生
+    // compareTo(Long) 编译错误，这里一并走 valueOf（编译安全，语义等价）。
+    let numeric_ty = matches!(ty, "Integer" | "int" | "Long" | "long" | "Double" | "double" | "Float" | "float");
+    if (batch4d_ast_is_numeric_literal(ast) || numeric_ty) && !java.contains("BigDecimal") {
+        return format!("java.math.BigDecimal.valueOf({})", java);
+    }
+    if ty == "String" {
+        let e = if java.contains(".get(") { format!("String.valueOf({})", java) } else { java.to_string() };
+        return format!("new java.math.BigDecimal({})", e);
+    }
+    java.to_string()
+}
+
+/// 比较运算前置修正：返回 Some(完整比较表达式) 时调用方直接返回。
+/// 覆盖 Python batch4d 三类形态，均先于既有 is_str/is_bd/Objects.equals 级联。
+fn batch4d_compare_fix(
+    l: &str,
+    r: &str,
+    left: &ogsql_parser::ast::Expr,
+    right: &ogsql_parser::ast::Expr,
+    proc: &ProcedureInfo,
+    op: &str,
+) -> Option<String> {
+    if !matches!(op, ">" | "<" | ">=" | "<=" | "=" | "<>" | "!=") {
+        return None;
+    }
+    let lt = batch4d_operand_type(left, l, proc);
+    let rt = batch4d_operand_type(right, r, proc);
+    let is_bd = lt.contains("BigDecimal") || rt.contains("BigDecimal");
+    let cmp_map = match op {
+        "<" => "<",
+        ">" => ">",
+        "<=" => "<=",
+        ">=" => ">=",
+        "=" | "==" => "==",
+        "<>" | "!=" => "!=",
+        _ => return None,
+    };
+
+    // 1) `_str_expr_num_compare`: String × 非 BigDecimal 数值类型 →
+    //    String 侧 parseXxx 后按操作符直比（= / <> 同样覆盖）。
+    if lt != rt && !is_bd {
+        let cand = if lt == "String" {
+            Some((true, rt.as_str()))
+        } else if rt == "String" {
+            Some((false, lt.as_str()))
+        } else {
+            None
+        };
+        if let Some((str_left, num_type)) = cand {
+            if matches!(num_type, "Integer" | "int" | "Long" | "long" | "Double" | "double" | "Float" | "float") {
+                let str_ast = if str_left { left } else { right };
+                let num_ast = if str_left { right } else { left };
+                let str_is_num_lit = batch4d_ast_is_numeric_string_literal(str_ast);
+                if !str_is_num_lit && !batch4d_ast_is_numeric_literal(num_ast) {
+                    let mut str_expr = if str_left { l.to_string() } else { r.to_string() };
+                    if str_expr.contains(".get(") {
+                        str_expr = format!("String.valueOf({})", str_expr);
+                    }
+                    let num_expr = if str_left { r.to_string() } else { l.to_string() };
+                    let boxed = match num_type {
+                        "int" => "Integer",
+                        "long" => "Long",
+                        "double" => "Double",
+                        "float" => "Float",
+                        t => t,
+                    };
+                    let str_num = batch4d_coerce_string_to_num(&str_expr, boxed);
+                    let (l2, r2) = if str_left { (str_num, num_expr) } else { (num_expr, str_num) };
+                    return Some(format!("{} {} {}", l2, cmp_map, r2));
+                }
+            }
+        }
+    }
+
+    // 2) is_bd：任一侧声明类型含 BigDecimal → compareTo；String 侧
+    //    `new BigDecimal(x)`，数值/Integer 侧 `BigDecimal.valueOf`。
+    if is_bd {
+        let l2 = batch4d_bd_operand(l, left, &lt);
+        let r2 = batch4d_bd_operand(r, right, &rt);
+        return Some(format!("{}.compareTo({}) {} 0", l2, r2, cmp_map));
+    }
+
+    // 3) is_str + 任一侧数字字符串字面量（Issue #40 扩展）：非函数/列引用
+    //    另一侧 → 双侧 `new BigDecimal` compareTo（仅序比较）。
+    if matches!(op, ">" | "<" | ">=" | "<=")
+        && (lt == "String" || rt == "String")
+        && (batch4d_ast_is_numeric_string_literal(left) || batch4d_ast_is_numeric_string_literal(right))
+    {
+        let other_is_func = [left, right].iter().any(|e| batch4d_ast_is_func_or_colref(e));
+        if !other_is_func {
+            let mut lj = l.to_string();
+            let mut rj = r.to_string();
+            if lt != "String" && lj.contains(".get(") {
+                lj = format!("String.valueOf({})", lj);
+            }
+            if rt != "String" && rj.contains(".get(") {
+                rj = format!("String.valueOf({})", rj);
+            }
+            return Some(format!(
+                "new java.math.BigDecimal({}).compareTo(new java.math.BigDecimal({})) {} 0",
+                lj, rj, op
+            ));
+        }
+    }
+    None
+}
+
 fn type_cast_to_java(expr: &ogsql_parser::ast::Expr, type_name: &str, proc: &ProcedureInfo) -> String {
     let inner = expr_to_java(expr, proc);
     let lower = type_name.to_lowercase();
@@ -6859,8 +7086,11 @@ mod tests {
         proc.parameters.push(out_param("p_code", "Long", "number"));
         let callee_params = vec![out_param("p_code", "String", "varchar2")];
         let out = emit_cross_pkg_call("otherService", "fnF", vec!["pCode".into()], Some(&callee_params), &proc);
+        // Issue #144 batch4c: rewrap emits explicit type arg
+        // `new AtomicReference<String>(…)` (Python `_plan_out_arg` 对偶),
+        // replacing the diamond form.
         assert!(
-            out.contains("new java.util.concurrent.atomic.AtomicReference<>(String.valueOf(pCode.get()))"),
+            out.contains("new java.util.concurrent.atomic.AtomicReference<String>(String.valueOf(pCode.get()))"),
             "got: {}",
             out
         );

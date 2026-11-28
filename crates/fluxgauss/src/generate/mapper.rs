@@ -796,7 +796,14 @@ fn build_mapper_statement(
     if !dml.dynamic_conditions.is_empty() {
         let local_var_names: Vec<String> =
             proc.local_vars.keys().map(|k| crate::naming::snake_to_camel(k).to_lowercase()).collect();
+        // Issue #144 batch4d (Python `_build_mapper_statement` 对偶): 含未
+        // 解析 `$k` 位置绑定标记的片段整体丢弃（其 USING 位置无对应实参，
+        // 渲染出来必是非法 SQL）。
+        let bind_mark_re = regex::Regex::new(r"\$\d+").unwrap();
         let is_valid_condition = |dc: &&DynamicCondition| -> bool {
+            if bind_mark_re.is_match(&dc.sql_fragment) {
+                return false;
+            }
             let frag_lower = dc.sql_fragment.to_lowercase();
             let cond_lower = dc.condition_expr.to_lowercase();
             let has_local_var = local_var_names.iter().any(|lv| {
@@ -834,11 +841,22 @@ fn build_mapper_statement(
 
         let re_where_re = regex::Regex::new(r"(?i)\bWHERE\b\s+(.+)").unwrap();
         let mut extracted_where_conds: Vec<DynamicCondition> = Vec::new();
+        // Python 对偶：仅当 valid_conditions 中尚无 WHERE 条件时才尝试恢复。
+        let has_valid_where = where_conds.iter().any(|c| c.clause_type == "WHERE");
         for dc in &rejected_conds {
             let frag = dc.sql_fragment.clone();
+            if has_valid_where {
+                break;
+            }
             if let Some(caps) = re_where_re.captures(&frag) {
                 if let Some(m) = caps.get(1) {
                     let extracted_where = m.as_str().trim().to_string();
+                    // Issue #144 batch4d (Python `_build_mapper_statement` 对偶):
+                    // 提取的 WHERE 文本含未解析 `$k` 位置绑定标记时不予恢复
+                    // （渲染出来必是非法 SQL）。
+                    if bind_mark_re.is_match(&extracted_where) {
+                        continue;
+                    }
                     let mut new_dc = DynamicCondition {
                         condition_expr: dc.condition_expr.clone(),
                         sql_fragment: extracted_where,
@@ -857,6 +875,9 @@ fn build_mapper_statement(
                         new_dc.condition_expr = "true".to_string();
                     }
                     extracted_where_conds.push(new_dc);
+                    // Python 对偶：恢复成功后 valid_conditions 已含 WHERE，
+                    // 后续 rejected 条件不再尝试恢复（至多恢复一条）。
+                    break;
                 }
             }
         }
