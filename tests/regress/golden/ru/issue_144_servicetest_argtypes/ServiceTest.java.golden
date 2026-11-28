@@ -28,16 +28,17 @@ class Issue144ServicetestArgtypesServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcArgtypesDefaults_success() {
-        Integer pCnt = 1;
-        Long pParDay = 100L;
-        Long pParKind = 100L;
+        Integer pCnt = 3;
+        Long pParDay = 0L;
+        Long pParKind = 7L;
         Long pRate = 100L;
-        Double pAmt = 1.0d;
-        java.math.BigDecimal pDec = new java.math.BigDecimal("99.99");
-        String pFlag = "1";
-        AtomicReference<String> pResultRef = new AtomicReference<>(null);
-        when(issue144ServicetestArgtypesMapper.insertTIssue144Argtypes((Integer) any(), (Long) any(), (Long) any(), (Long) any(), (Object) any(), (java.math.BigDecimal) any(), (String) any(), (Long) any())).thenReturn(1);
-        service.prcArgtypesDefaults(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, pResultRef);
-        verify(issue144ServicetestArgtypesMapper, atLeast(0)).insertTIssue144Argtypes((Integer) any(), (Long) any(), (Long) any(), (Long) any(), (Object) any(), (java.math.BigDecimal) any(), (String) any(), (Long) any());
+        Double pAmt = 4.0d;
+        java.math.BigDecimal pDec = new java.math.BigDecimal("2.75");
+        String pFlag = "9";
+        AtomicReference<String> pResult = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+        service.prcArgtypesDefaults(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, pResult);
+        verify(issue144ServicetestArgtypesMapper, atLeast(0)).insertTIssue144Argtypes(any(), any(), any(), any(), any(), any(), any(), any());
     }
 }

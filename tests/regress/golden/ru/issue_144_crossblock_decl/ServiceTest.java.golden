@@ -29,16 +29,18 @@ class Issue144xbHelperServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_helper_success() {
         Long pIIn = 100L;
-        AtomicReference<String> pOOutRef = new AtomicReference<>(null);
-        AtomicReference<Long> pOFlagRef = new AtomicReference<>(1L);
-        service.helper(pIIn, pOOutRef, pOFlagRef);
+        AtomicReference<String> pOOut = new AtomicReference<>(null);
+        AtomicReference<Long> pOFlag = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.helper(pIIn, pOOut, pOFlag);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcXblock_success() {
         Long pIId = 1L;
-        AtomicReference<String> pOMsgRef = new AtomicReference<>(null);
-        service.prcXblock(pIId, pOMsgRef);
+        AtomicReference<String> pOMsg = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcXblock(pIId, pOMsg);
     }
 }

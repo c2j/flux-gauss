@@ -27,20 +27,23 @@ class Issue143xmlServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fXmlforest_success() {
-        String pValue = "test_p_value";
+        String pValue = "test_pValue";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fXmlforest(pValue);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fExtractvalue_success() {
-        String pXml = "test_p_xml";
+        String pXml = "test_pXml";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fExtractvalue(pXml);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fXmlconcatInit_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fXmlconcatInit();
     }
 }

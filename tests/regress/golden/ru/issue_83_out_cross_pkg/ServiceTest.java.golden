@@ -28,25 +28,28 @@ class CalleeServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_planIncrement_success() {
-        String pSource = "test_p_source";
-        AtomicReference<Long> pIdFromRef = new AtomicReference<>(1L);
-        AtomicReference<Long> pIdToRef = new AtomicReference<>(1L);
-        service.planIncrement(pSource, pIdFromRef, pIdToRef);
+        String pSource = "test_pSource";
+        AtomicReference<Long> pIdFrom = new AtomicReference<>(null);
+        AtomicReference<Long> pIdTo = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.planIncrement(pSource, pIdFrom, pIdTo);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_buildIncremental_success() {
-        String pRunId = "test_p_run_id";
-        AtomicReference<Long> pRowsRef = new AtomicReference<>(1L);
-        AtomicReference<Long> pMonthsRef = new AtomicReference<>(1L);
-        service.buildIncremental(pRunId, pRowsRef, pMonthsRef);
+        String pRunId = "test_pRunId";
+        AtomicReference<Long> pRows = new AtomicReference<>(null);
+        AtomicReference<Long> pMonths = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.buildIncremental(pRunId, pRows, pMonths);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_runDaily_success() {
-        String pRunId = "test_p_run_id";
+        String pRunId = "test_pRunId";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         service.runDaily(pRunId);
     }
 }

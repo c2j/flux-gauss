@@ -27,18 +27,20 @@ class Issue144litServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcDecodeLit_success() {
-        String pIOperationNo = "test_p_i_operation_no";
-        String pIUsage = "test_p_i_usage";
-        String pIDataGroup = "test_p_i_data_group";
-        { var m = new java.util.HashMap<String,Object>(); m.put("tableName", "test"); m.put("dataGroup", 1L); m.put("b", 1L); m.put("tableName", "test"); m.put("s", 1L); m.put("tableName", "test"); m.put("hisTableName", "test"); m.put("m", 1L); m.put("tableName", "test"); when(issue144litMapper.selectPrcDecodeLit((String) any(), (String) any(), (String) any())).thenReturn(java.util.List.of(m)); }
+        String pIOperationNo = "test_pIOperationNo";
+        String pIUsage = "test_pIUsage";
+        String pIDataGroup = "test_pIDataGroup";
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("tableName", "test"); _rowTmpl.put("table_name", "test");
+        { var m = new java.util.HashMap<String,Object>(); m.put("table_name", "test"); m.put("decodehis_table_name", "test"); m.putAll(_rowTmpl); when(issue144litMapper.selectPrcDecodeLit(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         service.prcDecodeLit(pIOperationNo, pIUsage, pIDataGroup);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_genXml_success() {
-        String pITable = "test_p_i_table";
-        { var m = new java.util.HashMap<String,Object>(); m.put("tableName", "test"); m.put("dataGroup", 1L); m.put("b", 1L); m.put("tableName", "test"); m.put("s", 1L); m.put("tableName", "test"); m.put("hisTableName", "test"); m.put("m", 1L); m.put("tableName", "test"); when(issue144litMapper.selectPrcDecodeLit((String) any(), (String) any(), (String) any())).thenReturn(java.util.List.of(m)); }
+        String pITable = "test_pITable";
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("tableName", "test"); _rowTmpl.put("table_name", "test");
+        { var m = new java.util.HashMap<String,Object>(); m.put("table_name", "test"); m.put("decodehis_table_name", "test"); m.putAll(_rowTmpl); when(issue144litMapper.selectPrcDecodeLit(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         service.genXml(pITable);
     }
 }

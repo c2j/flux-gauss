@@ -30,12 +30,14 @@ class Issue143recServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcRecordFields_success() {
         Map<String, Object> pRec = new java.util.HashMap<String, Object>() {{ put("pId", 1L); put("p_id", 1L); put("pName", "test"); put("p_name", "test"); put("pFlag", true); put("p_flag", true);  }};
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("pFlag", 1); _rowTmpl.put("p_flag", 1); _rowTmpl.put("pName", "test"); _rowTmpl.put("p_name", "test"); _rowTmpl.put("pId", 1); _rowTmpl.put("p_id", 1);
         service.prcRecordFields(pRec);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcCollectionCount_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("pFlag", 1); _rowTmpl.put("p_flag", 1); _rowTmpl.put("pName", "test"); _rowTmpl.put("p_name", "test"); _rowTmpl.put("pId", 1); _rowTmpl.put("p_id", 1);
         service.prcCollectionCount();
     }
 }
