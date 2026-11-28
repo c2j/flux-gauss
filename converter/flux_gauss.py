@@ -6201,7 +6201,7 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
                                 else:
                                     args_java.append("null")
                         args = ", ".join(args_java)
-                        if matched_pkg.lower() == proc.package.lower():
+                        if _is_same_merged_service(proc, matched_pkg, all_packages):
                             java_expr = f"this.{method}({args})"
                         else:
                             proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched_pkg))
@@ -6615,7 +6615,7 @@ def _process_perform(perform_data: dict, proc: ProcedureInfo, all_packages: dict
                             a_java = _coerce_java_arg(a_java, target_proc_info.parameters[i].java_type, _infer_expr_type(a, proc))
                         resolved_perform_args.append(a_java)
                     args = ", ".join(resolved_perform_args)
-                    if matched_pkg.lower() == proc.package.lower():
+                    if _is_same_merged_service(proc, matched_pkg, all_packages):
                         pkg_info = all_packages.get(matched_pkg)
                         proc_exists = pkg_info and any(
                             p.proc_name.lower() == func.lower() for p in pkg_info.procedures
@@ -7695,6 +7695,42 @@ def _find_registered_pkg(pkg: str, all_packages: dict):
     return None
 
 
+def _is_same_merged_service(proc, matched_pkg: str, all_packages: dict) -> bool:
+    """True when caller and callee emit into the SAME Service class.
+
+    Same-package calls are trivial; the interesting case is the
+    same-source-file multi-package merge (rust 009 merge_file_packages
+    语义): one SQL file defines several PACKAGEs whose procedures all land
+    in a single PackageInfo/Service. A qualified call like
+    `other_pkg.helper(...)` must then render `this.helper(...)` — the
+    `{svcName}.helper` form references a field that is never injected
+    (#144 batch6b, issue_144_crossblock_decl).
+    """
+    if not matched_pkg:
+        return False
+    if matched_pkg.lower() == (getattr(proc, "package", "") or "").lower():
+        return True
+    pkg_info = None
+    if all_packages:
+        pkg_info = all_packages.get(matched_pkg)
+        if pkg_info is None:
+            for _k, _v in all_packages.items():
+                if _k.lower() == matched_pkg.lower():
+                    pkg_info = _v
+                    break
+    if pkg_info is None:
+        return False
+    _proc_key = (getattr(proc, "proc_name", "") or "").lower()
+    _proc_pkg = (getattr(proc, "package", "") or "").lower()
+    for p in getattr(pkg_info, "procedures", []) or []:
+        if p is proc:
+            return True
+        if ((p.proc_name or "").lower() == _proc_key
+                and (getattr(p, "package", "") or "").lower() == _proc_pkg):
+            return True
+    return False
+
+
 def _find_target_proc(pkg_name: str, proc_name: str, all_packages: dict, arg_count: Optional[int] = None, arg_types: Optional[list] = None):
     """Find a ProcedureInfo by package and procedure name. If arg_count is given, prefer overload with matching param count.
 
@@ -7939,7 +7975,7 @@ def _process_procedure_call(call_data: dict, proc: ProcedureInfo, all_packages: 
                 else:
                     resolved_args.append("null")
         args_java = ", ".join(resolved_args)
-        is_self_call = (matched_pkg.lower() == proc.package.lower())
+        is_self_call = _is_same_merged_service(proc, matched_pkg, all_packages)
         if is_self_call:
             pkg_info = all_packages.get(matched_pkg)
             proc_exists = pkg_info and any(
@@ -9736,7 +9772,7 @@ def _process_call_text(sql: str, proc: ProcedureInfo, all_packages: dict):
             svc_name = f"{package_to_classname(matched_pkg).lower()}Service"
             method = java_method_name(func)
             java_args = _convert_sql_args_to_java(args_str, proc)
-            is_self_call = (matched_pkg.lower() == proc.package.lower())
+            is_self_call = _is_same_merged_service(proc, matched_pkg, all_packages)
             if not is_self_call:
                 proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched_pkg))
             call_target = f"this.{method}" if is_self_call else f"{svc_name}.{method}"
@@ -12499,6 +12535,8 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                                         wrapped_args.append(_param_default_java(_xp))
                                     else:
                                         wrapped_args.append("null")
+                                if _is_same_merged_service(proc, matched, all_packages):
+                                    return f"this.{method}({', '.join(wrapped_args)})"
                                 svc_name = f"{package_to_classname(matched).lower()}Service"
                                 proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched))
                                 return f"{svc_name}.{method}({', '.join(wrapped_args)})"
@@ -17414,7 +17452,21 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
                     return f"new java.math.BigDecimal(\"{dv}\")"
                 if "string" in lower_jt:
                     return f'"{dv}"'
-                return dv
+                # #144 batch6: a bare numeric literal only compiles where the
+                # target accepts it (int/Integer, or widening to double/float).
+                # Boxed Long/Double/Float and non-numeric types need a typed
+                # rendering — `Long p = 0;` fails testCompile.
+                _jt = param.java_type
+                _is_int_lit = "." not in dv
+                if _jt in ("Long", "long"):
+                    return dv + "L" if _is_int_lit else _default_test_value(_jt, jn, pkg=pkg)
+                if _jt in ("Integer", "int", "Short", "short", "Byte", "byte"):
+                    return dv if _is_int_lit else _default_test_value(_jt, jn, pkg=pkg)
+                if _jt in ("Double", "double"):
+                    return (dv if not _is_int_lit else dv + ".0") + "d"
+                if _jt in ("Float", "float"):
+                    return (dv if not _is_int_lit else dv + ".0") + "f"
+                return _default_test_value(_jt, jn, pkg=pkg)
     # 4. Fallback
     return _default_test_value(param.java_type, jn, pkg=pkg)
 
