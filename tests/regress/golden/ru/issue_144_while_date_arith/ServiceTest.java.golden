@@ -1,0 +1,48 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144WhileDateArithMapper;
+import com.example.demo.service.Issue144WhileDateArithService;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_144_while_date_arith.sql
+class Issue144WhileDateArithServiceTest {
+
+    @Mock
+    private Issue144WhileDateArithMapper issue144WhileDateArithMapper;
+
+    @InjectMocks
+    private Issue144WhileDateArithService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_getSectionBeginDate_success() {
+        String pIStartDate = "20240101";
+        String pIEndDate = "20240101";
+        String pISettleFrequency = "test_p_i_settle_frequency";
+        String pISettleFreqCount = "1";
+        var result = service.getSectionBeginDate(pIStartDate, pIEndDate, pISettleFrequency, pISettleFreqCount);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcInterestByAmount_success() {
+        Map<String, Object> pIDepositReceipt = new java.util.HashMap<String, Object>() {{ put("amount", 1L); put("drawAmount", 1L); put("draw_amount", 1L);  }};
+        String pIAmount = "1";
+        AtomicReference<Long> pOAccrualValueRef = new AtomicReference<>(1L);
+        service.prcInterestByAmount(pIDepositReceipt, pIAmount, pOAccrualValueRef);
+    }
+}
