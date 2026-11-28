@@ -28,31 +28,31 @@ public class Issue144ComparetoNumService {
         vBd = java.math.BigDecimal.valueOf(1.5);
         vNum = Long.valueOf(2);
         vTxt = "10";
-        if (new java.math.BigDecimal(vBd != null ? String.valueOf(vBd) : "0").compareTo(new java.math.BigDecimal("2.5")) > 0) {
+        if (vBd.compareTo(new java.math.BigDecimal("2.5")) > 0) {
             vFlag = true;
         }
-        if (new java.math.BigDecimal("0.5").compareTo(new java.math.BigDecimal(vBd != null ? String.valueOf(vBd) : "0")) < 0) {
+        if (new java.math.BigDecimal("0.5").compareTo(vBd) < 0) {
             vFlag = true;
         }
-        if (String.valueOf(vBd).compareTo(vTxt) >= 0) {
+        if (vBd.compareTo(new java.math.BigDecimal(vTxt)) >= 0) {
             vFlag = true;
         }
-        if (vTxt.compareTo(String.valueOf(vNum)) > 0) {
+        if (Long.parseLong(vTxt) > vNum) {
             vFlag = true;
         }
-        if (String.valueOf(vNum).compareTo(vTxt) < 0) {
+        if (vNum < Long.parseLong(vTxt)) {
             vFlag = true;
         }
-        if (java.util.Objects.equals(vTxt, vNum)) {
+        if (Long.parseLong(vTxt) == vNum) {
             vFlag = true;
         }
-        if (!java.util.Objects.equals(vNum, vTxt)) {
+        if (vNum != Long.parseLong(vTxt)) {
             vFlag = true;
         }
-        if (vTxt.compareTo(String.valueOf("3")) >= 0) {
+        if (new java.math.BigDecimal(vTxt).compareTo(new java.math.BigDecimal("3")) >= 0) {
             vFlag = true;
         }
-        if (new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(vNum != null ? String.valueOf(vNum) : "0")) < 0) {
+        if (new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(vNum)) < 0) {
             vFlag = true;
         }
     }

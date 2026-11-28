@@ -56,7 +56,7 @@ class Issue48CompareServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procCompareLevel_success() {
         java.math.BigDecimal pLevel = new java.math.BigDecimal("99.99");
-        String pThreshold = "test_p_threshold";
+        String pThreshold = "1";
         AtomicReference<String> pResultRef = new AtomicReference<>(null);
         when(issue48CompareMapper.selectDual((Long) any())).thenReturn(0);
         service.procCompareLevel(pLevel, pThreshold, pResultRef);

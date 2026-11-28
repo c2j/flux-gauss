@@ -1209,4 +1209,95 @@ fn issue_144_defect_family_shapes() {
             svc
         );
     }
+
+    // ── batch4c TODO-stub 类型保真（issue_144_stub_typed，Python b5deed5 对齐）──
+    // `_plan_out_arg` fallback 显式类型参数 `new AtomicReference<T>(…)` +
+    // `_todo_stub_typed` 按内层类型保真；不得再出现
+    // `AtomicReference<Map<...>>(String.valueOf(...))` 菱形推断错误形态。
+    {
+        let gen = conv("issue_144_stub_typed.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            !svc.contains("AtomicReference<Map<") && !svc.contains("AtomicReference<java.util.Map<"),
+            "batch4c: no AtomicReference<Map<...>> carrier shape allowed:\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("String.valueOf(null)"),
+            "batch4c: TODO-stub null must be type-faithful, not String.valueOf(null):\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("AtomicReference<Long> vNum = new AtomicReference<>(1L);"),
+            "batch4c: promoted Long local keeps a concrete Long initializer:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("this.helperNum(Long.valueOf(vCnt), vNum);"),
+            "batch4c: OUT-position carrier passes bare (no anonymous wrap):\n{}",
+            svc
+        );
+    }
+
+    // ── batch4d 位置绑定构造（issue_144_bind_index，Python 12ca2cd 对齐）──
+    // `':' || n` 是绑定索引构造文本：n 不进 mapper 参数；USING `:N` 位置按
+    // 实参序落到类型化 #{name,jdbcType=…,javaType=…} 占位符。
+    {
+        let gen = conv("issue_144_bind_index.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        let mapper_java = gen.files.get("Mapper.java").expect("Mapper.java");
+        let mapper_xml = gen.files.get("Mapper.xml").expect("Mapper.xml");
+        let call_line = svc
+            .lines()
+            .find(|l| l.contains("selectPrcBindIndex(") && l.contains("pSeqno"))
+            .expect("batch4d: selectPrcBindIndex call");
+        assert!(
+            !call_line.contains(", 0)") && !call_line.contains(" n") && !call_line.contains("vCol"),
+            "batch4d: bind-index loop var n / template col must not leak into call args:\n{}",
+            call_line
+        );
+        assert!(
+            !mapper_java.contains("@Param(\"n\")") && !mapper_java.contains("@Param(\"vCol\")"),
+            "batch4d: mapper interface must not declare n/vCol params:\n{}",
+            mapper_java
+        );
+        assert!(
+            mapper_xml.contains("#{pSeqno, jdbcType=VARCHAR, javaType=String}"),
+            "batch4d: positional :N bind must resolve to typed #{{pSeqno}} placeholder:\n{}",
+            mapper_xml
+        );
+        assert!(
+            !mapper_xml.contains(":${") && !mapper_xml.contains(":${#{"),
+            "batch4d: no unresolved positional-bind marker may remain in XML:\n{}",
+            mapper_xml
+        );
+    }
+
+    // ── batch4d compareTo 数值缺口（issue_144_compareto_num，Python 12ca2cd 对齐）──
+    // 数值侧（BigDecimal/Long）与字符串侧比较必须生成数值比较形态，
+    // 禁止 String.valueOf 逐字符比较与 Objects.equals(Long, String)。
+    {
+        let gen = conv("issue_144_compareto_num.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            svc.contains("vBd.compareTo(new java.math.BigDecimal(\"2.5\")) > 0"),
+            "batch4d: BigDecimal vs numeric literal must use typed compareTo:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("Long.parseLong(vTxt) > vNum") && svc.contains("vNum < Long.parseLong(vTxt)"),
+            "batch4d: String numeric var vs Long must unwrap via parseLong/primitive compare:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("Long.parseLong(vTxt) == vNum") && svc.contains("vNum != Long.parseLong(vTxt)"),
+            "batch4d: String vs Long equality must be numeric, not Objects.equals:\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("String.valueOf(vBd).compareTo") && !svc.contains("Objects.equals(vTxt, vNum)"),
+            "batch4d: no String.valueOf/Objects.equals numeric-string comparison allowed:\n{}",
+            svc
+        );
+    }
 }

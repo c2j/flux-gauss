@@ -69,7 +69,7 @@
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:717-749 — pkg_cursor_lifecycle.proc_enhance_cursor.insertProcEnhanceCursor -->
     <insert id="insertProcEnhanceCursor">
-        INSERT INTO ${vTemp} VALUES ( #{vId}, #{vName}, #{vSalary}, #{vDeptId}, #{vHireDate}, EXTRACT(YEAR FROM CURRENT_DATE) - EXTRACT(YEAR FROM #{vHireDate}), CASE WHEN #{vSalary} &gt; 80000 THEN 'SENIOR' ELSE 'JUNIOR' END, CASE WHEN EXTRACT(YEAR FROM CURRENT_DATE) - EXTRACT(YEAR FROM #{vHireDate}) &gt;= 2 THEN 1 ELSE 0 END )
+        INSERT INTO ${vTemp} VALUES ( #{vId, jdbcType=INTEGER, javaType=Integer}, #{vName, jdbcType=VARCHAR, javaType=String}, #{vSalary, jdbcType=NUMERIC, javaType=java.math.BigDecimal}, #{vDeptId, jdbcType=INTEGER, javaType=Integer}, #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}, EXTRACT(YEAR FROM CURRENT_DATE) - EXTRACT(YEAR FROM #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}), CASE WHEN #{vSalary, jdbcType=NUMERIC, javaType=java.math.BigDecimal} &gt; 80000 THEN 'SENIOR' ELSE 'JUNIOR' END, CASE WHEN EXTRACT(YEAR FROM CURRENT_DATE) - EXTRACT(YEAR FROM #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}) &gt;= 2 THEN 1 ELSE 0 END )
     </insert>
 
 </mapper>
@@ -100,22 +100,22 @@
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:403-490 — pkg_dynamic_for_loop.proc_dynamic_for_processing.insertProcDynamicForProcessing -->
     <insert id="insertProcDynamicForProcessing">
-        INSERT INTO ${pTableName}_hist SELECT *, CURRENT_TIMESTAMP, #{arg2} FROM ${pTableName} WHERE id = #{vPkId}
+        INSERT INTO ${pTableName}_hist SELECT *, CURRENT_TIMESTAMP, #{arg2} FROM ${pTableName} WHERE id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </insert>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:403-490 — pkg_dynamic_for_loop.proc_dynamic_for_processing.updateProcDynamicForProcessing -->
     <update id="updateProcDynamicForProcessing">
-        UPDATE ${pTableName} SET status = #{arg1}, archive_time = CURRENT_TIMESTAMP WHERE id = #{vPkId}
+        UPDATE ${pTableName} SET status = #{arg1}, archive_time = CURRENT_TIMESTAMP WHERE id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:403-490 — pkg_dynamic_for_loop.proc_dynamic_for_processing.updateProcDynamicForProcessing_1 -->
     <update id="updateProcDynamicForProcessing_1">
-        UPDATE ${pTableName} SET status = #{arg1}, update_time = CURRENT_TIMESTAMP, update_count = coalesce(update_count,0)+1 WHERE id = #{vPkId}
+        UPDATE ${pTableName} SET status = #{arg1}, update_time = CURRENT_TIMESTAMP, update_count = coalesce(update_count,0)+1 WHERE id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:403-490 — pkg_dynamic_for_loop.proc_dynamic_for_processing.updateProcDynamicForProcessing_2 -->
     <update id="updateProcDynamicForProcessing_2">
-        UPDATE ${pTableName} SET is_deleted = #{arg1}, delete_time = CURRENT_TIMESTAMP WHERE id = #{vPkId}
+        UPDATE ${pTableName} SET is_deleted = #{arg1}, delete_time = CURRENT_TIMESTAMP WHERE id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:403-490 — pkg_dynamic_for_loop.proc_dynamic_for_processing.insertScanLog -->
@@ -223,12 +223,12 @@
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:247-342 — pkg_open_cursor.proc_process_dynamic_query.updateProcProcessDynamicQuery -->
     <update id="updateProcProcessDynamicQuery">
-        UPDATE ${pTableName} SET status = 'PROCESSING', process_time = CURRENT_TIMESTAMP WHERE id = #{vRecId}
+        UPDATE ${pTableName} SET status = 'PROCESSING', process_time = CURRENT_TIMESTAMP WHERE id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:247-342 — pkg_open_cursor.proc_process_dynamic_query.updateProcProcessDynamicQuery_1 -->
     <update id="updateProcProcessDynamicQuery_1">
-        UPDATE ${pTableName} SET status = 'TIMEOUT', retry_count = coalesce(retry_count,0)+1 WHERE id = #{vRecId}
+        UPDATE ${pTableName} SET status = 'TIMEOUT', retry_count = coalesce(retry_count,0)+1 WHERE id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:247-342 — pkg_open_cursor.proc_process_dynamic_query.insertArchiveTable -->
@@ -238,7 +238,7 @@
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:247-342 — pkg_open_cursor.proc_process_dynamic_query.deleteProcProcessDynamicQuery -->
     <delete id="deleteProcProcessDynamicQuery">
-        DELETE FROM ${pTableName} WHERE id = #{vRecId}
+        DELETE FROM ${pTableName} WHERE id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
     </delete>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:247-342 — pkg_open_cursor.proc_process_dynamic_query.insertExceptionLog -->

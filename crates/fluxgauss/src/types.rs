@@ -347,6 +347,23 @@ pub struct ProcedureInfo {
     /// header is emitted; persists for the whole procedure like Python.
     pub loop_vars: HashSet<String>,
 
+    /// Issue #144 batch4d (Python `_for_range_vars` 对偶): scalar FOR-range
+    /// loop counter names (lowercased). `':' || n` inside dynamic-SQL concat
+    /// builds positional bind text (`$1`, `$2`, …) consumed by EXECUTE
+    /// USING — the counter is construction-time text, not a mapper param.
+    pub for_range_vars: HashSet<String>,
+
+    /// Per-top-level-flatten positional bind counter (`$k` markers). Reset at
+    /// each `flatten_concat`/`detect_sql_concat_append` entry; shared through
+    /// recursion like Python's `_bind_seq` list.
+    pub concat_bind_seq: u32,
+
+    /// Issue #144 batch4d (Python `sql_expr_vars` 轻量对偶): var_lower →
+    /// 已渲染 SQL 片段，仅收录**字面量**赋值（`v_col := 'pk_id'` → `'pk_id'`）。
+    /// 动态 SQL concat 遇到这些变量时内联片段而非发 `${var}` 参数；非字面量
+    /// 赋值会移除条目（Python 存 AST 全量内联，Rust 侧先覆盖字面量形态）。
+    pub sql_expr_vars: HashMap<String, String>,
+
     /// procedure_filter selection: "target" | "closure" | "excluded" | "" (#120)
     pub selection: String,
 }
@@ -410,6 +427,9 @@ impl ProcedureInfo {
             dot_access_exprs: HashMap::new(),
             dot_access_roots: HashMap::new(),
             loop_vars: HashSet::new(),
+            for_range_vars: HashSet::new(),
+            concat_bind_seq: 0,
+            sql_expr_vars: HashMap::new(),
             selection: String::new(),
         }
     }
