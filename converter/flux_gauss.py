@@ -2992,11 +2992,37 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
     for pat in patterns_to_skip:
         if re.search(pat, line):
             return [_indent + l for l in _pre_lines] + [line] + [_indent + l for l in _post_lines]
+    # #144 batch5: AR 载体上的 Map 式索引读 `var.get(key)` —— 通用补丁的
+    # `(?!\.get\b)` 守卫会把它误判为已解包而跳过，实际 `AR.get(arg)` 无此
+    # 重载。先补一层 `.get()` 解包载体：`var.get().get(key)`。
+    line = re.sub(
+        rf'(?<!\.)\b{re.escape(var_java)}\.get\((?=[^)\s])',
+        f'{var_java}.get().get(',
+        line,
+    )
     line = re.sub(
         rf'(?<!\.)(?<!\w){re.escape(var_java)}\b(?!\s*=)(?!\s*\.set)(?!\s*\.get\b)(?!\s*\()',
         f'{var_java}.get()',
         line,
     )
+    # #144 batch5: 分析期发射的 BigDecimal 算术/比较实参在 OUT 提升前已定型
+    # （`_bd_operand` 看到的是提升前类型），补丁补 `.get()` 后形如
+    # `bd.subtract(vX.get())` —— 载体内层非 BigDecimal 时实参类型错误，
+    # 统一经 String 回箱。
+    if proc is not None:
+        _ci = None
+        for _vn, _vt in (proc.local_vars or {}).items():
+            if snake_to_camel(_vn) == var_java:
+                _ci = _carrier_inner(str(_vt))
+                break
+        if _ci is not None and "BigDecimal" not in _ci:
+            _vg = f'{var_java}.get()'
+            line = re.sub(
+                rf'\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*'
+                + re.escape(_vg) + r'\s*\)',
+                lambda m: f'.{m.group(1)}(new java.math.BigDecimal(String.valueOf({_vg})))',
+                line,
+            )
     # Null-guard dereferenced promoted refs in numeric coercion: a cross-service
     # OUT ref left unset (e.g. by a mock) would NPE on .longValue()/.intValue().
     _vget = f'{var_java}.get()'
@@ -5935,6 +5961,42 @@ def _detect_sql_concat_append(assign_data: dict, proc: ProcedureInfo):
     return (var_name, sql_fragment, clause_type)
 
 
+def _expr_top_is_bd(java_expr: str) -> bool:
+    """True when the expression's outermost numeric producer is a BigDecimal
+    method chain (.add/.subtract/.multiply/.divide/.setScale/...) sitting at
+    paren depth 0 — distinguishes `vBd.add(x)` (already BigDecimal) from
+    `Math.pow(bd.valueOf(y))` (primitive double containing BigDecimal
+    subexpressions). Used to skip redundant BigDecimal wraps (#144 batch5)."""
+    e = java_expr.strip()
+    # 剥掉整表达式最外层的成对括号
+    while e.startswith("("):
+        depth = 0
+        wraps = True
+        for i, ch in enumerate(e):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(e) - 1:
+                    wraps = False
+                    break
+        if not wraps or depth != 0:
+            break
+        e = e[1:-1].strip()
+    e2 = re.sub(r'"(?:[^"\\]|\\.)*"', '""', e)
+    e2 = re.sub(r"'(?:[^'\\]|\\.)*'", "''", e2)
+    for m in re.finditer(
+            r'([A-Za-z_$][\w$]*)\.(add|subtract|multiply|divide|setScale|negate'
+            r'|abs|remainder|movePointLeft|movePointRight|ulp)\(', e2):
+        # Math.abs/StrictMath.* 是原始类型数学函数，不是 BigDecimal 方法。
+        if m.group(1) in ("Math", "StrictMath"):
+            continue
+        d = e2[:m.start()].count("(") - e2[:m.start()].count(")")
+        if d == 0:
+            return True
+    return False
+
+
 def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: dict):
     target_expr = assign_data.get("target", {})
     target = _expr_to_java(target_expr, proc, as_read=False)
@@ -6096,9 +6158,11 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
             java_expr = "java.math.BigDecimal.ZERO"
         elif _is_numeric_literal(expression):
             java_expr = f"java.math.BigDecimal.valueOf({java_expr})"
-        elif expr_type in ("Integer", "int", "Long", "long", "Double", "double", "Float", "float") and not _already_bd:
+        elif expr_type in ("Integer", "int", "Long", "long", "Double", "double", "Float", "float") and not _already_bd and not _expr_top_is_bd(_top):
             java_expr = f"java.math.BigDecimal.valueOf({java_expr})"
-        elif ".get(" in java_expr and not _already_bd:
+        elif ".get(" in java_expr and not _already_bd and not _expr_top_is_bd(_top):
+            # #144 batch5: 复合表达式内含 .get( （如 i.get("data_date")）且已是
+            # BigDecimal 链时不得再包 —— 内层 (BigDecimal : int) 三元非法。
             java_expr = f"new java.math.BigDecimal(String.valueOf({java_expr} != null ? {java_expr} : 0))"
         elif expr_type == "boolean" or re.match(r'^false\s*/\*', _top):
             java_expr = "java.math.BigDecimal.ZERO /* stub */"
@@ -10390,6 +10454,21 @@ def _infer_expr_type(expr, proc: ProcedureInfo) -> str:
             if len(parts) >= 2:
                 var_name_raw = parts[0]
                 field_name = parts[-1]
+                if proc is not None:
+                    # #144 batch5: 记录字段优先取声明类型（custom_types），
+                    # 字段名启发式仅作兜底（float_rate→Object 类失配）。
+                    _base_type = proc.local_vars.get(var_name_raw, "")
+                    if not _base_type:
+                        for pp in proc.parameters:
+                            if pp.name.lower() == str(var_name_raw).lower():
+                                _base_type = pp.java_type
+                                break
+                    if (_base_type and "Map" not in _base_type
+                            and _base_type != "Object"
+                            and not _base_type.startswith("List<")):
+                        _decl_ft = _resolve_custom_field_type(_base_type, field_name, proc)
+                        if _decl_ft:
+                            return _decl_ft
                 if proc is not None and var_name_raw in proc.local_vars:
                     var_type = proc.local_vars[var_name_raw]
                     if var_type == "Map<String, Object>":
@@ -10638,6 +10717,16 @@ def _coerce_java_arg(a_java: str, target_type: str, source_type: str = None) -> 
         if target_type in ("float", "Float"):
             return f"({a_java} == null ? null : Float.parseFloat({_sv}))"
     if target_type == "String":
+        # #144 batch5: Object 源实参（mapper/未解析函数/.get() 返回 Object）
+        # 传 String 形参 —— String.valueOf 兜底（null 保持 null 语义）。
+        if source_type == "Object" and a_java != "null" and not a_java.startswith('"'):
+            return f"String.valueOf({a_java})"
+        # #144 batch5: BigDecimal/数值类型实参传 String 形参 —— PL/pgSQL 隐式
+        # 转换，Java 需 String.valueOf（推断类型经 source_type 传入，实参
+        # 文本本身不含 "BigDecimal" 字样，如 vSettlementFrequency）。
+        if source_type and ("BigDecimal" in source_type or source_type in
+                            ("long", "Long", "int", "Integer", "double", "Double", "float", "Float")):
+            return f"String.valueOf({a_java})"
         if "BigDecimal" in a_java or re.search(r'\b\w*[Bb]ig[Dd]ecimal\w*\b', a_java):
             return f"{a_java}.toString()"
         if ".get(" in a_java:
@@ -11238,7 +11327,11 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     _field_java_type = _resolve_custom_field_type(_param_type, field_name, proc)
                     if _field_java_type and _field_java_type not in ("String", "Object", "Map<String, Object>"):
                         # 仅数值字段 unbox；Boolean/Timestamp/嵌套 RECORD 无 doubleValue()
-                        if _is_numeric_type(_field_java_type) or "BigDecimal" in _field_java_type:
+                        # #144 batch5: BigDecimal 字段保持 boxed —— is_bd 算术/赋值
+                        # 需要 BigDecimal 实参，.doubleValue() 解箱造成 double→BigDecimal
+                        # 与 BigDecimal.valueOf(BigDecimal) 等连锁类型错误。
+                        if (_is_numeric_type(_field_java_type)
+                                and "BigDecimal" not in _field_java_type):
                             return f'{var_java}.{field_java}.doubleValue()'
                     return f'{var_java}.{field_java}'
                 if len(parts) >= 2 and field_name.upper() == "COUNT":
@@ -11456,7 +11549,12 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         right = f"((Number) ({right} != null ? {right} : 0)).intValue()"
                         _right_is_primitive = True
 
-                is_bd = "BigDecimal" in left_type or "BigDecimal" in right_type
+                # #144 batch5: 推断类型之外，顶层（深度 0）出现 BigDecimal
+                # 独占方法链即整体为 BigDecimal —— 嵌套在实参里的
+                # .setScale( 不算（jsonbBuildObject(...) 内层实参会误伤
+                # `||` 拼接 golden）。
+                is_bd = ("BigDecimal" in left_type or "BigDecimal" in right_type
+                         or _expr_top_is_bd(left) or _expr_top_is_bd(right))
                 is_str = left_type == "String" or right_type == "String"
 
                 # #144 batch4d: String 表达式（变量/函数/非数字字面量）×
@@ -11620,7 +11718,31 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     method = arith_map[op]
 
                     def _bd_operand(x, x_type):
-                        if "BigDecimal" in x_type or "BigDecimal" in x:
+                        # #144 batch5: `var.get()` 的推断类型来自声明（BigDecimal），
+                        # 但提升载体内层可能是 Long —— 按载体内层判定，非
+                        # BigDecimal 内层须经 String 回箱，否则 subtract(Long)
+                        # 等实参类型错误。
+                        # 实参在补丁前是裸变量名 `vX`（`.get()` 由
+                        # _patch_promoted_var_reads 后补），两种形态都要认。
+                        _mg = re.match(r'^(\w+?)(?:\.get\(\))?$', x.strip())
+                        if _mg and proc is not None:
+                            for _vn, _vt in (proc.local_vars or {}).items():
+                                if snake_to_camel(_vn) == _mg.group(1):
+                                    _ci = _carrier_inner(str(_vt))
+                                    if _ci is not None and "BigDecimal" not in _ci:
+                                        return f"new java.math.BigDecimal(String.valueOf({_mg.group(1)}.get()))"
+                                    break
+                        # 文本含 "BigDecimal" 不等于整体产出 BigDecimal ——
+                        # Math.pow()/parseXxx()/.doubleValue() 等原始类型
+                        # 生产者内嵌 BD 子表达式时必须落到 valueOf 包装，
+                        # 否则 `.add(` 直接调在 double 上（#144 batch5）。
+                        _xs = x.strip().lstrip("(")
+                        _primitive_prod = (
+                            _xs.startswith(("Math.", "StrictMath.", "Double.", "Float.",
+                                            "Integer.", "Long.", "Short.", "Byte.", "String."))
+                            or re.search(r'\.(intValue|longValue|doubleValue|floatValue|shortValue|byteValue)\(\)\s*\)*$', _xs)
+                        )
+                        if "BigDecimal" in x_type or ("BigDecimal" in x and not _primitive_prod):
                             # #144 batch4e: record BigDecimal 字段访问统一
                             # .doubleValue() 解箱（PR #143），.add()/.subtract()
                             # 需要 BigDecimal 实参 —— 经 String.valueOf 回箱。
@@ -11770,6 +11892,14 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 _rel_cmp = {"<": "< 0", ">": "> 0", "<=": "<= 0", ">=": ">= 0"}
                 return f"{left}.compareTo({right}) {_rel_cmp[op]}"
             if op in ("=", "<>", "!=", "==") and proc is not None:
+                # #144 batch5: Date/Timestamp 等 java.util.Date 家族混用 `==`
+                # 不可比较 —— 统一 getTime() 数值比较（LocalDate 无 getTime，
+                # 交给既有 compareTo 路径）。
+                if (_is_temporal_java(left, left_type) and _is_temporal_java(right, right_type)
+                        and "LocalDate" not in left and "LocalDate" not in left_type
+                        and "LocalDate" not in right and "LocalDate" not in right_type):
+                    _teq = "!=" if op in ("<>", "!=") else "=="
+                    return f"{left}.getTime() {_teq} {right}.getTime()"
                 _str_int = _coerce_string_int_compare(val, left, right, proc)
                 if _str_int:
                     return _str_int
@@ -11867,6 +11997,19 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         args_java = [(a if a != "0" else "java.math.BigDecimal.ZERO") for a in args_java]
                         args_str = ", ".join(args_java)
                 if func_name_lower in ("nvl", "nvl2", "coalesce") and args_java:
+                    # #144 batch5: BigDecimal 首参时，默认值字面量需同步
+                    # BigDecimal 化，否则 (BigDecimal : int) 三元不合法。
+                    _nvl_a0_type = (_infer_expr_type(val.get("args", [{}])[0], proc)
+                                    if val.get("args") else "Object")
+                    if "BigDecimal" in _nvl_a0_type:
+                        for _i in range(1, len(args_java)):
+                            _a = args_java[_i].strip()
+                            if re.fullmatch(r'\d+', _a):
+                                args_java[_i] = ("java.math.BigDecimal.ZERO" if _a == "0"
+                                                 else f"java.math.BigDecimal.valueOf({_a}L)")
+                            elif re.fullmatch(r'\d+\.\d+d?', _a):
+                                args_java[_i] = f"java.math.BigDecimal.valueOf({_a.rstrip('d')})"
+                        args_str = ", ".join(args_java)
                     _a0 = args_java[0].strip()
                     if func_name_lower == "nvl" and len(args_java) >= 2 and _a0.startswith("(") and "?" in _a0 and _is_primitive_producing(_a0):
                         return _a0
@@ -12507,10 +12650,18 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     if _ft and _ft not in ("String", "Object", "Map<String, Object>"):
                         # 仅数值字段做 unbox；Boolean/Timestamp/嵌套 RECORD 等
                         # 非数值字段没有 doubleValue()，直接字段访问（PR #143 review）。
-                        if _is_numeric_type(_ft) or "BigDecimal" in _ft:
+                        # #144 batch5: BigDecimal 字段保持 boxed（同上）。
+                        if (_is_numeric_type(_ft)
+                                and "BigDecimal" not in _ft):
                             return f'{obj_java}.{field_java}.doubleValue()'
                     return f'{obj_java}.{field_java}'
+                # #144 batch5: TODO-stub null 直接 .get() 是空值解引用 ——
+                # 先按 Map 强转，保持可编译（stub 语义本就待实现）。
+                if re.sub(r'/\*.*?\*/', '', obj_java, flags=re.S).strip() == "null":
+                    return f'((java.util.Map<String, Object>) ({obj_java})).get("{field_key}")'
                 return f'{obj_java}.get("{field_key}")'
+            if re.sub(r'/\*.*?\*/', '', obj_java, flags=re.S).strip() == "null":
+                return f'((java.util.Map<String, Object>) ({obj_java})).get("{field_key}")'
             return f'{obj_java}.get("{field_key}")'
 
     return str(expr)
@@ -12937,6 +13088,11 @@ def _lookup_var_type(proc, var_name: str) -> str:
     for vn, vt in (proc.local_vars.items() if proc is not None else []):
         if vn.lower() == name_l:
             return vt
+    # #144 batch5: 形参不在 local_vars —— SELECT INTO 目标常是 IN/OUT 形参，
+    # 漏查会让 Object→具体类型的强转被跳过（Object→String 编译错）。
+    for _p in (proc.parameters if proc is not None else []):
+        if _p.name.lower() == name_l or _p.java_name.lower() == name_l:
+            return _p.java_type
     return "Object"
 
 
@@ -15320,6 +15476,13 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                         default_val = f"new AtomicReference<>({inner})" if inner else _default_for_type(var_type)
                 elif var_name in proc.local_var_defaults and _is_numeric_default(default_val, var_type):
                     default_val = _wrap_default_for_type(default_val, var_type)
+                elif var_name in proc.local_var_defaults and ".get(" in default_val:
+                    # #144 batch5: Map.get() 返回 Object —— 声明初始化按目标
+                    # 类型显式转换（String.valueOf / 数值解析三元），否则
+                    # Object→String/Long/BigDecimal 编译错。
+                    _co = _coerce_type(default_val, "Object", var_type)
+                    if _co != default_val:
+                        default_val = _co
                 # Fix: empty string literal '' assigned to numeric type (e.g. BigDecimal)
                 # is invalid Java. Replace with the type's appropriate default.
                 if default_val in ('""', "''") and var_type not in ("String", "Object", "Map<String, Object>"):
@@ -15557,7 +15720,14 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
         body_lines = cleaned_lines
 
     if ret_type != "void":
-        _ret_default = "0" if ret_type in ("Integer", "int", "Long", "long", "Short", "Byte") else "null"
+        # #144 batch5: 裸 `return;` 兜底按返回类型给字面量 —— `return 0;`
+        # 对 Long 是 int→Long 编译错；引用类型保持 null 零扰动。
+        _ret_default = ("0L" if ret_type in ("Long", "long") else
+                        "0" if ret_type in ("Integer", "int", "Short", "short", "Byte", "byte") else
+                        "0.0d" if ret_type in ("Double", "double") else
+                        "0.0f" if ret_type in ("Float", "float") else
+                        "false" if ret_type in ("Boolean", "boolean") else
+                        "java.math.BigDecimal.ZERO" if "BigDecimal" in ret_type else "null")
         body_lines = [line.replace("return;", f"return {_ret_default};") if line.strip() == "return;" else line for line in body_lines]
 
     body_lines = [line.replace("String.valueOf(null)", '""') for line in body_lines]

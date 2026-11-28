@@ -505,7 +505,7 @@ public class WarpdriverStressTestService {
                 // Example: jdbcTemplate.update(vSp3);
             }
             // COMMIT — auto-committed by Spring @Transactional boundary
-            pFinalBal.set(((java.math.BigDecimal) warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
+            pFinalBal.set(_toBigDecimal(warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
         } catch (Exception e2) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:801
             // Rollback
             throw new BusinessException(e2.getMessage());

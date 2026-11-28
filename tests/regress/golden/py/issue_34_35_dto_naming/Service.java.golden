@@ -55,8 +55,8 @@ public class Issue3435DtoNamingService {
         pTotalRevenue.set(null);
         pAvgAmount.set(null);
         pOrderCount.set(((Number) issue3435DtoNamingMapper.selectTIssue34OrderCount(pStatus, pMinAmount)).intValue());
-        pTotalRevenue.set(((java.math.BigDecimal) issue3435DtoNamingMapper.selectTIssue34OrderSumTotalAmount(pStatus, pMinAmount)));
-        pAvgAmount.set(((java.math.BigDecimal) issue3435DtoNamingMapper.selectTIssue34OrderAvgTotalAmount(pStatus, pMinAmount)));
+        pTotalRevenue.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderSumTotalAmount(pStatus, pMinAmount)));
+        pAvgAmount.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderAvgTotalAmount(pStatus, pMinAmount)));
     }
 
     // Source: pkg_issue34_order.proc_update_order (PROCEDURE) — issue_34_35_dto_naming.sql:146-175
