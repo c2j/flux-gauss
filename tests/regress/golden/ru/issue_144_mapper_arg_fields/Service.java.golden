@@ -1,8 +1,11 @@
-// ===== FILE: Issue144mpHelperService.java =====
 package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144mpHelperMapper;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -23,32 +26,6 @@ public class Issue144mpHelperService {
     public void genXml(String pITable, String pIDiffCol, String pIDiffVal) {
         // Auto-generated from stored procedure
     }
-}
-
-// ===== FILE: Issue144mpService.java =====
-package com.example.demo.service;
-
-import com.example.demo.exception.BusinessException;
-import com.example.demo.mapper.Issue144mpMapper;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-@Service
-// Source: {FIXTURES_ROOT}/issue_144_mapper_arg_fields.sql
-public class Issue144mpService {
-    private static final Logger log = LoggerFactory.getLogger(Issue144mpService.class);
-
-    private final Issue144mpMapper issue144mpMapper;
-
-    public Issue144mpService(Issue144mpMapper issue144mpMapper) {
-        this.issue144mpMapper = issue144mpMapper;
-    }
 
     // Source: pkg_issue144mp.prc_model_loop (PROCEDURE) — {FIXTURES_ROOT}/issue_144_mapper_arg_fields.sql:34-57
     public void prcModelLoop(String pIOperationNo) {
@@ -57,7 +34,7 @@ public class Issue144mpService {
         String vSqlDiff = null;
         String vTableName = null;
         // for s in query: (SELECT table_name, diff_column, diff_value                     FROM par_issue144_model t                    WHERE t.operation_no = p_i_operation_no                    ORDER BY t.forest_no)
-        List<Map<String, Object>> sList = issue144mpMapper.selectPrcModelLoop(pIOperationNo);
+        List<Map<String, Object>> sList = issue144mpHelperMapper.selectPrcModelLoop(pIOperationNo);
         if (sList == null) sList = new ArrayList<>();
         for (Map<String, Object> s : sList) {
             vTableName = String.valueOf(s.getOrDefault("tableName", s.get("table_name")));
@@ -68,7 +45,7 @@ public class Issue144mpService {
             }
             if (vTableName != null) {
                 vSql = String.valueOf(String.valueOf(String.valueOf("SELECT xmlforest(:element_name) FROM ").concat(String.valueOf(vTableName))).concat(String.valueOf(" WHERE SEQ_NO = :seq_no"))).concat(String.valueOf(vSqlDiff));
-                issue144mpMapper.selectPrcModelLoop_1(pIOperationNo,  vTableName,  vSqlDiff);
+                issue144mpHelperMapper.selectPrcModelLoop_1(pIOperationNo,  vTableName,  vSqlDiff);
                 vCnt = vCnt + 1;
             }
         }

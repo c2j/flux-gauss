@@ -1,40 +1,3 @@
-// ===== FILE: BizService.java =====
-package com.example.demo.service;
-
-import com.example.demo.exception.BusinessException;
-import com.example.demo.mapper.BizMapper;
-import com.example.demo.service.LogService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-@Service
-// Source: {FIXTURES_ROOT}/issue_71_cross_pkg_schema.sql
-public class BizService {
-    private static final Logger log = LoggerFactory.getLogger(BizService.class);
-
-    private final BizMapper bizMapper;
-    private final LogService logService;
-    private static final String gPrefix = "BIZ";
-
-    public BizService(BizMapper bizMapper, LogService logService) {
-        this.bizMapper = bizMapper;
-        this.logService = logService;
-    }
-
-    public static class Result {
-        public Long statusCode;
-        public String statusText;
-    }
-
-    // Source: PKG_BIZ.do_it (PROCEDURE) — {FIXTURES_ROOT}/issue_71_cross_pkg_schema.sql:25-28
-    public void doIt(String pIMsg) {
-        logService.instLog(pIMsg);
-    }
-}
-
-// ===== FILE: LogService.java =====
 package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
@@ -50,13 +13,24 @@ public class LogService {
     private static final Logger log = LoggerFactory.getLogger(LogService.class);
 
     private final LogMapper logMapper;
+    private static final String gPrefix = "BIZ";
 
     public LogService(LogMapper logMapper) {
         this.logMapper = logMapper;
     }
 
+    public static class Result {
+        public Long statusCode;
+        public String statusText;
+    }
+
     // Source: PKG_LOG.inst_log (PROCEDURE) — {FIXTURES_ROOT}/issue_71_cross_pkg_schema.sql:7-10
     public void instLog(String pIMsg) {
         // Auto-generated from stored procedure
+    }
+
+    // Source: PKG_BIZ.do_it (PROCEDURE) — {FIXTURES_ROOT}/issue_71_cross_pkg_schema.sql:25-28
+    public void doIt(String pIMsg) {
+        this.instLog(pIMsg);
     }
 }

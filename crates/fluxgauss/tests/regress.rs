@@ -604,26 +604,30 @@ fn issue_72b_math_string_arguments_are_parsed() {
 
 #[test]
 fn issue_71_schema_qualified_cross_package_call_resolves() {
+    // Issue #144 P0: 同一源文件的多个 package 合并进单一 Service（Python
+    // canonical）。本 fixture 两个包 → 单个 LogService（package_name 取首个
+    // 过程的 package "PKG_LOG"）；包内限定调用 `PKG_LOG.inst_log` 解析到合并
+    // 包自身 → `this.instLog` 自调用，不再产生跨服务注入。
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let sql_file = manifest_dir.join(FIXTURES_REL).join("issue_71_cross_pkg_schema.sql");
     let tmp = tempfile::tempdir().expect("Failed to create temp dir");
     let out_dir = tmp.path().join("dest");
     let generated = run_conversion(&sql_file, &out_dir);
-    let service = fs::read_to_string(service_path(&out_dir, "Biz")).expect("BizService.java not generated");
+    let service = fs::read_to_string(service_path(&out_dir, "Log")).expect("LogService.java not generated");
+    assert!(
+        !service_path(&out_dir, "Biz").exists(),
+        "merged single-service semantics must not emit BizService:\n{}",
+        service
+    );
 
-    assert!(service.contains("logService.instLog("), "schema-qualified package call must resolve:\n{}", service);
+    assert!(service.contains("this.instLog("), "same-file qualified call must resolve to this.:\n{}", service);
     assert!(!service.contains("// CALL"), "resolved call must not remain a CALL fallback:\n{}", service);
     assert!(
-        service.contains("private final LogService logService;"),
-        "LogService field must be injected:\n{}",
+        !service.contains("private final LogService logService;"),
+        "self-service must not be field-injected:\n{}",
         service
     );
-    assert!(
-        service.contains("BizService(BizMapper bizMapper, LogService logService)"),
-        "LogService must be a constructor parameter:\n{}",
-        service
-    );
-    assert_eq!(generated.total_cross_calls, 1);
+    assert_eq!(generated.total_cross_calls, 0);
     assert_eq!(generated.unresolved_calls, 0);
 
     let config = AppConfig {
@@ -647,6 +651,7 @@ fn issue_71_schema_qualified_cross_package_call_resolves() {
         1,
         &result.filter_dropped_packages,
     );
+    // 合并后两包过程同属 LogService，sql_package 均为合并包名 "PKG_LOG"。
     assert!(report
         .mappings
         .iter()
@@ -654,7 +659,7 @@ fn issue_71_schema_qualified_cross_package_call_resolves() {
     assert!(report
         .mappings
         .iter()
-        .any(|mapping| { mapping.sql_package == "PKG_BIZ" && mapping.sql_procedure == "do_it" }));
+        .any(|mapping| { mapping.sql_package == "PKG_LOG" && mapping.sql_procedure == "do_it" }));
 }
 
 #[test]

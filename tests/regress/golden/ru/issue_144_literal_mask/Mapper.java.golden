@@ -1,15 +1,3 @@
-// ===== FILE: Issue144litHelperMapper.java =====
-package com.example.demo.mapper;
-
-import org.apache.ibatis.annotations.*;
-
-@Mapper
-public interface Issue144litHelperMapper {
-
-    // No direct DML operations for pkg_issue144lit_helper
-}
-
-// ===== FILE: Issue144litMapper.java =====
 package com.example.demo.mapper;
 
 import java.util.List;
