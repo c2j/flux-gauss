@@ -1582,6 +1582,7 @@ class ProcedureInfo:
     _loop_vars: set = field(default_factory=set)           # 游标 FOR 循环变量名
     _active_loop_vars: list = field(default_factory=list)  # 活跃嵌套循环变量栈
     _inline_unquote_next: bool = False                     # concat 内联后下一字面量去前引号
+    pending_expr_out_args: list = field(default_factory=list)  # R1-P4: expression-position OUT calls needing temp carrier + writeback
 
 
 @dataclass
@@ -3214,17 +3215,52 @@ def _plan_out_arg(arg_ast, arg_java: str, proc: ProcedureInfo, target_inner: str
 
 def _plan_out_arg_expr(arg_ast, proc, target_inner: str, all_packages: dict = None) -> str:
     """Expression-context variant of `_plan_out_arg` (#144): function calls
-    inside expressions cannot emit pre/post statements, so temp-carrier
-    writebacks degrade to an inline `new AtomicReference<target>(value)` —
-    the OUT value is passed in but not written back (compile-clean)."""
+    inside expressions cannot emit pre/post statements inline, so the plan is
+    recorded on ``proc.pending_expr_out_args`` and `_flush_pending_expr_out_args`
+    splices the temp-carrier declaration before / the write-back after the
+    enclosing emitted line (R1-P4, gh_comment 4731279909). Args with no
+    caller-side write-back target (literals, plain expressions) keep the
+    inline `new AtomicReference<target>(value)` degrade."""
     raw = _expr_to_java(arg_ast, proc, as_read=False, all_packages=all_packages)
     expr, pre, post = _plan_out_arg(arg_ast, raw, proc, target_inner)
-    if not pre and not post:
-        return expr
-    read = _expr_to_java(arg_ast, proc, as_read=True, all_packages=all_packages)
-    src_t = _infer_expr_type(arg_ast, proc)
-    val = _coerce_type(read, src_t, target_inner)
-    return f"new java.util.concurrent.atomic.AtomicReference<{target_inner}>({val})"
+    if pre or post:
+        proc.pending_expr_out_args.append({"tmp": expr, "pre": list(pre), "post": list(post)})
+    return expr
+
+
+def _flush_pending_expr_out_args(proc, lines: list) -> list:
+    """Splice recorded expression-call OUT writebacks into the emitted body:
+    the temp-carrier declaration goes immediately before the line that uses
+    ``tmp``, the write-back immediately after — mirroring the statement-call
+    pre/post emission of `_plan_out_arg`. Lines that cannot be followed by a
+    write-back (``return``/``throw`` — the statement exits the method) still
+    get the declaration but skip the post line, which would be unreachable."""
+    pending = getattr(proc, "pending_expr_out_args", None) or []
+    if not pending:
+        return lines
+    proc.pending_expr_out_args = []
+    out = list(lines)
+    for entry in pending:
+        tmp = entry.get("tmp", "")
+        if not tmp:
+            continue
+        idx = next(
+            (i for i, l in enumerate(out)
+             if re.search(rf'(?<![\w.]){re.escape(tmp)}(?![\w(])', l)),
+            None,
+        )
+        if idx is None:
+            continue
+        indent = out[idx][:len(out[idx]) - len(out[idx].lstrip())]
+        pre = [indent + l.lstrip() if l.strip() else l for l in entry.get("pre", [])]
+        stripped = out[idx].strip()
+        post = [] if re.match(r'^(return|throw)\b', stripped) else [
+            indent + l.lstrip() if l.strip() else l for l in entry.get("post", [])
+        ]
+        out[idx:idx] = pre
+        idx += len(pre)
+        out[idx + 1:idx + 1] = post
+    return out
 
 
 def _call_arg_spans(line: str, open_paren: int):
@@ -18481,6 +18517,10 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                 string_inner=_inner_type_is_string(_inner),
                 proc=proc, all_packages=all_packages))
         body_lines = _rep
+
+    # R1-P4: expression-position OUT calls recorded temp-carrier plans during
+    # _expr_to_java; splice declarations/write-backs around their call lines.
+    body_lines = _flush_pending_expr_out_args(proc, body_lines)
 
     body_lines = hoisted_decls + body_lines
 

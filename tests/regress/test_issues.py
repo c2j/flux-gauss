@@ -1542,6 +1542,44 @@ class TestIssue144R1_ExprOutCall:
         )
 
 
+class TestIssue144R1_ExprOutWriteback:
+    """R1-P4 (gh_comment 4731279909): an OUT/INOUT argument inside an
+    expression-position call must still get temp-carrier pre/post write-back —
+    previously `_plan_out_arg_expr` dropped them, so the callee's OUT value
+    never reached the caller's variable (runtime OUT_AFTER stayed NULL)."""
+
+    SQL_FILE = "issue_144_expr_out_writeback.sql"
+
+    def test_in_param_out_arg_gets_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
+        call_idx = svc.find("this.bump(")
+        wb_idx = svc.find("pSeed = ", call_idx)
+        assert call_idx != -1 and wb_idx != -1 and wb_idx > call_idx, (
+            f"write-back must follow the expression call, got:\n{svc[:1500]}"
+        )
+        assert "AtomicReference<Long> __out_arg" in svc, (
+            f"temp carrier declaration must be emitted, got:\n{svc[:1500]}"
+        )
+        # The write-back must land BEFORE p_after reads p_seed, so the OUT
+        # param observes the callee's value (PL/pgSQL semantics).
+        assert svc.find("pAfter.set", wb_idx) > wb_idx, (
+            f"p_after assignment must come after the write-back, got:\n{svc[:1500]}"
+        )
+
+    def test_return_position_skips_unreachable_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
+        fnc_idx = svc.find("public Long fnc")
+        assert fnc_idx != -1
+        fnc_body = svc[fnc_idx:]
+        ret_idx = fnc_body.find("return this.bump(")
+        assert ret_idx != -1, f"fnc must return the call result, got:\n{fnc_body[:800]}"
+        assert "pSeed = " not in fnc_body[ret_idx:], (
+            f"no write-back may follow a return statement, got:\n{fnc_body[:800]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:
