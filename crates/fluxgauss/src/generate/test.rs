@@ -1004,6 +1004,16 @@ fn domain_test_value(
         if quoted {
             let inner = &dv[1..dv.len() - 1];
             let jtl_q = java_type.to_lowercase();
+            // Issue #144 R1-R3 (PR #145 review, gh_comment 4731279919):
+            // `inner.chars().all(is_ascii_digit)` is vacuously true for "" —
+            // `DEFAULT ''` on a numeric param emitted `Long pX = ;`.
+            if inner.is_empty() {
+                return if jtl_q.contains("string") {
+                    "\"\"".to_string()
+                } else {
+                    default_test_value(java_type, &jn)
+                };
+            }
             if inner.chars().all(|c| c.is_ascii_digit()) && !jtl_q.contains("string") {
                 return inner.to_string();
             }
