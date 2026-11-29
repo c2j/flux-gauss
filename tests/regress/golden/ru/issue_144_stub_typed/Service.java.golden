@@ -19,22 +19,22 @@ public class Issue144StubTypedService {
         this.issue144StubTypedMapper = issue144StubTypedMapper;
     }
 
-    // Source: issue_144_stub_typed.helper_map (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:16-19
+    // Source: issue_144_stub_typed.helper_map (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:17-20
     public void helperMap(String pA, AtomicReference<Object> pM) {
         pM.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:helper_map */ null);
     }
 
-    // Source: issue_144_stub_typed.helper_num (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:21-24
+    // Source: issue_144_stub_typed.helper_num (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:22-25
     public void helperNum(long pN, AtomicReference<Long> pOut) {
         pOut.set(Long.parseLong(String.valueOf(pN * 2)));
     }
 
-    // Source: issue_144_stub_typed.helper_str (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:26-29
+    // Source: issue_144_stub_typed.helper_str (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:27-30
     public void helperStr(String pA, AtomicReference<String> pOut) {
         pOut.set(String.valueOf(pA));
     }
 
-    // Source: issue_144_stub_typed.prc_stub_typed (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:31-49
+    // Source: issue_144_stub_typed.prc_stub_typed (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:32-50
     public void prcStubTyped() {
         Long vCnt = 0L;
         String vIn = "x";
@@ -45,5 +45,13 @@ public class Issue144StubTypedService {
         this.helperMap(vIn, vMap);
         this.helperNum(Long.valueOf(vCnt), vNum);
         this.helperStr(vIn, vTxt);
+    }
+
+    // Source: issue_144_stub_typed.prc_stub_cast (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:58-65
+    public void prcStubCast() {
+        String vIn = "x";
+        AtomicReference<Object> vMap2 = new AtomicReference<>(null);
+        vMap2.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_cast */ 0);
+        this.helperMap(vIn, vMap2);
     }
 }
