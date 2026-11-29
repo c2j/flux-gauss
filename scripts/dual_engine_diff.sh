@@ -16,6 +16,10 @@
 #   RUST_BIN     fluxgauss binary (default: cargo run -q -p fluxgauss --)
 #   KEEP=1       keep temp dirs and print their paths
 #   --raw        disable normalization (diff generated sources verbatim)
+#   DUAL_DIFF_MAX_LINES  optional non-negative integer: content diff_lines may
+#                        exceed 0 up to this budget without failing the run
+#                        (engine_fails / file_set_divs always fail). Used by
+#                        CI while known P1-P3 semantic divergences remain.
 #
 # Exit code: 0 = no divergence on any compared file; 1 = divergence found;
 #            2 = tool/usage error.
@@ -125,6 +129,8 @@ trap 'if [ "${KEEP:-0}" != "1" ]; then rm -rf "$WORK"; fi' EXIT
 total_fixtures=0
 total_diverged_files=0
 total_diff_lines=0
+total_engine_fails=0
+total_set_divs=0
 declare -a summary_rows=()
 
 for fixture in "${fixtures[@]}"; do
@@ -154,6 +160,7 @@ EOF
     total_fixtures=$((total_fixtures + 1))
 
     if [ $py_rc -ne 0 ] || [ $ru_rc -ne 0 ]; then
+        total_engine_fails=$((total_engine_fails + 1))
         summary_rows+=("$stem|ENGINE_FAIL|py_rc=$py_rc ru_rc=$ru_rc|-|-|-|")
         continue
     fi
@@ -167,6 +174,7 @@ EOF
     set_div=0
     [ -n "$missing_py" ] && set_div=1
     [ -n "$missing_ru" ] && set_div=1
+    [ $set_div -eq 1 ] && total_set_divs=$((total_set_divs + 1))
 
     fixture_diff_lines=0
     fixture_div_files=0
@@ -215,7 +223,7 @@ for row in "${summary_rows[@]}"; do
     printf '%-38s %-12s %-28s %s\n' "$stem" "$cat" "$div" "$miss"
 done
 echo ""
-echo "totals: fixtures=$total_fixtures diverged_files=$total_diverged_files diff_lines=$total_diff_lines"
+echo "totals: fixtures=$total_fixtures diverged_files=$total_diverged_files diff_lines=$total_diff_lines engine_fails=$total_engine_fails file_set_divs=$total_set_divs"
 
 # ── 分歧样例（每 fixture 前 $SAMPLE_N 条）──
 for row in "${summary_rows[@]}"; do
@@ -232,4 +240,18 @@ if [ "${KEEP:-0}" = "1" ]; then
     echo "workdir kept: $WORK"
 fi
 
-[ "$total_diff_lines" -eq 0 ] && [ "$total_diverged_files" -eq 0 ]
+# Issue #144 R1-R4 (PR #145 review, gh_comment 4731279926): engine failures
+# and file-set mismatches are divergence too — they must force non-zero exit.
+# DUAL_DIFF_MAX_LINES (optional) budgets known content divergences; it never
+# excuses engine_fails or file_set_divs.
+content_ok=0
+if [ -n "${DUAL_DIFF_MAX_LINES:-}" ]; then
+    case "$DUAL_DIFF_MAX_LINES" in
+        ''|*[!0-9]*) echo "dual_engine_diff: DUAL_DIFF_MAX_LINES must be a non-negative integer" >&2; exit 2;;
+    esac
+    # 预算模式下 diverged_files 仅为信息量；行数预算内即视为内容面通过。
+    [ "$total_diff_lines" -le "$DUAL_DIFF_MAX_LINES" ] && content_ok=1
+else
+    [ "$total_diff_lines" -eq 0 ] && [ "$total_diverged_files" -eq 0 ] && content_ok=1
+fi
+[ "$content_ok" -eq 1 ] && [ "$total_engine_fails" -eq 0 ] && [ "$total_set_divs" -eq 0 ]
