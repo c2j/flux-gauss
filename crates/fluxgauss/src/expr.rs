@@ -2023,19 +2023,22 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
             } else {
                 format!("{}.get(\"{}\")", object_java, camel)
             };
-            // composite_type_shims: array-typed record fields hold a
-            // java.util.List inside the map — cast so indexOf/subscript/
-            // size compile against the typed list.
+            // composite_type_shims / %ROWTYPE / record params: the map slot
+            // holds Object — route through typed_rowtype_field so scalar
+            // fields (Long/Integer/BigDecimal/Timestamp/Boolean/String/...)
+            // get their declared-type cast/null-safe unbox, not just List<>.
+            // Issue #144 R1-R1 (PR #145 review, gh_comment 4731279915):
+            // previously only List<> fields were cast, leaving scalar reads
+            // as raw Object (Object.compareTo / Object→Boolean assignment
+            // javac errors).
             let base_var = match object.as_ref() {
                 Expr::PlVariable(n) | Expr::ColumnRef(n) => Some(n.join(".")),
                 _ => None,
             };
-            if let Some(list_ty) =
-                base_var.as_deref().and_then(|b| record_field_java_type(proc, b, field)).filter(|t| t.contains("List<"))
-            {
-                return format!("(({}) {})", list_ty, raw);
+            match base_var.as_deref() {
+                Some(b) => typed_rowtype_field(raw, b, field, proc),
+                None => raw,
             }
-            raw
         }
         Expr::CursorAttribute { cursor, attribute } => {
             let cursor_name_raw = match cursor.as_ref() {
@@ -2939,8 +2942,20 @@ pub(crate) fn typed_rowtype_field(raw_get: String, base_var: &str, field: &str, 
         format!("({} == null ? null : ((Number) {}).longValue())", raw_get, raw_get)
     } else if field_type == "Integer" || field_type == "int" {
         format!("({} == null ? null : ((Number) {}).intValue())", raw_get, raw_get)
+    } else if field_type == "Double" || field_type == "double" {
+        format!("({} == null ? null : ((Number) {}).doubleValue())", raw_get, raw_get)
+    } else if field_type == "Float" || field_type == "float" {
+        format!("({} == null ? null : ((Number) {}).floatValue())", raw_get, raw_get)
     } else if field_type.contains("BigDecimal") {
         format!("({} == null ? null : new java.math.BigDecimal(String.valueOf({})))", raw_get, raw_get)
+    } else if field_type == "Boolean" || field_type == "boolean" {
+        format!("((Boolean) {})", raw_get)
+    } else if field_type == "String" {
+        format!("((String) {})", raw_get)
+    } else if field_type.contains("java.sql.Date") || field_type == "Date" {
+        format!("((java.sql.Date) {})", raw_get)
+    } else if field_type.contains("Map<") || field_type.contains("java.util.Map") {
+        format!("((java.util.Map<String, Object>) {})", raw_get)
     } else {
         raw_get
     }
@@ -5541,6 +5556,20 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
         }
         _ => {}
     }
+    // RECORD/rowtype 字段读：声明字段类型优先（Python `_infer_expr_type`
+    // 对偶）。`v_summary.total_salary`(NUMERIC) 渲染为 Map.getOrDefault，
+    // 渲染侧兜底只能推出 ""/Object，compareTo 落在 raw Object 上编译失败。
+    if let ogsql_parser::ast::Expr::FieldAccess { object, field } = ast {
+        let base = match object.as_ref() {
+            ogsql_parser::ast::Expr::PlVariable(n) | ogsql_parser::ast::Expr::ColumnRef(n) => n.join("."),
+            _ => String::new(),
+        };
+        if !base.is_empty() {
+            if let Some(t) = record_field_java_type(proc, &base, field) {
+                return t;
+            }
+        }
+    }
     // 渲染侧兜底：方法返回类型先于变量名前缀推断。
     let j = java.trim();
     if j.ends_with(".longValue()")
@@ -6196,9 +6225,11 @@ mod tests {
         );
 
         let st = resolve_column_ref("v_wm.src_table", &proc);
+        // Issue #144 R1-R1: scalar String fields cast to declared type too —
+        // raw Object reads fail String-typed assignments/method calls.
         assert_eq!(
-            st, "vWm.getOrDefault(\"srcTable\", vWm.get(\"src_table\"))",
-            "String field stays raw for null checks: {}",
+            st, "((String) vWm.getOrDefault(\"srcTable\", vWm.get(\"src_table\")))",
+            "String field gets declared-type cast: {}",
             st
         );
     }

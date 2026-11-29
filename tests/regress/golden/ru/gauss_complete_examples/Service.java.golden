@@ -38,7 +38,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: string_split (FUNCTION) — {FIXTURES_ROOT}/gauss_complete_examples.sql:5-31
-    public Object stringSplit(String pString, String pDelimiter) {
+    public java.util.List<String> stringSplit(String pString, String pDelimiter) {
         List<String> vArray = new java.util.ArrayList<>();
         Integer vEnd = 0;
         Integer vIdx = 1;
@@ -60,7 +60,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: array_length (FUNCTION) — {FIXTURES_ROOT}/gauss_complete_examples.sql:35-41
-    public Integer arrayLength(Object pArray) {
+    public Integer arrayLength(java.util.List<String> pArray) {
         return ((java.util.List<?>) pArray).size();
     }
 
@@ -139,7 +139,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_open_cursor.proc_get_employee_cursor (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:221-245
-    public void procGetEmployeeCursor(int pDeptId, java.math.BigDecimal pMinSalary, AtomicReference<Object> pResult) {
+    public void procGetEmployeeCursor(int pDeptId, java.math.BigDecimal pMinSalary, AtomicReference<java.util.List<java.util.Map<String, Object>>> pResult) {
         List<Map<String, Object>> pResultResult = null;
         int pResultIdx = 0;
         Object p_result = null;
@@ -152,7 +152,6 @@ public class GaussCompleteExamplesService {
     @Transactional
     public void procProcessDynamicQuery(String pTableName, String pWhereClause, String pOrderBy) {
         Integer vBatchSize = 500;
-        Object vCursor = null;
         Integer vRecId = 0;
         String vRecName = null;
         String vRecStatus = null;
@@ -167,6 +166,7 @@ public class GaussCompleteExamplesService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         int _loopGuard1 = 0;
+        java.util.List<java.util.Map<String, Object>> vCursor = new java.util.ArrayList<>();
         Object v_cursor = null;
         try {
             vStartTime = new java.sql.Timestamp(System.currentTimeMillis());
@@ -228,7 +228,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_open_cursor.proc_paginated_query (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:344-381
-    public void procPaginatedQuery(int pPageSize, int pPageNum, AtomicReference<Object> pDataCursor, AtomicReference<Object> pCountCursor) {
+    public void procPaginatedQuery(int pPageSize, int pPageNum, AtomicReference<java.util.List<java.util.Map<String, Object>>> pDataCursor, AtomicReference<java.util.List<java.util.Map<String, Object>>> pCountCursor) {
         Integer vOffset = 0;
         List<Map<String, Object>> pCountCursorResult = null;
         int pCountCursorIdx = 0;
@@ -253,7 +253,7 @@ public class GaussCompleteExamplesService {
 
     // Source: pkg_cursor_advanced.proc_cursor_dynamic_using (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:543-597
     @Transactional
-    public void procCursorDynamicUsing(String pTableName, String pStatusList, java.math.BigDecimal pMinAmount, java.sql.Date pStartDate, AtomicReference<Object> pResult) {
+    public void procCursorDynamicUsing(String pTableName, String pStatusList, java.math.BigDecimal pMinAmount, java.sql.Date pStartDate, AtomicReference<java.util.List<java.util.Map<String, Object>>> pResult) {
         String vInClause = null;
         String vSql = null;
         List<String> vStatusArray = new java.util.ArrayList<>();
@@ -304,7 +304,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_cursor_advanced.proc_multi_cursor_return (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:625-650
-    public void procMultiCursorReturn(int pQueryId, AtomicReference<Object> pDataCursor, AtomicReference<Object> pMetaCursor) {
+    public void procMultiCursorReturn(int pQueryId, AtomicReference<java.util.List<java.util.Map<String, Object>>> pDataCursor, AtomicReference<java.util.List<java.util.Map<String, Object>>> pMetaCursor) {
         List<Map<String, Object>> pDataCursorResult = null;
         int pDataCursorIdx = 0;
         List<Map<String, Object>> pMetaCursorResult = null;
@@ -320,7 +320,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_cursor_advanced.proc_paginate_with_using (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:652-671
-    public void procPaginateWithUsing(String pBaseSql, int pPageSize, int pPageNum, String pBindValues, AtomicReference<Object> pDataCursor, AtomicReference<Object> pTotalCursor) {
+    public void procPaginateWithUsing(String pBaseSql, int pPageSize, int pPageNum, String pBindValues, AtomicReference<java.util.List<java.util.Map<String, Object>>> pDataCursor, AtomicReference<java.util.List<java.util.Map<String, Object>>> pTotalCursor) {
         String vCountSql = null;
         Integer vOffset = 0;
         String vPageSql = null;
@@ -342,7 +342,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_cursor_lifecycle.proc_get_raw_cursor (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:704-715
-    public void procGetRawCursor(int pDeptId, AtomicReference<Object> pCursor) {
+    public void procGetRawCursor(int pDeptId, AtomicReference<java.util.List<java.util.Map<String, Object>>> pCursor) {
         List<Map<String, Object>> pCursorResult = null;
         int pCursorIdx = 0;
         Object p_cursor = null;
@@ -353,7 +353,7 @@ public class GaussCompleteExamplesService {
 
     // Source: pkg_cursor_lifecycle.proc_enhance_cursor (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:717-749
     @Transactional
-    public void procEnhanceCursor(Object pInCursor, AtomicReference<Object> pOutCursor) {
+    public void procEnhanceCursor(java.util.List<java.util.Map<String, Object>> pInCursor, AtomicReference<java.util.List<java.util.Map<String, Object>>> pOutCursor) {
         Integer vDeptId = 0;
         java.sql.Date vHireDate = null;
         Integer vId = 0;
@@ -374,7 +374,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_cursor_lifecycle.proc_consume_cursor (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:751-783
-    public void procConsumeCursor(Object pCursor, AtomicReference<Object> pMap, AtomicReference<String> pSummary) {
+    public void procConsumeCursor(java.util.List<java.util.Map<String, Object>> pCursor, AtomicReference<Object> pMap, AtomicReference<String> pSummary) {
         Integer vCount = 0;
         String vLevel = null;
         java.math.BigDecimal vSalary = java.math.BigDecimal.ZERO;
@@ -405,8 +405,8 @@ public class GaussCompleteExamplesService {
 
     // Source: pkg_cursor_lifecycle.proc_full_pipeline (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:785-794
     public void procFullPipeline(int pDeptId) {
-        AtomicReference<Object> vCursor1 = new AtomicReference<>(null);
-        AtomicReference<Object> vCursor2 = new AtomicReference<>(null);
+        AtomicReference<java.util.List<java.util.Map<String, Object>>> vCursor1 = new AtomicReference<>(new java.util.ArrayList<>());
+        AtomicReference<java.util.List<java.util.Map<String, Object>>> vCursor2 = new AtomicReference<>(new java.util.ArrayList<>());
         AtomicReference<Object> vResult = new AtomicReference<>(null);
         this.procGetRawCursor(pDeptId, vCursor1);
         this.procEnhanceCursor(vCursor1.get(), vCursor2);

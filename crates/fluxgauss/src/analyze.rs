@@ -198,6 +198,26 @@ pub fn analyze_procedure(
             proc.param_rowtype_fields.insert(pname.to_lowercase(), fields);
         }
     }
+    // Issue #144 R1-R1 (PR #145 review, gh_comment 4731279915): params declared
+    // with a custom RECORD type (e.g. `p_rec IN rec_param`) also need field
+    // types — they lower to Map<String,Object> but scalar field reads must
+    // cast back to the declared Java type.
+    let record_params: Vec<(String, String)> =
+        proc.parameters.iter().map(|p| (p.name.clone(), p.sql_type.clone())).collect();
+    for (pname, sql_type) in record_params {
+        if proc.param_rowtype_fields.contains_key(&pname.to_lowercase()) {
+            continue;
+        }
+        if let Some(ct) = crate::extract::find_custom_type(&proc.custom_types, &sql_type)
+            .or_else(|| crate::extract::find_custom_type(&proc.custom_types, &sql_type.to_lowercase()))
+        {
+            if ct.is_record && !ct.fields.is_empty() {
+                let fields: std::collections::HashMap<String, String> =
+                    ct.fields.iter().map(|(n, t)| (n.to_lowercase(), t.clone())).collect();
+                proc.param_rowtype_fields.insert(pname.to_lowercase(), fields);
+            }
+        }
+    }
     // Issue #136 batch-4 F5: snapshot which IN params participate in NULL
     // semantics BEFORE `body` is detached for statement lowering — the
     // boxed-signature decision must be identical during expr lowering and
@@ -438,6 +458,13 @@ pub fn process_declaration(
                             // configured shim type (e.g. map_object k/v
                             // text[]) lower to typed parallel Lists.
                             if let Some(fields) = composite_shim_fields(proc, &sql_type, ctx.as_deref()) {
+                                proc.rowtype_field_types.insert(var.name.to_lowercase(), fields);
+                            } else if !ct.fields.is_empty() {
+                                // Issue #144 R1-R1: plain custom RECORD locals
+                                // (non-shim) also expose declared field types
+                                // so `v.f` scalar reads cast correctly.
+                                let fields: std::collections::HashMap<String, String> =
+                                    ct.fields.iter().map(|(n, t)| (n.to_lowercase(), t.clone())).collect();
                                 proc.rowtype_field_types.insert(var.name.to_lowercase(), fields);
                             }
                             "Map<String, Object>".into()

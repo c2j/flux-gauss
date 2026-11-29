@@ -457,6 +457,7 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
     let mut packages = Vec::new();
     let mut skipped = Vec::new();
     let mut errors = Vec::new();
+    let mut orphan_custom_types: HashMap<String, crate::types::CustomTypeInfo> = HashMap::new();
     let mut package_origins: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut total_statements_parsed = 0usize;
     let total = sql_files.len();
@@ -483,6 +484,9 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
                     packages.extend(result.packages);
                     skipped.extend(result.skipped);
                     errors.extend(result.errors);
+                    for (name, ct) in result.orphan_custom_types {
+                        orphan_custom_types.entry(name).or_insert(ct);
+                    }
                     crate::progress::progress_bar("Parse", idx + 1, total, &format!("Cached {}", basename));
                     continue;
                 }
@@ -542,6 +546,9 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
         packages.extend(result.packages);
         skipped.extend(result.skipped);
         errors.extend(result.errors);
+        for (name, ct) in result.orphan_custom_types {
+            orphan_custom_types.entry(name).or_insert(ct);
+        }
     }
 
     crate::progress::progress_done("Parse", total);
@@ -588,7 +595,7 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
         ));
     }
 
-    ParsedPackages { packages, summaries, warnings, skipped, errors, filter_dropped: Vec::new() }
+    ParsedPackages { packages, summaries, warnings, skipped, errors, filter_dropped: Vec::new(), orphan_custom_types }
 }
 
 /// Issue #144 P0 (Python parity): one source file yields ONE PackageInfo —
@@ -640,10 +647,22 @@ fn merge_package_info(existing: &mut PackageInfo, incoming: PackageInfo, skipped
         }
     }
 
-    let mut seen: BTreeSet<(String, usize)> =
-        existing.procedures.iter().map(|proc| (proc.proc_name.clone(), proc.parameters.len())).collect();
+    // Issue #144 R1-R2 (PR #145 review, gh_comment 4731279917): dedup key must
+    // be the full overload signature — (name, arity) alone drops valid
+    // same-arity overloads differing in param types/modes/OUT shape
+    // (PKG_INST_XML_INTERFACE.add_data, PKG_MT_HANDLE.mt_genl_info_mang).
+    fn overload_sig(proc: &crate::types::ProcedureInfo) -> String {
+        let params = proc
+            .parameters
+            .iter()
+            .map(|p| format!("{}:{}:{:?}", p.java_type, p.sql_type, p.mode))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{}|{}|{}|{}", proc.is_function, proc.return_type.as_deref().unwrap_or(""), proc.proc_name, params)
+    }
+    let mut seen: BTreeSet<String> = existing.procedures.iter().map(overload_sig).collect();
     for proc in incoming.procedures {
-        let key = (proc.proc_name.clone(), proc.parameters.len());
+        let key = overload_sig(&proc);
         if !seen.insert(key) {
             skipped.push(SkippedItem {
                 item_type: "ROUTINE".into(),
@@ -841,14 +860,20 @@ fn phase2_analyze(
     let total: usize = packages.iter().map(|p| p.procedures.len()).sum();
     let mut idx = 0;
 
-    for pkg in &mut packages {
-        // Review #129 B3: resolve record field %TYPE anchors against the DDL
-        // schema cache before custom_types is cloned into each procedure —
-        // keeps DTO declarations and test fixtures on one resolved truth.
+    // Issue #144 R1-R1 follow-up (PR #145 L0): custom types are a GLOBAL
+    // namespace — `CREATE TYPE dept_summary` in one file must resolve
+    // `v dept_summary` declarations in every other package (Python resolves
+    // corpus-wide; Rust kept them per-package, leaving `Object vSummary`
+    // and uncompilable `.compareTo` on raw Object reads). Resolve each
+    // package's field %TYPE anchors up front, then union all custom types;
+    // a package's own definition wins on name conflicts.
+    let mut global_custom_types: HashMap<String, crate::types::CustomTypeInfo> = parsed.orphan_custom_types;
+    // Orphan (procedure-less DDL file) types skip the per-package resolution
+    // loop — resolve their %TYPE anchors here too so fields aren't stale.
+    let _ = crate::analyze::resolve_custom_record_field_types(&mut global_custom_types, &ddl_schema);
+    for pkg in packages.iter_mut() {
         let unresolved_anchors = crate::analyze::resolve_custom_record_field_types(&mut pkg.custom_types, &ddl_schema);
         for (tname, fname, sql) in unresolved_anchors {
-            // Review #129 §4.4: unresolvable %TYPE anchors (e.g. variable
-            // anchors `x%TYPE`) must surface in the report, not stay silent.
             ctx.unresolved_calls.push(crate::types::UnresolvedCall {
                 caller: pkg.package_name.clone(),
                 callee: format!("{}.{}", tname, fname),
@@ -857,7 +882,18 @@ fn phase2_analyze(
                 hint: "%TYPE anchor unresolved — no DDL in sources and no column-name match; field stays Object".into(),
             });
         }
+        for (name, ct) in &pkg.custom_types {
+            global_custom_types.entry(name.clone()).or_insert_with(|| ct.clone());
+        }
+    }
+
+    for pkg in &mut packages {
         let pkg_custom_types = pkg.custom_types.clone();
+        // Per-package definitions override the global union on conflicts.
+        let mut merged_custom_types = global_custom_types.clone();
+        for (name, ct) in &pkg_custom_types {
+            merged_custom_types.insert(name.clone(), ct.clone());
+        }
         // Issue #124: package-level vars whose type is a custom collection /
         // record were extracted as `Object`; resolve them once here so both
         // per-procedure analysis and service generation see the real type.
@@ -885,7 +921,7 @@ fn phase2_analyze(
         }
 
         for proc in &mut pkg.procedures {
-            proc.custom_types = pkg_custom_types.clone();
+            proc.custom_types = merged_custom_types.clone();
             proc.package_vars = pkg_vars.clone();
             // Issue #136 corpus: `other_pkg.var` references need the OTHER
             // packages' package-var tables — proc.package_vars only holds

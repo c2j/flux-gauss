@@ -186,14 +186,10 @@ def test_cross_package_call_resolution_parity_multi_file(tmp_path):
 
 
 @pytest.mark.parametrize("fixture", MULTI_PACKAGE_FIXTURES)
-@pytest.mark.xfail(
-    strict=True,
-    reason="Known divergence: Python collapses all packages in one file into a "
-           "single PackageInfo (pkg_name = procedures[0].package), so a multi-package "
-           "file yields one Service; Rust yields one per package. Not addressed by #70.",
-)
 def test_multi_package_single_file_divergence(fixture, tmp_path):
-    """Documents the multi-package-per-file divergence so it flips when fixed."""
+    """Multi-package-per-file parity: Rust `merge_file_packages` now mirrors
+    Python's single-PackageInfo collapse (issue #144, devin-issue144-009), so
+    the former strict-xfail divergence has flipped to a real assertion."""
     sql = Path(FIXTURES_DIR) / fixture
     if not sql.is_file():
         pytest.skip(f"fixture missing: {fixture}")

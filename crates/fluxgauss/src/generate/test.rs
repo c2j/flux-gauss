@@ -553,41 +553,6 @@ fn mapper_method_any(
     }
 }
 
-/// Python `_extract_returning_cols`/`_into_vars` 的 sql_text 近似：
-/// 提取 `RETURNING col[, col...] [INTO var[, var...]]` 的列名与 INTO 变量
-/// （按位置配对），返回 (col, into_var) 列表。
-fn extract_returning_cols(sql_text: &str) -> Vec<(String, Option<String>)> {
-    let re = regex::Regex::new(r"(?is)\bRETURNING\s+(.+?)(?:\s+INTO\s+([\w\s,]+))?\s*$").unwrap();
-    let Some(caps) = re.captures(sql_text) else { return Vec::new() };
-    let cols: Vec<String> = caps[1].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-    let into_vars: Vec<String> = caps
-        .get(2)
-        .map(|m| m.as_str().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
-        .unwrap_or_default();
-    cols.iter().enumerate().map(|(i, c)| (c.clone(), into_vars.get(i).cloned())).collect()
-}
-
-/// Python returning_cols puts_parts 值规则：time/date→当前时间戳、
-/// salary/amount/price/pct/bonus→TEN、name/reason/fmt→"test"、其余→1。
-fn returning_col_put(col: &str, into_var: Option<&str>) -> String {
-    let c = col.to_lowercase();
-    let v = into_var.unwrap_or("").to_lowercase();
-    let val = if c.contains("time") || c.contains("date") || v.contains("time") || v.contains("date") {
-        "new java.sql.Timestamp(System.currentTimeMillis())".to_string()
-    } else if ["salary", "amount", "price", "pct", "bonus"].iter().any(|k| c.contains(k))
-        || ["bonus", "salary", "amount", "pct"].iter().any(|k| v.contains(k))
-    {
-        "java.math.BigDecimal.TEN".to_string()
-    } else if ["name", "reason", "fmt"].iter().any(|k| c.contains(k))
-        || ["name", "fmt", "reason"].iter().any(|k| v.contains(k))
-    {
-        "\"test\"".to_string()
-    } else {
-        "1".to_string()
-    };
-    format!("m.put(\"{}\", {});", escape_java_string(col), val)
-}
-
 /// Python `_collect_count_usage` 对偶：`v = ...Mapper.m(` 后 3 行内
 /// `== 0`/`Objects.equals(v, 0)` → exists；`> 0`/`!= 0`/`!Objects.equals` → guard。
 fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, String> {
@@ -879,23 +844,12 @@ fn mock_all_mapper_methods(mapper_name: &str, pkg: &PackageInfo) -> Vec<String> 
                 }
             }
             _ => {
-                // Python `_mock_select_return` 非 select + returning_cols 分支：
-                // INSERT/UPDATE...RETURNING 的 mock 返回填充 map。
-                // Rust DmlStatement 未存 returning_cols —— 从 sql_text 提取。
-                let ret_cols = extract_returning_cols(sql_text);
-                if ret_cols.is_empty() {
-                    lines.push(format!("        when({}.{}({})).thenReturn(1);", mapper_name, method_id, any_args));
-                } else {
-                    let puts_parts: Vec<String> =
-                        ret_cols.iter().map(|(c, v)| returning_col_put(c, v.as_deref())).collect();
-                    lines.push(format!(
-                        "        {{ var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); {} when({}.{}({})).thenReturn(m).thenReturn(null); }}",
-                        puts_parts.join(" "),
-                        mapper_name,
-                        method_id,
-                        any_args
-                    ));
-                }
+                // Non-Select DML always lowers to `int` in Rust
+                // (`return_type_for_dml`), even with RETURNING ... INTO —
+                // Python returns Map<String,Object> there and mocks a map,
+                // but a HashMap thenReturn against an int signature is a
+                // javac error (PR #145 L0). Rust keeps the int rowcount mock.
+                lines.push(format!("        when({}.{}({})).thenReturn(1);", mapper_name, method_id, any_args));
             }
         }
     }
@@ -1004,6 +958,12 @@ fn domain_test_value(
         if quoted {
             let inner = &dv[1..dv.len() - 1];
             let jtl_q = java_type.to_lowercase();
+            // Issue #144 R1-R3 (PR #145 review, gh_comment 4731279919):
+            // `inner.chars().all(is_ascii_digit)` is vacuously true for "" —
+            // `DEFAULT ''` on a numeric param emitted `Long pX = ;`.
+            if inner.is_empty() {
+                return if jtl_q.contains("string") { "\"\"".to_string() } else { default_test_value(java_type, &jn) };
+            }
             if inner.chars().all(|c| c.is_ascii_digit()) && !jtl_q.contains("string") {
                 return inner.to_string();
             }

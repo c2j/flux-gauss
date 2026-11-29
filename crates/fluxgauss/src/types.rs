@@ -588,6 +588,9 @@ pub struct ParsedPackages {
     pub errors: Vec<ConversionError>,
     /// Packages dropped entirely by procedure_filter (all routines excluded) (#120)
     pub filter_dropped: Vec<PackageInfo>,
+    /// Custom types from procedure-less files (pure DDL) — global namespace
+    /// feed for cross-file record/collection type resolution (#144 R1-R1).
+    pub orphan_custom_types: HashMap<String, CustomTypeInfo>,
 }
 
 pub struct AnalyzedPackages {
