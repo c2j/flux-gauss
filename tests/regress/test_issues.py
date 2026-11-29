@@ -1512,6 +1512,36 @@ class TestIssue144R1_InOutCarrier:
         )
 
 
+class TestIssue144R1_ExprOutCall:
+    """R1-P3 (gh_comment 4731279902): OUT calls buried in expressions — IF
+    conditions, RETURN expressions, nested call arguments — must still
+    promote their OUT-position locals to AtomicReference, otherwise the
+    generated call passes a plain value where the callee requires a carrier
+    (mvn compile failure)."""
+
+    SQL_FILE = "issue_144_expr_out_call.sql"
+
+    def test_condition_call_promotes_out_local(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
+        assert "AtomicReference<Long> vOut" in svc, (
+            f"OUT local used in IF-condition call must be a carrier, got:\n{svc[:1500]}"
+        )
+        assert "this.bump(vOut) > 0" in svc, (
+            f"condition call must pass the carrier itself, got:\n{svc[:1500]}"
+        )
+
+    def test_return_and_nested_arg_calls_promote_out_local(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
+        assert "return this.bump(vOut) + pN;" in svc, (
+            f"RETURN-expression call must pass the carrier, got:\n{svc[:1500]}"
+        )
+        assert "this.wrap(((Number) (pN)).longValue(), vOut)" in svc, (
+            f"nested-arg call must pass the carrier, got:\n{svc[:1500]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:

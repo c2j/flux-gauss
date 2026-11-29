@@ -1,0 +1,52 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ExprOutCallMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144ExprOutCallService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ExprOutCallService.class);
+
+    private final Issue144ExprOutCallMapper issue144ExprOutCallMapper;
+
+    public Issue144ExprOutCallService(Issue144ExprOutCallMapper issue144ExprOutCallMapper) {
+        this.issue144ExprOutCallMapper = issue144ExprOutCallMapper;
+    }
+    // Source: pkg_expr_helper.bump (FUNCTION) — issue_144_expr_out_call.sql:16-20
+    public Long bump(AtomicReference<Long> pX) {
+        pX.set(null);
+        pX.set(((Number) ((((Number) (pX.get() != null ? pX.get() : 0L)).longValue()) + (1))).longValue());
+        return pX.get();
+    }
+
+    // Source: pkg_expr_helper.wrap (FUNCTION) — issue_144_expr_out_call.sql:22-26
+    public Long wrap(Long pA, AtomicReference<Long> pB) {
+        pB.set(null);
+        pB.set(((Number) (pA * 2)).longValue());
+        return pB.get();
+    }
+
+    // Source: pkg_expr_out.prc_cond (PROCEDURE) — issue_144_expr_out_call.sql:37-49
+    public void prcCond(Long pN) {
+        Long vOut = 0L;
+        Long vFlag = 0L;
+        vOut = Long.valueOf(0);
+        vFlag = Long.valueOf(0);
+        if (((Number) (/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null != null ? /* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null : 0)).intValue() > 0) {
+            vFlag = Long.valueOf(1);
+        }
+        vFlag = (long) (0L);
+    }
+
+    // Source: pkg_expr_out.fnc_ret (FUNCTION) — issue_144_expr_out_call.sql:51-57
+    public Long fncRet(Long pN) {
+        Long vOut = 0L;
+        vOut = Long.valueOf(0);
+        return /* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:fnc_ret */ null + pN;
+    }
+}

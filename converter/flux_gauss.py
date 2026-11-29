@@ -3617,6 +3617,28 @@ def _extract_var_name(expr) -> str:
     return ""
 
 
+def _scan_expr_for_out_calls(node, proc, all_packages, local_var_names, promotions):
+    """Recursively find every FunctionCall/ProcedureCall node anywhere in an
+    expression AST (If/While conditions, Return expressions, BinaryOp
+    operands, nested call arguments, ...) and run the OUT-promotion check.
+    R1-P3 (gh_comment 4731279902): the statement-level walker only inspected
+    direct ProcedureCall/Perform/Assignment-FunctionCall shapes, so a call
+    buried in a condition left its OUT local unpromoted → the generated
+    call passed a plain value where an AtomicReference was required."""
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if key in ("FunctionCall", "ProcedureCall") and isinstance(val, dict):
+                args = val.get("args") or val.get("arguments") or []
+                _check_call_out_promotions(
+                    {"name": val.get("name", []), "arguments": args},
+                    proc, all_packages, local_var_names, promotions,
+                )
+            _scan_expr_for_out_calls(val, proc, all_packages, local_var_names, promotions)
+    elif isinstance(node, list):
+        for item in node:
+            _scan_expr_for_out_calls(item, proc, all_packages, local_var_names, promotions)
+
+
 def _walk_stmts_for_out_promotions(stmts, proc, all_packages, local_var_names, promotions):
     if not isinstance(stmts, list):
         return
@@ -3644,6 +3666,7 @@ def _walk_stmts_for_out_promotions(stmts, proc, all_packages, local_var_names, p
                         proc, all_packages, local_var_names, promotions,
                     )
             _recurse_stmt_for_out_promotions(stmt_data, proc, all_packages, local_var_names, promotions)
+            _scan_expr_for_out_calls(stmt_data, proc, all_packages, local_var_names, promotions)
 
 
 def _recurse_stmt_for_out_promotions(data, proc, all_packages, local_var_names, promotions):
