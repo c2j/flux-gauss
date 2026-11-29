@@ -1,0 +1,53 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144PromotedCollReadMapper;
+import com.example.demo.service.Issue144PromotedCollReadService;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue144PromotedCollReadServiceTest {
+
+    @Mock
+    private Issue144PromotedCollReadMapper issue144PromotedCollReadMapper;
+
+    @InjectMocks
+    private Issue144PromotedCollReadService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcFill_success() {
+        String pTag = "test_pTag";
+        AtomicReference<Map<String, Object>> pArr = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcFill(pArr, pTag);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcConsume_success() {
+        Long pA = 100L;
+        String pB = "test_pB";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcConsume(pA, pB);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDrive_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcDrive();
+    }
+}

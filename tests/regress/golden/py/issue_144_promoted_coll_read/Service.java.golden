@@ -1,0 +1,52 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144PromotedCollReadMapper;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144PromotedCollReadService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144PromotedCollReadService.class);
+
+    private final Issue144PromotedCollReadMapper issue144PromotedCollReadMapper;
+
+    public Issue144PromotedCollReadService(Issue144PromotedCollReadMapper issue144PromotedCollReadMapper) {
+        this.issue144PromotedCollReadMapper = issue144PromotedCollReadMapper;
+    }
+
+    private Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+    // Source: pkg_coll_read.prc_fill (PROCEDURE) — issue_144_promoted_coll_read.sql:17-21
+    public void prcFill(AtomicReference<Map<String, Object>> pArr, String pTag) {
+        pArr.set(null);
+        // CALL p_arr(...)
+        // CALL p_arr(...)
+    }
+
+    // Source: pkg_coll_read.prc_consume (PROCEDURE) — issue_144_promoted_coll_read.sql:23-26
+    public void prcConsume(Long pA, String pB) {
+        // Auto-generated from stored procedure
+    }
+
+    // Source: pkg_coll_read.prc_drive (PROCEDURE) — issue_144_promoted_coll_read.sql:28-39
+    public void prcDrive() {
+        String vTag = null;
+        Long vAfter = 0L;
+        Map<String, Object> vArr = new HashMap<>();
+        vTag = "x";
+        // CALL prc_fill(...)
+        // CALL prc_consume(...)
+        vAfter = (vArr.get(String.valueOf(2)) != null ? (vArr.get(String.valueOf(2)) instanceof Number ? ((Number) (vArr.get(String.valueOf(2)))).longValue() : _toLong(vArr.get(String.valueOf(2)))) : 0L);
+    }
+}

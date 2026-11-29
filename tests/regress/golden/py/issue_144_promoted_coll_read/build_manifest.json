@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_promoted_coll_read.sql",
+  "package_name": "issue_144_promoted_coll_read",
+  "files": {
+    "Service.java": "9fcc6b13b575562a",
+    "Mapper.java": "353a4f243ff30b8a",
+    "Mapper.xml": "e12956737d8b795d",
+    "ServiceTest.java": "6950fbd7344c8768"
+  }
+}

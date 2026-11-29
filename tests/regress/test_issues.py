@@ -1631,6 +1631,57 @@ class TestIssue144R1_BoxedNumCompare:
             assert "return null" in body
 
 
+class TestIssue144R2_PromotedCollRead:
+    """R2-P1: promoted collection carriers (AtomicReference<Map<..>>) keep
+    indexed element reads `v_arr(key)` — `AR.get(arg)` has no such overload.
+    Reads inside call argument lists hit `_patch_promoted_var_reads` skip
+    patterns and previously escaped the `var.get(key)` → `var.get().get(key)`
+    rewrite (BigfundService vBicArray, sortjavac 0→3 regression)."""
+
+    SQL_FILE = "issue_144_promoted_coll_read.sql"
+
+    def test_collection_local_promoted_to_carrier(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert "AtomicReference<Map<String, Object>> vArr" in svc, (
+            f"IN OUT collection local must be promoted, got:\n{svc[:1500]}"
+        )
+
+    def test_indexed_read_inside_call_args_is_unwrapped(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert "vArr.get().get(String.valueOf(1))" in svc, (
+            f"element read must unwrap carrier first, got:\n{svc[:1500]}"
+        )
+        # No surviving `vArr.get(<arg>)` — AR.get() takes no arguments.
+        assert not re.search(r'\bvArr\.get\([^)\s]', svc), (
+            f"bare vArr.get(arg) on the carrier must not remain, got:\n{svc[:1500]}"
+        )
+
+
+class TestIssue144R2_StubCastDiamond:
+    """R2-P2: TODO-stubs rendered under a cast inside `new AtomicReference<>()`
+    cannot rely on diamond inference — `(Map<String, Object>) new HashMap<>()`
+    infers HashMap<Object,Object> which is not convertible (InstXmlInterface
+    sortjavac regression). Stubs must emit explicit type arguments."""
+
+    SQL_FILE = "issue_144_stub_typed.sql"
+
+    def test_cast_position_stub_has_explicit_type_args(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue144StubTyped"))
+        assert "(Map<String, Object>) /* TODO: implement map_object()" in svc, (
+            f"cast-position TODO stub scenario missing, got:\n{svc[:1500]}"
+        )
+        assert "new java.util.HashMap<String, Object>()" in svc, (
+            f"stub must carry explicit type arguments, got:\n{svc[:1500]}"
+        )
+        assert "new java.util.HashMap<>()" not in svc, (
+            f"diamond HashMap stub must not remain (Object,Object inference), "
+            f"got:\n{svc[:1500]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:
