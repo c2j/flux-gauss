@@ -54,6 +54,6 @@ public class Issue144WhileDateArithService {
     public void prcInterestByAmount(Map<String, Object> pIDepositReceipt, String pIAmount, AtomicReference<Long> pOAccrualValue) {
         Long vTmp = ((Number)(0L)).longValue();
         vTmp = Long.parseLong(String.valueOf(Math.round(((Number) java.util.Objects.requireNonNullElse(Double.parseDouble(String.valueOf(pIAmount)) / (java.util.Optional.ofNullable((Number) (pIDepositReceipt.get("amount"))).map(Number::longValue).orElse(0L) + java.util.Optional.ofNullable((Number) ((pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount")) != null ? pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount")) : 0))).map(Number::longValue).orElse(0L)) * 2, 0)).doubleValue() * Math.pow(10, 2)) / Math.pow(10, 2)));
-        pOAccrualValue.set(Long.parseLong(String.valueOf(vTmp)));
+        pOAccrualValue.set(Long.valueOf(vTmp));
     }
 }

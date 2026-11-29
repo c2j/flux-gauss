@@ -33,7 +33,7 @@ public class Issue34OrderService {
             vAmount = java.math.BigDecimal.valueOf(pQuantity).multiply(pUnitPrice);
             issue34OrderMapper.insertTIssue34Order(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy,  vAmount,  vOrderId);
             issue34OrderMapper.insertTIssue34OrderLog(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy,  vOrderId);
-            pOrderId.set(Long.parseLong(String.valueOf(vOrderId)));
+            pOrderId.set(Long.valueOf(vOrderId));
             pTotalAmount.set(vAmount);
             pStatusMsg.set("Order created successfully");
         } catch (Exception __e1) {
