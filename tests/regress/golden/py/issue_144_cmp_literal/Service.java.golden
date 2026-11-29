@@ -20,18 +20,18 @@ public class Issue144CmpLiteralService {
     }
 
     private Long _toLong(Object v) {
-        if (v == null) return 0L;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
 
     private Integer _toInteger(Object v) {
-        if (v == null) return 0;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
     // Source: pkg_issue144cmp.prc_cmp_literal (PROCEDURE) — issue_144_cmp_literal.sql:20-47
@@ -49,13 +49,13 @@ public class Issue144CmpLiteralService {
             if (777L == ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()) {
                 vCnt = vCnt + 4;
             }
-            if (((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue() == Integer.parseInt("42")) {
+            if ((!java.util.Objects.isNull(((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()) && !java.util.Objects.isNull(Integer.parseInt("42")) && java.util.Objects.equals(((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue(), Integer.parseInt("42")))) {
                 vCnt = vCnt + 8;
             }
-            if (_toLong(vSuccResult) == ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()) {
+            if ((!java.util.Objects.isNull(_toLong(vSuccResult)) && !java.util.Objects.isNull(((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()) && java.util.Objects.equals(_toLong(vSuccResult), ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()))) {
                 vCnt = vCnt + 16;
             }
-            if (_toInteger(vSuccResult) != ((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()) {
+            if ((!java.util.Objects.isNull(_toInteger(vSuccResult)) && !java.util.Objects.isNull(((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()) && !java.util.Objects.equals(_toInteger(vSuccResult), ((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()))) {
                 vCnt = vCnt + 32;
             }
         }

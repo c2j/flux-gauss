@@ -21,10 +21,10 @@ public class Issue124CollectionsService {
     }
 
     private Long _toLong(Object v) {
-        if (v == null) return 0L;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
     // Source: pkg_coll_types.prc_collection_demo (PROCEDURE) — issue_124_collections.sql:14-36

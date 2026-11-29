@@ -1,0 +1,88 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144BoxedNumCompareMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144BoxedNumCompareService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144BoxedNumCompareService.class);
+
+    private final Issue144BoxedNumCompareMapper issue144BoxedNumCompareMapper;
+
+    public Issue144BoxedNumCompareService(Issue144BoxedNumCompareMapper issue144BoxedNumCompareMapper) {
+        this.issue144BoxedNumCompareMapper = issue144BoxedNumCompareMapper;
+    }
+
+    private Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Integer.parseInt(_s);
+    }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+    // Source: pkg_boxed.prc (PROCEDURE) — issue_144_boxed_num_compare.sql:19-58
+    public void prc(Long pN, String pS) {
+        Long vA = 0L;
+        Long vB = 0L;
+        Integer vI = 0;
+        Integer vJ = 0;
+        Long vR = 0L;
+        Long vFlag = 0L;
+        Long vN2 = 0L;
+        Double vD = 0.0d;
+        vA = Long.valueOf(1000);
+        vB = Long.valueOf(1000);
+        vI = 7;
+        vJ = 7;
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && java.util.Objects.equals(vA, vB))) {
+            vFlag = Long.valueOf(1);
+        }
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && !java.util.Objects.equals(vA, vB))) {
+            vFlag = Long.valueOf(2);
+        }
+        if ((!java.util.Objects.isNull(vI) && !java.util.Objects.isNull(vJ) && java.util.Objects.equals(vI, vJ))) {
+            vFlag = Long.valueOf(3);
+        }
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1000L) && java.util.Objects.equals(vA, 1000L))) {
+            vFlag = Long.valueOf(4);
+        }
+        vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && java.util.Objects.equals(vA, vB)) ? 1: 0))).longValue();
+        vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(Long.valueOf(1000)) && java.util.Objects.equals(vA, Long.valueOf(1000))) ? 1: 0))).longValue();
+        vR = (long) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull((vI == null ? null : ((Number) (vI)).longValue())) && java.util.Objects.equals(vA, (vI == null ? null : ((Number) (vI)).longValue()))) ? 1: 0));
+        if ((!java.util.Objects.isNull(_toInteger(pS)) && !java.util.Objects.isNull(5) && java.util.Objects.equals(_toInteger(pS), 5))) {
+            vFlag = Long.valueOf(5);
+        }
+        vD = 1.5d;
+        if (_toDouble(pS) == vD) {
+            vFlag = Long.valueOf(8);
+        }
+        vN2 = _toLong(pS);
+        vA = null;
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1L) && java.util.Objects.equals(vA, 1L))) {
+            vFlag = Long.valueOf(6);
+        }
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1L) && !java.util.Objects.equals(vA, 1L))) {
+            vFlag = Long.valueOf(7);
+        }
+    }
+}

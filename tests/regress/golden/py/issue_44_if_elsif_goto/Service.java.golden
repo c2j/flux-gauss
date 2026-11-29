@@ -29,10 +29,10 @@ public class Issue44IfElsifGotoService {
     }
 
     private Integer _toInteger(Object v) {
-        if (v == null) return 0;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
     // Source: pkg_issue44_bugs.proc_dynamic_sql_if_else (PROCEDURE) — issue_44_if_elsif_goto.sql:56-95
@@ -70,11 +70,11 @@ public class Issue44IfElsifGotoService {
         Integer vCount = 0;
         pResult.set(null);
         vSql = "SELECT COUNT(*) FROM t_issue44_orders WHERE 1=1";
-        if (java.util.Objects.equals(pMode, 1)) {
+        if ((!java.util.Objects.isNull(pMode) && !java.util.Objects.isNull(1) && java.util.Objects.equals(pMode, 1))) {
             vSql = vSql + " AND status = 'ACTIVE'";
-        } else if (java.util.Objects.equals(pMode, 2)) {
+        } else if ((!java.util.Objects.isNull(pMode) && !java.util.Objects.isNull(2) && java.util.Objects.equals(pMode, 2))) {
             vSql = vSql + " AND status = 'PENDING'";
-        } else if (java.util.Objects.equals(pMode, 3)) {
+        } else if ((!java.util.Objects.isNull(pMode) && !java.util.Objects.isNull(3) && java.util.Objects.equals(pMode, 3))) {
             if (pFilter != null) {
                 vSql = vSql + " AND order_name LIKE '%" + pFilter + "%'";
             }

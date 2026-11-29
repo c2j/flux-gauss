@@ -1020,7 +1020,8 @@ class TestIssue48_LongCompareToString:
 
         # proc_check_count should have Long or == comparisons, not string
         has_long_compare = bool(re.search(
-            r'compareTo\s*\(\s*Long\.valueOf|compareTo\s*\(\s*\d+L?\s*\)|==\s*\d+L?\b',
+            r'compareTo\s*\(\s*Long\.valueOf|compareTo\s*\(\s*\d+L?\s*\)|==\s*\d+L?\b'
+            r'|Objects\.equals\([^,]+,\s*(?:Long\.parseLong|\d+L?\b)',
             svc
         ))
         assert has_long_compare, (
@@ -1478,6 +1479,156 @@ class TestStringTargetHelperCoercion:
         assert re.search(r'vItem\s*=\s*String\.valueOf\(this\.jsonObject\(', svc)
         assert re.search(r'vJson\s*=\s*String\.valueOf\(this\.jsonAppend\(', svc)
         assert re.search(r'vRec\.get\("amount"\)\s*!=\s*null', svc)
+
+
+class TestIssue144R1_InOutCarrier:
+    """R1-P2 (gh_comment 4731279898): parser reports `IN OUT` params with mode
+    "IN OUT"; `Parameter.is_out` only accepted OUT/INOUT so the param stayed a
+    plain local — callee writes never reached the caller. Mode is normalized
+    to INOUT; the carrier path must then apply end-to-end: callee signature
+    takes AtomicReference, the caller's locals are promoted, the call passes
+    the carrier itself, and post-call reads use .get() so the caller observes
+    the written-back value."""
+
+    SQL_FILE = "issue_144_inout_caller.sql"
+
+    def test_in_out_params_become_carriers(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
+        assert "prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum)" in svc, (
+            f"IN OUT params must be AtomicReference carriers, got:\n{svc[:1500]}"
+        )
+
+    def test_caller_passes_carrier_and_reads_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
+        assert "this.prcSet(((Number) (pX)).longValue(), vMsg, vNum);" in svc, (
+            f"IN OUT call must pass the AtomicReference itself, got:\n{svc[:1500]}"
+        )
+        assert "vAfter = vMsg.get();" in svc, (
+            f"post-call read must observe the write-back via .get(), got:\n{svc[:1500]}"
+        )
+        assert "vNum.get() > 5" in svc, (
+            f"IN OUT numeric local must be read through the carrier, got:\n{svc[:1500]}"
+        )
+
+
+class TestIssue144R1_ExprOutCall:
+    """R1-P3 (gh_comment 4731279902): OUT calls buried in expressions — IF
+    conditions, RETURN expressions, nested call arguments — must still
+    promote their OUT-position locals to AtomicReference, otherwise the
+    generated call passes a plain value where the callee requires a carrier
+    (mvn compile failure)."""
+
+    SQL_FILE = "issue_144_expr_out_call.sql"
+
+    def test_condition_call_promotes_out_local(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
+        assert "AtomicReference<Long> vOut" in svc, (
+            f"OUT local used in IF-condition call must be a carrier, got:\n{svc[:1500]}"
+        )
+        assert "this.bump(vOut) > 0" in svc, (
+            f"condition call must pass the carrier itself, got:\n{svc[:1500]}"
+        )
+
+    def test_return_and_nested_arg_calls_promote_out_local(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
+        assert "return this.bump(vOut) + pN;" in svc, (
+            f"RETURN-expression call must pass the carrier, got:\n{svc[:1500]}"
+        )
+        assert "this.wrap(((Number) (pN)).longValue(), vOut)" in svc, (
+            f"nested-arg call must pass the carrier, got:\n{svc[:1500]}"
+        )
+
+
+class TestIssue144R1_ExprOutWriteback:
+    """R1-P4 (gh_comment 4731279909): an OUT/INOUT argument inside an
+    expression-position call must still get temp-carrier pre/post write-back —
+    previously `_plan_out_arg_expr` dropped them, so the callee's OUT value
+    never reached the caller's variable (runtime OUT_AFTER stayed NULL)."""
+
+    SQL_FILE = "issue_144_expr_out_writeback.sql"
+
+    def test_in_param_out_arg_gets_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
+        call_idx = svc.find("this.bump(")
+        wb_idx = svc.find("pSeed = ", call_idx)
+        assert call_idx != -1 and wb_idx != -1 and wb_idx > call_idx, (
+            f"write-back must follow the expression call, got:\n{svc[:1500]}"
+        )
+        assert "AtomicReference<Long> __out_arg" in svc, (
+            f"temp carrier declaration must be emitted, got:\n{svc[:1500]}"
+        )
+        # The write-back must land BEFORE p_after reads p_seed, so the OUT
+        # param observes the callee's value (PL/pgSQL semantics).
+        assert svc.find("pAfter.set", wb_idx) > wb_idx, (
+            f"p_after assignment must come after the write-back, got:\n{svc[:1500]}"
+        )
+
+    def test_return_position_skips_unreachable_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
+        fnc_idx = svc.find("public Long fnc")
+        assert fnc_idx != -1
+        fnc_body = svc[fnc_idx:]
+        ret_idx = fnc_body.find("return this.bump(")
+        assert ret_idx != -1, f"fnc must return the call result, got:\n{fnc_body[:800]}"
+        assert "pSeed = " not in fnc_body[ret_idx:], (
+            f"no write-back may follow a return statement, got:\n{fnc_body[:800]}"
+        )
+
+
+class TestIssue144R1_BoxedNumCompare:
+    """R1-P5 (gh_comment 4731279911): boxed Long/Integer operands must use
+    value comparison, not Java reference `==`/`!=`; SQL NULL three-valued
+    logic must be preserved (`NULL <> 1` → false, not true); `_toLong`/
+    `_toInteger`/`_toDouble` must return null on NULL input, not 0."""
+
+    SQL_FILE = "issue_144_boxed_num_compare.sql"
+
+    def test_boxed_equality_is_value_compare_with_null_guards(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # Long = Long must be Objects.equals-based, never `vA == vB`.
+        assert "java.util.Objects.equals(vA, vB)" in svc, (
+            f"boxed Long equality must be value comparison, got:\n{svc[:1500]}"
+        )
+        assert not re.search(r'\bvA\s*==\s*vB\b', svc), (
+            f"reference == on boxed Longs must not be emitted, got:\n{svc[:1500]}"
+        )
+        # 1000 literal case: type-matched suffix (1000L for Long).
+        assert "java.util.Objects.equals(vA, 1000L)" in svc, (
+            f"Long vs int literal must be type-matched, got:\n{svc[:1500]}"
+        )
+
+    def test_null_three_valued_logic_preserved(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # `v_a <> 1` with v_a possibly NULL must be guarded: isNull check
+        # before the negated equals, so UNKNOWN stays false.
+        assert re.search(
+            r'Objects\.isNull\(vA\).*Objects\.isNull\(1L\).*!java\.util\.Objects\.equals\(vA, 1L\)',
+            svc,
+        ), f"NULL <> literal must keep three-valued false path, got:\n{svc[:1500]}"
+        # CASE operand form: no bare `==` between boxed vars.
+        assert "vA == vB" not in svc and "vA == 1000" not in svc, (
+            f"CASE comparisons must not use reference ==, got:\n{svc[:1500]}"
+        )
+
+    def test_to_x_helpers_return_null_not_zero(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        for helper in ("_toLong", "_toInteger", "_toDouble"):
+            m = re.search(rf'private [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
+            assert m, f"{helper} helper missing from generated service"
+            body = m.group(1)
+            assert "return 0" not in body and "return 0L" not in body and "return 0.0d" not in body, (
+                f"{helper} must return null on NULL input (SQL UNKNOWN), got:\n{body}"
+            )
+            assert "return null" in body
 
 
 # ── Meta: Verify all issue fixtures parse correctly ──────────────

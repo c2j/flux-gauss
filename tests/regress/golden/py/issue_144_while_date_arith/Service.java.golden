@@ -31,18 +31,18 @@ public class Issue144WhileDateArithService {
     }
 
     private Long _toLong(Object v) {
-        if (v == null) return 0L;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
 
     private Double _toDouble(Object v) {
-        if (v == null) return 0.0d;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0.0d;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Double.parseDouble(_s);
     }
     // Source: issue_144_while_date_arith.get_section_begin_date (FUNCTION) — issue_144_while_date_arith.sql:27-61

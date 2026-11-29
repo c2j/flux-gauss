@@ -30,10 +30,10 @@ public class Issue48LongComparetoStringService {
     }
 
     private Integer _toInteger(Object v) {
-        if (v == null) return 0;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
     // Source: pkg_issue48_compare.proc_check_pro_id (PROCEDURE) — issue_48_long_compareto_string.sql:51-75
@@ -42,16 +42,16 @@ public class Issue48LongComparetoStringService {
         Integer vCount = 0;
         pResult.set(null);
         vProId = pProId;
-        if (vProId.compareTo(Long.parseLong("9999")) == 0) {
+        if ((!java.util.Objects.isNull(vProId) && !java.util.Objects.isNull(Long.parseLong("9999")) && java.util.Objects.equals(vProId, Long.parseLong("9999")))) {
             pResult.set("MATCH_9999");
-        } else if (vProId.compareTo(Long.parseLong("350")) == 0) {
+        } else if ((!java.util.Objects.isNull(vProId) && !java.util.Objects.isNull(Long.parseLong("350")) && java.util.Objects.equals(vProId, Long.parseLong("350")))) {
             pResult.set("MATCH_350");
         } else {
             pResult.set("NO_MATCH");
         }
         vCount = _toInteger(issue48LongComparetoStringMapper.selectDualCount(pProId));
         if (vCount == null) vCount = 0;
-        if (java.util.Objects.equals(vCount, 0)) {
+        if ((!java.util.Objects.isNull(vCount) && !java.util.Objects.isNull(0) && java.util.Objects.equals(vCount, 0))) {
             pResult.set(String.valueOf(String.valueOf(pResult.get()).concat(String.valueOf("_ZERO"))));
         }
     }
@@ -59,9 +59,9 @@ public class Issue48LongComparetoStringService {
     // Source: pkg_issue48_compare.proc_check_count (PROCEDURE) — issue_48_long_compareto_string.sql:80-95
     public void procCheckCount(Long pCount, AtomicReference<String> pLabel) {
         pLabel.set(null);
-        if (java.util.Objects.equals(pCount, 0L)) {
+        if ((!java.util.Objects.isNull(pCount) && !java.util.Objects.isNull(0L) && java.util.Objects.equals(pCount, 0L))) {
             pLabel.set("ZERO");
-        } else if (java.util.Objects.equals(pCount, 100L)) {
+        } else if ((!java.util.Objects.isNull(pCount) && !java.util.Objects.isNull(100L) && java.util.Objects.equals(pCount, 100L))) {
             pLabel.set("HUNDRED");
         } else if (pCount > 1000) {
             pLabel.set("LARGE");

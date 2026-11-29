@@ -1582,6 +1582,7 @@ class ProcedureInfo:
     _loop_vars: set = field(default_factory=set)           # 游标 FOR 循环变量名
     _active_loop_vars: list = field(default_factory=list)  # 活跃嵌套循环变量栈
     _inline_unquote_next: bool = False                     # concat 内联后下一字面量去前引号
+    pending_expr_out_args: list = field(default_factory=list)  # R1-P4: expression-position OUT calls needing temp carrier + writeback
 
 
 @dataclass
@@ -2158,6 +2159,26 @@ def _ident_str(part) -> str:
     return str(part) if part is not None else ""
 
 
+_PARAM_MODE_ALIASES = {
+    "in": "IN",
+    "out": "OUT",
+    "inout": "INOUT",
+    "in out": "INOUT",
+    "out in": "INOUT",
+}
+
+
+def _normalize_param_mode(mode) -> Optional[str]:
+    """Canonicalize parser mode spellings (``IN OUT``, ``INOUT``...) to
+    ``IN``/``OUT``/``INOUT`` so every downstream ``mode.upper()`` comparison
+    (``Parameter.is_out``, OUT-param exclusion lists, carrier promotion)
+    sees a single vocabulary."""
+    if not mode:
+        return None
+    key = str(mode).strip().lower()
+    return _PARAM_MODE_ALIASES.get(key, str(mode).strip().upper() or None)
+
+
 def extract_parameters(params_list: list) -> list:
     """Extract parameter info from AST parameter list."""
     result = []
@@ -2199,7 +2220,7 @@ def extract_parameters(params_list: list) -> list:
             name=name,
             java_type=java_type,
             sql_type=sql_type,
-            mode=mode,
+            mode=_normalize_param_mode(mode),
             default_value=p.get("default_value"),
         ))
     # Deduplicate parameter names: PG catalog-style signatures reuse the type
@@ -3194,17 +3215,52 @@ def _plan_out_arg(arg_ast, arg_java: str, proc: ProcedureInfo, target_inner: str
 
 def _plan_out_arg_expr(arg_ast, proc, target_inner: str, all_packages: dict = None) -> str:
     """Expression-context variant of `_plan_out_arg` (#144): function calls
-    inside expressions cannot emit pre/post statements, so temp-carrier
-    writebacks degrade to an inline `new AtomicReference<target>(value)` —
-    the OUT value is passed in but not written back (compile-clean)."""
+    inside expressions cannot emit pre/post statements inline, so the plan is
+    recorded on ``proc.pending_expr_out_args`` and `_flush_pending_expr_out_args`
+    splices the temp-carrier declaration before / the write-back after the
+    enclosing emitted line (R1-P4, gh_comment 4731279909). Args with no
+    caller-side write-back target (literals, plain expressions) keep the
+    inline `new AtomicReference<target>(value)` degrade."""
     raw = _expr_to_java(arg_ast, proc, as_read=False, all_packages=all_packages)
     expr, pre, post = _plan_out_arg(arg_ast, raw, proc, target_inner)
-    if not pre and not post:
-        return expr
-    read = _expr_to_java(arg_ast, proc, as_read=True, all_packages=all_packages)
-    src_t = _infer_expr_type(arg_ast, proc)
-    val = _coerce_type(read, src_t, target_inner)
-    return f"new java.util.concurrent.atomic.AtomicReference<{target_inner}>({val})"
+    if pre or post:
+        proc.pending_expr_out_args.append({"tmp": expr, "pre": list(pre), "post": list(post)})
+    return expr
+
+
+def _flush_pending_expr_out_args(proc, lines: list) -> list:
+    """Splice recorded expression-call OUT writebacks into the emitted body:
+    the temp-carrier declaration goes immediately before the line that uses
+    ``tmp``, the write-back immediately after — mirroring the statement-call
+    pre/post emission of `_plan_out_arg`. Lines that cannot be followed by a
+    write-back (``return``/``throw`` — the statement exits the method) still
+    get the declaration but skip the post line, which would be unreachable."""
+    pending = getattr(proc, "pending_expr_out_args", None) or []
+    if not pending:
+        return lines
+    proc.pending_expr_out_args = []
+    out = list(lines)
+    for entry in pending:
+        tmp = entry.get("tmp", "")
+        if not tmp:
+            continue
+        idx = next(
+            (i for i, l in enumerate(out)
+             if re.search(rf'(?<![\w.]){re.escape(tmp)}(?![\w(])', l)),
+            None,
+        )
+        if idx is None:
+            continue
+        indent = out[idx][:len(out[idx]) - len(out[idx].lstrip())]
+        pre = [indent + l.lstrip() if l.strip() else l for l in entry.get("pre", [])]
+        stripped = out[idx].strip()
+        post = [] if re.match(r'^(return|throw)\b', stripped) else [
+            indent + l.lstrip() if l.strip() else l for l in entry.get("post", [])
+        ]
+        out[idx:idx] = pre
+        idx += len(pre)
+        out[idx + 1:idx + 1] = post
+    return out
 
 
 def _call_arg_spans(line: str, open_paren: int):
@@ -3597,6 +3653,28 @@ def _extract_var_name(expr) -> str:
     return ""
 
 
+def _scan_expr_for_out_calls(node, proc, all_packages, local_var_names, promotions):
+    """Recursively find every FunctionCall/ProcedureCall node anywhere in an
+    expression AST (If/While conditions, Return expressions, BinaryOp
+    operands, nested call arguments, ...) and run the OUT-promotion check.
+    R1-P3 (gh_comment 4731279902): the statement-level walker only inspected
+    direct ProcedureCall/Perform/Assignment-FunctionCall shapes, so a call
+    buried in a condition left its OUT local unpromoted → the generated
+    call passed a plain value where an AtomicReference was required."""
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if key in ("FunctionCall", "ProcedureCall") and isinstance(val, dict):
+                args = val.get("args") or val.get("arguments") or []
+                _check_call_out_promotions(
+                    {"name": val.get("name", []), "arguments": args},
+                    proc, all_packages, local_var_names, promotions,
+                )
+            _scan_expr_for_out_calls(val, proc, all_packages, local_var_names, promotions)
+    elif isinstance(node, list):
+        for item in node:
+            _scan_expr_for_out_calls(item, proc, all_packages, local_var_names, promotions)
+
+
 def _walk_stmts_for_out_promotions(stmts, proc, all_packages, local_var_names, promotions):
     if not isinstance(stmts, list):
         return
@@ -3624,6 +3702,7 @@ def _walk_stmts_for_out_promotions(stmts, proc, all_packages, local_var_names, p
                         proc, all_packages, local_var_names, promotions,
                     )
             _recurse_stmt_for_out_promotions(stmt_data, proc, all_packages, local_var_names, promotions)
+            _scan_expr_for_out_calls(stmt_data, proc, all_packages, local_var_names, promotions)
 
 
 def _recurse_stmt_for_out_promotions(data, proc, all_packages, local_var_names, promotions):
@@ -6275,6 +6354,36 @@ def _next_catch_var(proc) -> str:
     return "e" if n == 0 else f"e{n + 1}"
 
 
+def _paren_cast_operand(expr: str) -> str:
+    """Parenthesize expr when used as a cast operand and it contains
+    top-level operators. `((Number) pN * 2)` binds the cast to `pN` only —
+    `Number * int` is a compile error (#144 r1 R1-P1). Atomic operands
+    (vars, calls, literals, already-parenthesized exprs) pass through
+    unchanged so existing output stays byte-identical."""
+    e = expr.strip()
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in e:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and ch in "+-*/%<>=!&|^?:,":
+            return f"({expr})"
+    return expr
+
+
 def _safe_map_cast(var_type: str, expr: str) -> str:
     # A bare `.get()` result (AtomicReference/Map) may be null — guard before
     # dereferencing so cross-service OUT refs left unset by mocks don't NPE.
@@ -6298,18 +6407,18 @@ def _safe_map_cast(var_type: str, expr: str) -> str:
     if var_type == "Long":
         return f"({expr} != null ? ({expr} instanceof Number ? ((Number) ({expr})).longValue() : Long.parseLong(String.valueOf({expr}))) : 0L)"
     if var_type in ("Integer", "int"):
-        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {expr}).intValue() : Integer.parseInt(String.valueOf({expr}))) : 0)"
+        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {_paren_cast_operand(expr)}).intValue() : Integer.parseInt(String.valueOf({expr}))) : 0)"
     if var_type == "Double":
-        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {expr}).doubleValue() : Double.parseDouble(String.valueOf({expr}))) : 0.0d)"
+        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {_paren_cast_operand(expr)}).doubleValue() : Double.parseDouble(String.valueOf({expr}))) : 0.0d)"
     if var_type == "String":
         return f"({expr} != null ? String.valueOf({expr}) : \"\")"
     if "BigDecimal" in var_type:
-        return f"({expr} != null ? ({expr} instanceof java.math.BigDecimal ? (java.math.BigDecimal) {expr} : new java.math.BigDecimal(String.valueOf({expr}))) : java.math.BigDecimal.ZERO)"
+        return f"({expr} != null ? ({expr} instanceof java.math.BigDecimal ? (java.math.BigDecimal) {_paren_cast_operand(expr)} : new java.math.BigDecimal(String.valueOf({expr}))) : java.math.BigDecimal.ZERO)"
     if var_type == "java.sql.Date":
-        return f"({expr} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {expr}).getTime()) : (java.sql.Date) {expr})"
+        return f"({expr} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {_paren_cast_operand(expr)}).getTime()) : (java.sql.Date) {_paren_cast_operand(expr)})"
     if var_type == "Boolean" or var_type == "boolean":
-        return f"(Boolean) {expr}"
-    return f"({var_type}) {expr}"
+        return f"(Boolean) {_paren_cast_operand(expr)}"
+    return f"({var_type}) {_paren_cast_operand(expr)}"
 
 
 def _emit_row_decl(proc: ProcedureInfo, mapper_expr: str, indent: str = ""):
@@ -6400,16 +6509,16 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
             if _bare_var_decl_type(expr, proc) == "String":
                 expr = f"Long.valueOf({expr})"
             elif re.match(r'^[\w.]+\.get\(\)$', expr.strip()):
-                expr = f"({expr} == null ? null : ((Number) {expr}).longValue())"
+                expr = f"({expr} == null ? null : ((Number) {_paren_cast_operand(expr)}).longValue())"
             else:
-                expr = f"((Number) {expr}).longValue()"
+                expr = f"((Number) {_paren_cast_operand(expr)}).longValue()"
         elif target in out_integer_names:
             if _is_bare_int_literal(expr):
                 expr = f"Integer.valueOf({expr})"
             elif ".intValue()" not in expr and "_row.get(" in expr:
-                expr = f"({expr} != null ? ((Number) {expr}).intValue() : 0)"
+                expr = f"({expr} != null ? ((Number) {_paren_cast_operand(expr)}).intValue() : 0)"
             elif ".get(" in expr or "mapper." in expr:
-                expr = f"((Number) {expr}).intValue()"
+                expr = f"((Number) {_paren_cast_operand(expr)}).intValue()"
             elif not _is_long_expr(expr) and "Integer" not in expr:
                 expr = f"Integer.valueOf({expr})"
         elif target in out_bigdecimal_names:
@@ -6420,7 +6529,7 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
             elif _is_numeric_literal_expr(expr):
                 expr = f"java.math.BigDecimal.valueOf({expr})"
             elif "mapper." in expr:
-                expr = f"((java.math.BigDecimal) {expr})"
+                expr = f"((java.math.BigDecimal) {_paren_cast_operand(expr)})"
             elif not _is_string_expr(expr):
                 expr = f"_toBigDecimal({expr})"
         proc.java_logic_lines.append(f"{target}.set({expr});")
@@ -9166,7 +9275,7 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                         if _bare_var_decl_type(expr, proc) == "String":
                             expr = f"Long.valueOf({expr})"
                         else:
-                            expr = f"((Number) {expr}).longValue()"
+                            expr = f"((Number) {_paren_cast_operand(expr)}).longValue()"
                     elif target in out_bigdecimal_names:
                         if _is_bare_int_literal(expr):
                             expr = f"java.math.BigDecimal.valueOf({expr})"
@@ -9175,7 +9284,7 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                         elif _is_numeric_literal_expr(expr):
                             pass
                         elif "mapper." in expr:
-                            expr = f"((java.math.BigDecimal) {expr})"
+                            expr = f"((java.math.BigDecimal) {_paren_cast_operand(expr)})"
                         elif not _is_string_expr(expr):
                             expr = f"_toBigDecimal({expr})"
                     _lines.append(f"{indent}{target}.set({expr});")
@@ -9478,12 +9587,24 @@ def _process_case_stmt(case_data: dict, proc: ProcedureInfo, all_packages: dict,
     else_stmts = case_data.get("else_stmts", [])
 
     operand_type = _infer_expr_type(case_data.get("expression", {}), proc)
-    is_primitive = operand_type in ("int", "Integer", "long", "Long", "short", "Short", "byte", "Byte", "double", "Double", "float", "Float", "boolean", "Boolean")
+    # R1-P5: boxed integral types are not primitive — `==` is reference
+    # equality; route them through strict SQL 3VL value comparison.
+    is_primitive = operand_type in ("int", "long", "short", "byte", "double", "float", "boolean")
+    operand_num_kind = _boxed_num_kind(operand_type) if not is_primitive else None
     first = True
     for when in whens:
         cond = _expr_to_java(when.get("condition", {}), proc, all_packages=all_packages)
         keyword = "if" if first else "} else if"
-        cmp = f"{operand} == {cond}" if is_primitive else f"java.util.Objects.equals({operand}, {cond})"
+        if operand_num_kind:
+            _cond_type = _infer_expr_type(when.get("condition", {}), proc)
+            _cond_kind = _boxed_num_kind(_cond_type)
+            if _cond_kind and _cond_kind != operand_num_kind:
+                cond = _coerce_type(cond, _cond_type, operand_num_kind)
+            cmp = _num_eq3vl(operand, cond, operand_num_kind, negated=False) or f"{operand} == {cond}"
+        elif is_primitive:
+            cmp = f"{operand} == {cond}"
+        else:
+            cmp = f"java.util.Objects.equals({operand}, {cond})"
         proc.java_logic_lines.append(f"{keyword} ({cmp}) {{")
         first = False
         for s in _iter_statements(when.get("stmts", [])):
@@ -12149,7 +12270,7 @@ def _is_numeric_literal_expr(java_str: str) -> bool:
 def _coerce_for_int(expr: str) -> str:
     if ".get(" in expr and not expr.startswith("("):
         safe_expr = re.sub(r'\.get\(([^)]+)\)', r'.getOrDefault(\1, 0)', expr)
-        return f"((Number) {safe_expr}).intValue()"
+        return f"((Number) {_paren_cast_operand(safe_expr)}).intValue()"
     if re.match(r'^-?\d+[Ll]$', expr.strip()):
         return expr.rstrip('lL')
     return expr
@@ -12261,7 +12382,7 @@ def _coerce_java_arg(a_java: str, target_type: str, source_type: str = None) -> 
         if target_type == "String":
             return f"String.valueOf({a_java})" if ".get(" in a_java else f"(String) {a_java}"
         if target_type == "java.sql.Date":
-            return f"({a_java} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {a_java}).getTime()) : (java.sql.Date) {a_java})"
+            return f"({a_java} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {_paren_cast_operand(a_java)}).getTime()) : (java.sql.Date) {_paren_cast_operand(a_java)})"
         return f"({target_type}) {a_java}"
     # String-typed source → numeric target: `(Number) stringExpr` does not
     # compile, so parse explicitly (#144 — type carried from _infer_expr_type).
@@ -12969,11 +13090,11 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     _ft = _rt_fields.get(field_key) or _rt_fields.get(field_name)
                     if _ft:
                         if "Timestamp" in _ft:
-                            return f'((java.sql.Timestamp) {raw_get})'
+                            return f'((java.sql.Timestamp) {_paren_cast_operand(raw_get)})'
                         if _ft in ("Long", "long"):
-                            return f'({raw_get} == null ? null : ((Number) {raw_get}).longValue())'
+                            return f'({raw_get} == null ? null : ((Number) {_paren_cast_operand(raw_get)}).longValue())'
                         if _ft in ("Integer", "int"):
-                            return f'({raw_get} == null ? null : ((Number) {raw_get}).intValue())'
+                            return f'({raw_get} == null ? null : ((Number) {_paren_cast_operand(raw_get)}).intValue())'
                         if "BigDecimal" in _ft:
                             return f'({raw_get} == null ? null : new java.math.BigDecimal(String.valueOf({raw_get})))'
                     return raw_get
@@ -13221,10 +13342,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     if _is_numeric_literal(val.get("left")):
                         return f"{left} {op} Double.parseDouble(String.valueOf({right}))"
                     if "Timestamp" in left_type and right_type == "String" and "Timestamp" not in right and ".get(" not in right:
-                        _l_ts = (f"({left} != null ? ({left} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {left} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({left}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in left else left)
+                        _l_ts = (f"({left} != null ? ({left} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {_paren_cast_operand(left)} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({left}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in left else left)
                         return f"{_l_ts}.compareTo(java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({right}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) {op} 0"
                     if "Timestamp" in right_type and left_type == "String" and "Timestamp" not in left:
-                        _r_ts = (f"({right} != null ? ({right} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {right} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({right}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in right else right)
+                        _r_ts = (f"({right} != null ? ({right} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {_paren_cast_operand(right)} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({right}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in right else right)
                         return f"java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({left}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay()).compareTo({_r_ts}) {op} 0"
                     # Issue #40: String.compareTo() is lexicographic ("10" < "3").
                     # Use BigDecimal when at least one operand is a numeric literal.
@@ -13296,9 +13417,9 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         left, right = _num_str_equality_fix(left, right, left_type, right_type)
                     if _left_is_primitive or _right_is_primitive:
                         if _is_numeric_literal(val.get("right")):
-                            right = f"((Number) {right}).longValue()" if ".get(" in right else right
+                            right = f"((Number) {_paren_cast_operand(right)}).longValue()" if ".get(" in right else right
                         elif _is_numeric_literal(val.get("left")):
-                            left = f"((Number) {left}).longValue()" if ".get(" in left else left
+                            left = f"((Number) {_paren_cast_operand(left)}).longValue()" if ".get(" in left else left
                         return f"{left} {cmp_map[op]} {right}"
                     if _is_primitive_producing(left) or _is_primitive_producing(right):
                         # #144 batch5: .size()/.length()/.xxxValue() 等原始值
@@ -13313,6 +13434,19 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         right = f"Long.parseLong({right})"
                     elif left_type == "String" and not _is_numeric_literal(val.get("left")):
                         left = f"Long.parseLong({left})"
+                    if op in ("=", "<>", "!="):
+                        # R1-P5: mixed boxed kinds (Long vs Integer) cannot
+                        # compareTo (compile error) and `==` would be a
+                        # reference compare — coerce Integer side to Long and
+                        # emit strict SQL 3VL value comparison.
+                        _l_kind = _boxed_num_kind(left_type)
+                        _r_kind = _boxed_num_kind(right_type)
+                        if _l_kind or _r_kind:
+                            if _l_kind == "Integer":
+                                left = _widen_long_nullsafe(left)
+                            if _r_kind == "Integer":
+                                right = _widen_long_nullsafe(right)
+                            return _num_eq3vl(left, right, "Long", negated=op in ("<>", "!=")) or f"{left} == {right}"
                     return f"{left}.compareTo({right}) {cmp_map[op]} 0"
 
                 # ── General type alignment for mixed-type numeric comparisons ──
@@ -13342,20 +13476,32 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
                         elif _common_type == "Double":
                             return f"Double.compare({left}, {right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, _common_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
-                    
+
                     # String vs Numeric comparison (non-Map.get)
                     if (_l_pri >= 0 and left_type != "Object") and right_type == "String" and ".get(" not in right:
                         cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
                         right = _coerce_type(right, "String", left_type)
                         if left_type == "java.math.BigDecimal":
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, left_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
                     if (_r_pri >= 0 and right_type != "Object") and left_type == "String" and ".get(" not in left:
                         cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
                         left = _coerce_type(left, "String", right_type)
                         if right_type == "java.math.BigDecimal":
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, right_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
 
                 if is_bd and op in ("+", "-", "*", "/") and not (left_type.startswith("java.sql.") or right_type.startswith("java.sql.")):
@@ -13563,9 +13709,9 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 # &&/|| 上下文推断为 Object 不合法；cast Boolean 定型
                 # （反正必抛 UnsupportedOperationException）。
                 if "_unsupportedScalarSublink(" in left and not left.strip().startswith("(Boolean)"):
-                    left = f"(Boolean) {left}"
+                    left = f"(Boolean) {_paren_cast_operand(left)}"
                 if "_unsupportedScalarSublink(" in right and not right.strip().startswith("(Boolean)"):
-                    right = f"(Boolean) {right}"
+                    right = f"(Boolean) {_paren_cast_operand(right)}"
             return f"{left} {java_op} {right}"
         elif key == "UnaryOp":
             operand = _expr_to_java(val.get("expr", {}), proc, all_packages=all_packages)
@@ -13707,9 +13853,9 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         if "BigDecimal" in a_type:
                             coerced.append(f"({a_java}).doubleValue()")
                         elif ".get(" in a_java:
-                            coerced.append(f"((Number) {a_java}).doubleValue()")
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).doubleValue()")
                         elif a_type == "Object" and not a_java.endswith(".doubleValue()") and not _is_numeric_literal_expr(a_java):
-                            coerced.append(f"((Number) {a_java}).doubleValue()")
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).doubleValue()")
                         else:
                             coerced.append(a_java)
                     args_java = coerced
@@ -13719,9 +13865,9 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     for i, a_java in enumerate(args_java):
                         a_type = _infer_expr_type(val.get("args", [{}])[i], proc) if i < len(val.get("args", [])) else "Object"
                         if ".get(" in a_java:
-                            coerced.append(f"((Number) {a_java}).intValue()")
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).intValue()")
                         elif a_type == "Object" and not _is_numeric_literal_expr(a_java):
-                            coerced.append(f"((Number) {a_java}).intValue()")
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).intValue()")
                         else:
                             coerced.append(a_java)
                     args_java = coerced
@@ -14010,7 +14156,11 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             operand_expr = val.get("operand") or val.get("expression")
             operand = _expr_to_java(operand_expr, proc, all_packages=all_packages) if operand_expr else None
             operand_type = _infer_expr_type(operand_expr, proc) if operand_expr and proc else "Object"
-            is_primitive = operand_type in ("int", "Integer", "long", "Long", "short", "Short", "byte", "Byte", "double", "Double", "float", "Float", "boolean", "Boolean")
+            # R1-P5: boxed integral types (Long/Integer) are NOT primitive —
+            # `==` on them is reference equality. Route them through strict
+            # SQL 3VL value comparison; true primitives keep `==`.
+            is_primitive = operand_type in ("int", "long", "short", "byte", "double", "float", "boolean")
+            operand_num_kind = _boxed_num_kind(operand_type) if not is_primitive else None
             cmp_op = "==" if is_primitive else ".equals"
             whens = val.get("whens", [])
             else_expr = val.get("else_expr") or val.get("else_result")
@@ -14028,7 +14178,16 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     result = results_java[i]
                     if has_bd and result_types[i] not in ("java.math.BigDecimal", "Object", ""):
                         result = f"java.math.BigDecimal.valueOf({result})"
-                    if is_primitive:
+                    if operand_num_kind:
+                        # Boxed integral operand: strict 3VL value comparison;
+                        # coerce a differently-boxed WHEN value to the
+                        # operand's kind so Objects.equals sees one Java type.
+                        _cond_type = _infer_expr_type(w.get("condition", {}), proc) if proc else "Object"
+                        _cond_kind = _boxed_num_kind(_cond_type)
+                        if _cond_kind and _cond_kind != operand_num_kind:
+                            cond = _coerce_type(cond, _cond_type, operand_num_kind)
+                        cmp_expr = _num_eq3vl(operand, cond, operand_num_kind, negated=False) or f"{operand} == {cond}"
+                    elif is_primitive:
                         # Parenthesize operand to prevent operator precedence issues
                         # e.g. "indexOf(x) + 1 == 0" must be "(indexOf(x) + 1) == 0"
                         operand_needs_parens = any(op in operand for op in (" + ", " - ", " * ", " / ", " % "))
@@ -14554,9 +14713,68 @@ def _str_expr_num_compare(left: str, right: str, left_type: str, right_type: str
              "float": "Float"}.get(num_type, num_type)
     str_num = _coerce_type(str_expr, "String", boxed)
     l2, r2 = (str_num, num_expr) if str_side == "left" else (num_expr, str_num)
+    if op in ("=", "<>", "!="):
+        _st = _num_eq3vl(l2, r2, boxed, negated=op in ("<>", "!="))
+        if _st is not None:
+            return _st
     cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==",
                "<>": "!=", "!=": "!="}
     return f"{l2} {cmp_map[op]} {r2}"
+
+
+_IMPURE_EXPR_RE = re.compile(
+    r'\b(?:this|svc\w*|[\w$]*Mapper|[\w$]*Service|jdbcTemplate|entityManager|session)\s*\.'
+)
+
+
+def _sql_eq3vl(left: str, right: str, *, negated: bool) -> str | None:
+    """Strict SQL three-valued `=`/`<>` for possibly-null operands (R1-P5,
+    gh_comment 4731279911): NULL on either side → UNKNOWN → false in boolean
+    context. `Objects.equals` alone gives value comparison but inverts
+    `NULL <> x` to true and `NULL = NULL` to true; the isNull guards keep
+    both sides honest. Returns None when an operand may have side effects —
+    the guards would evaluate a service/mapper call three times; the caller
+    then keeps the legacy form."""
+    if _IMPURE_EXPR_RE.search(left) or _IMPURE_EXPR_RE.search(right):
+        return None
+    eq = f"java.util.Objects.equals({left}, {right})"
+    body = f"!{eq}" if negated else eq
+    return (f"(!java.util.Objects.isNull({left}) && !java.util.Objects.isNull({right})"
+            f" && {body})")
+
+
+_INT_EQ_KINDS = {"Long", "Integer", "long", "int"}
+
+
+def _widen_long_nullsafe(expr: str) -> str:
+    """Widen an integral expr to `long` for strict-equality emission without
+    dereferencing a possibly-null boxed value: primitive-producing exprs
+    cannot be null (plain Number-unbox); boxed exprs get a null-guarded
+    ternary so `Objects.isNull(...)`/`Objects.equals(...)` never NPE."""
+    e = expr.strip()
+    if _is_primitive_producing(e):
+        return f"((Number) ({e})).longValue()"
+    return f"({e} == null ? null : ((Number) ({e})).longValue())"
+
+
+def _num_eq3vl(left: str, right: str, kind: str | None, *, negated: bool) -> str | None:
+    """`=`/`<>` emission for integral numeric operands already coerced to a
+    common `kind` (R1-P5): strict SQL 3VL value comparison via `_sql_eq3vl`,
+    with `_boxed_literal` suffix-matching so `Objects.equals(Long, 5L)`
+    compares equal Java types. Returns None for non-integral kinds
+    (Double/Float/BigDecimal keep their compareTo/`==` paths — Objects.equals
+    would break -0.0 == 0.0 and BigDecimal scale semantics) and for operands
+    with possible side effects (see `_sql_eq3vl`)."""
+    if kind is None or kind not in _INT_EQ_KINDS:
+        return None
+    bk = {"int": "Integer", "long": "Long"}.get(kind, kind)
+    l2 = _boxed_literal(left, bk) or left if bk in ("Long", "Integer") else left
+    r2 = _boxed_literal(right, bk) or right if bk in ("Long", "Integer") else right
+    strict = _sql_eq3vl(l2, r2, negated=negated)
+    if strict is not None:
+        return strict
+    eq = f"java.util.Objects.equals({l2}, {r2})"
+    return f"!{eq}" if negated else eq
 
 
 def _boxed_num_compare(left: str, right: str, left_type: str, right_type: str, *, negated: bool) -> str | None:
@@ -14568,18 +14786,22 @@ def _boxed_num_compare(left: str, right: str, left_type: str, right_type: str, *
     `=`/`!=` branches (Rust additionally covers Double/Float)."""
     lk = _boxed_num_kind(left_type)
     rk = _boxed_num_kind(right_type)
+    pairs = []
     if lk is not None:
         lit = _boxed_literal(right, lk)
         if lit is not None:
-            eq = f"java.util.Objects.equals({left}, {lit})"
-            return f"!{eq}" if negated else eq
+            pairs.append((left, lit))
     if rk is not None:
         lit = _boxed_literal(left, rk)
         if lit is not None:
-            eq = f"java.util.Objects.equals({lit}, {right})"
-            return f"!{eq}" if negated else eq
-    if lk is not None and lk == rk:
-        eq = f"java.util.Objects.equals({left}, {right})"
+            pairs.append((lit, right))
+    if not pairs and lk is not None and lk == rk:
+        pairs.append((left, right))
+    for l2, r2 in pairs:
+        strict = _sql_eq3vl(l2, r2, negated=negated)
+        if strict is not None:
+            return strict
+        eq = f"java.util.Objects.equals({l2}, {r2})"
         return f"!{eq}" if negated else eq
     return None
 
@@ -17045,28 +17267,28 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if "_toLong(" in all_body_text:
         lines.append("")
         lines.append("    private Long _toLong(Object v) {")
-        lines.append("        if (v == null) return 0L;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0L;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Long.parseLong(_s);")
         lines.append("    }")
     if "_toInteger(" in all_body_text:
         lines.append("")
         lines.append("    private Integer _toInteger(Object v) {")
-        lines.append("        if (v == null) return 0;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Integer.parseInt(_s);")
         lines.append("    }")
     if "_toDouble(" in all_body_text:
         lines.append("")
         lines.append("    private Double _toDouble(Object v) {")
-        lines.append("        if (v == null) return 0.0d;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0.0d;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Double.parseDouble(_s);")
         lines.append("    }")
     if "_oracleStrReplace(" in all_body_text:
@@ -17212,28 +17434,28 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if _post_need("_toLong("):
         lines.append("")
         lines.append("    private Long _toLong(Object v) {")
-        lines.append("        if (v == null) return 0L;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0L;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Long.parseLong(_s);")
         lines.append("    }")
     if _post_need("_toInteger("):
         lines.append("")
         lines.append("    private Integer _toInteger(Object v) {")
-        lines.append("        if (v == null) return 0;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Integer.parseInt(_s);")
         lines.append("    }")
     if _post_need("_toDouble("):
         lines.append("")
         lines.append("    private Double _toDouble(Object v) {")
-        lines.append("        if (v == null) return 0.0d;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0.0d;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Double.parseDouble(_s);")
         lines.append("    }")
     if _post_need("_oracleStrReplace("):
@@ -18408,6 +18630,10 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                 string_inner=_inner_type_is_string(_inner),
                 proc=proc, all_packages=all_packages))
         body_lines = _rep
+
+    # R1-P4: expression-position OUT calls recorded temp-carrier plans during
+    # _expr_to_java; splice declarations/write-backs around their call lines.
+    body_lines = _flush_pending_expr_out_args(proc, body_lines)
 
     body_lines = hoisted_decls + body_lines
 

@@ -33,10 +33,10 @@ public class StringHelperCoercionService {
     }
 
     private Long _toLong(Object v) {
-        if (v == null) return 0L;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
     // Source: string_helper_coercion.func_for_dynamic_to_json (FUNCTION) — pkg_string_helper_coercion.sql:12-41

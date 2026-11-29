@@ -25,10 +25,10 @@ public class GaussCompleteExamplesService {
     }
 
     private Integer _toInteger(Object v) {
-        if (v == null) return 0;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
     // Source: string_split (FUNCTION) — gauss_complete_examples.sql:5-31
@@ -59,11 +59,11 @@ public class GaussCompleteExamplesService {
     // Source: pkg_for_in_select.func_get_bonus_rate (FUNCTION) — gauss_complete_examples.sql:63-73
     public java.math.BigDecimal funcGetBonusRate(Integer pDeptId) {
         java.math.BigDecimal vRate = java.math.BigDecimal.ZERO;
-        if (pDeptId == 10) {
+        if ((!java.util.Objects.isNull(pDeptId) && !java.util.Objects.isNull(10) && java.util.Objects.equals(pDeptId, 10))) {
             vRate = java.math.BigDecimal.valueOf(0.15d);
-        } else if (pDeptId == 20) {
+        } else if ((!java.util.Objects.isNull(pDeptId) && !java.util.Objects.isNull(20) && java.util.Objects.equals(pDeptId, 20))) {
             vRate = java.math.BigDecimal.valueOf(0.10d);
-        } else if (pDeptId == 30) {
+        } else if ((!java.util.Objects.isNull(pDeptId) && !java.util.Objects.isNull(30) && java.util.Objects.equals(pDeptId, 30))) {
             vRate = java.math.BigDecimal.valueOf(0.08d);
         } else {
             vRate = java.math.BigDecimal.valueOf(0.05d);
@@ -105,7 +105,7 @@ public class GaussCompleteExamplesService {
                         vInsertId = (_row.get("bonus_id") != null ? (_row.get("bonus_id") instanceof Number ? ((Number) _row.get("bonus_id")).intValue() : _toInteger(_row.get("bonus_id"))) : 0);
                         vTotalBonus = vTotalBonus.add(vBonusAmt);
                         vProcessed = vProcessed + 1;
-                        if (java.util.Objects.equals(((vProcessed) % (100)), 0)) {
+                        if ((!java.util.Objects.isNull(((vProcessed) % (100))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(((vProcessed) % (100)), 0))) {
                             // COMMIT — auto-committed by Spring @Transactional boundary
                         }
                     }
@@ -190,7 +190,7 @@ public class GaussCompleteExamplesService {
                     } else {
                         _sqlRowCount = gaussCompleteExamplesMapper.insertExceptionLog(pTableName, pWhereClause, pOrderBy, vRecId, vRecStatus);
                     }
-                    if (java.util.Objects.equals(((vRowCount) % (vBatchSize)), 0)) {
+                    if ((!java.util.Objects.isNull(((vRowCount) % (vBatchSize))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(((vRowCount) % (vBatchSize)), 0))) {
                         // COMMIT — auto-committed by Spring @Transactional boundary
                     }
                 } catch (Exception e) { // OTHERS
@@ -266,7 +266,7 @@ public class GaussCompleteExamplesService {
                 } else {
                     _sqlRowCount = gaussCompleteExamplesMapper.insertScanLog(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vPkId, vStatus);
                 }
-                if (java.util.Objects.equals(((vRowCount) % (vBatchCommit)), 0)) {
+                if ((!java.util.Objects.isNull(((vRowCount) % (vBatchCommit))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(((vRowCount) % (vBatchCommit)), 0))) {
                     // COMMIT — auto-committed by Spring @Transactional boundary
                 }
             }
@@ -292,15 +292,15 @@ public class GaussCompleteExamplesService {
         pResult.set(null);
         vStatusArray = java.util.Arrays.asList(String.valueOf(pStatusList).split(java.util.regex.Pattern.quote(",")));
         vStatusCount = (vStatusArray).size();
-        if (vStatusCount == 1) {
+        if ((!java.util.Objects.isNull(vStatusCount) && !java.util.Objects.isNull(1) && java.util.Objects.equals(vStatusCount, 1))) {
             pResultResult = gaussCompleteExamplesMapper.selectProcCursorDynamicUsing_6(pTableName, pStatusList, pMinAmount, pStartDate, vInClause);
             pResultIdx = 0;
             if (pResultResult == null) pResultResult = new java.util.ArrayList<>();
-        } else if (vStatusCount == 2) {
+        } else if ((!java.util.Objects.isNull(vStatusCount) && !java.util.Objects.isNull(2) && java.util.Objects.equals(vStatusCount, 2))) {
             pResultResult = gaussCompleteExamplesMapper.selectProcCursorDynamicUsing_7(pTableName, pStatusList, pMinAmount, pStartDate, vInClause);
             pResultIdx = 0;
             if (pResultResult == null) pResultResult = new java.util.ArrayList<>();
-        } else if (vStatusCount == 3) {
+        } else if ((!java.util.Objects.isNull(vStatusCount) && !java.util.Objects.isNull(3) && java.util.Objects.equals(vStatusCount, 3))) {
             pResultResult = gaussCompleteExamplesMapper.selectProcCursorDynamicUsing_8(pTableName, pStatusList, pMinAmount, pStartDate, vInClause);
             pResultIdx = 0;
             if (pResultResult == null) pResultResult = new java.util.ArrayList<>();
@@ -414,7 +414,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_cursor_lifecycle.proc_consume_cursor (PROCEDURE) — gauss_complete_examples.sql:751-783
-    public void procConsumeCursor(List<Map<String, Object>> pCursor, Map<String, Object> pMap, AtomicReference<String> pSummary) {
+    public void procConsumeCursor(List<Map<String, Object>> pCursor, AtomicReference<Map<String, Object>> pMap, AtomicReference<String> pSummary) {
         Integer vId = 0;
         String vName = null;
         java.math.BigDecimal vSalary = java.math.BigDecimal.ZERO;
@@ -427,6 +427,7 @@ public class GaussCompleteExamplesService {
         int _loopGuard1 = 0;
         int pCursorIdx = 0;
         List<Map<String, Object>> pCursorResult = null;
+        pMap.set(null);
         pSummary.set(null);
         java.util.Map<String, Object> _row = null;
         while (true) {

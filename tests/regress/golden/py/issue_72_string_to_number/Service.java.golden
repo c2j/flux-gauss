@@ -19,18 +19,18 @@ public class Issue72StringToNumberService {
     }
 
     private Long _toLong(Object v) {
-        if (v == null) return 0L;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
 
     private Double _toDouble(Object v) {
-        if (v == null) return 0.0d;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0.0d;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Double.parseDouble(_s);
     }
     // Source: pkg_issue72.prc_type_wall (PROCEDURE) — issue_72_string_to_number.sql:8-19
