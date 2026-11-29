@@ -53,7 +53,7 @@ public class Issue144WhileDateArithService {
     // Source: issue_144_while_date_arith.prc_interest_by_amount (PROCEDURE) — {FIXTURES_ROOT}/issue_144_while_date_arith.sql:63-75
     public void prcInterestByAmount(Map<String, Object> pIDepositReceipt, String pIAmount, AtomicReference<Long> pOAccrualValue) {
         Long vTmp = ((Number)(0L)).longValue();
-        vTmp = Long.parseLong(String.valueOf(Math.round(((Number) java.util.Objects.requireNonNullElse(Double.parseDouble(String.valueOf(pIAmount)) / (java.util.Optional.ofNullable((Number) (pIDepositReceipt.get("amount"))).map(Number::longValue).orElse(0L) + java.util.Optional.ofNullable((Number) ((pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount")) != null ? pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount")) : 0))).map(Number::longValue).orElse(0L)) * 2, 0)).doubleValue() * Math.pow(10, 2)) / Math.pow(10, 2)));
+        vTmp = Long.parseLong(String.valueOf(Math.round(((Number) java.util.Objects.requireNonNullElse(Double.parseDouble(String.valueOf(pIAmount)) / ((pIDepositReceipt.get("amount") == null ? null : ((Number) pIDepositReceipt.get("amount")).longValue()) + (true ? (pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount")) == null ? null : ((Number) pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount"))).longValue()) : 0)) * 2, 0)).doubleValue() * Math.pow(10, 2)) / Math.pow(10, 2)));
         pOAccrualValue.set(Long.valueOf(vTmp));
     }
 }
