@@ -38,16 +38,16 @@ public class Issue144xbHelperService {
         int __SQLCODE__ = 0;
         try {
             vRetmsg.set(null);
-            vFlag.set(Long.valueOf(0));
+            vFlag.set(((Number)(Long.valueOf(0))).longValue());
             if (pIId > 0) {
                 this.helper(Long.valueOf(pIId), vRetmsg, vFlag);
             }
             this.helper(Long.valueOf(pIId), vRetmsg, vFlag);
-            pOMsg.set(String.valueOf(vRetmsg));
+            pOMsg.set(String.valueOf(vRetmsg.get()));
         } catch (Exception __e1) {
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
-            pOMsg.set(String.valueOf(vRetmsg));
+            pOMsg.set(String.valueOf(vRetmsg.get()));
         }
     }
 }

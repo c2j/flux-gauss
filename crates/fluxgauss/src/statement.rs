@@ -76,18 +76,51 @@ fn is_terminal_statement(line: &str) -> bool {
 
 pub(crate) fn is_unreachable_after_terminal(java_logic_lines: &[String]) -> bool {
     let mut depth: i32 = 0;
+    // if/else 双分支均终止 → 后续语句不可达（PL/SQL 允许，JLS 不允许）。
+    // 反向扫描时跟踪：每个分支【最后一条】语句是否终止（深度 1 处首个
+    // 非结构行）、是否跨过 else 边界、各分支终止标志。
+    let mut pending_term: Option<bool> = None;
+    let mut branch_terms: Vec<bool> = Vec::new();
+    let mut saw_else = false;
     for line in java_logic_lines.iter().rev() {
         let t = line.trim_start();
         if t.starts_with("//") || t.is_empty() {
             continue;
         }
-        if t.starts_with("} else") {
+        // 屏障：扫描回到 else 分支【内部】（depth==0，尚未跨过其收尾 `}`）时，
+        // 分支前的代码不影响分支内可达性 → 直接判可达（旧行为，承重）。
+        // depth==1 的 `} else {` 则是"刚闭合的 if/else"的分支边界，走下方跟踪。
+        if depth == 0 && t.starts_with("} else") {
             return false;
+        }
+        // else 边界（`} else {` / `} else if (`）：仅最内层（depth==1）生效，
+        // 嵌套分支的 else 不污染外层跟踪。`else {` 独立行暂不支持（与旧行为一致）。
+        if depth == 1 && t.starts_with('}') && t.contains("else") {
+            branch_terms.push(pending_term.take().unwrap_or(false));
+            saw_else = true;
         }
         let opens = t.chars().filter(|&c| c == '{').count() as i32;
         let closes = t.chars().filter(|&c| c == '}').count() as i32;
         depth += closes - opens; // reverse: } opens scope, { closes it
+                                 // 深度 1 的【首个】非结构行 = 该分支的最后一条语句（反向即末语句）。
+        if depth == 1 && pending_term.is_none() && opens == 0 && closes == 0 {
+            pending_term = Some(is_terminal_statement(t));
+        }
         if depth <= 0 {
+            // if/else（含 else-if 链）所有分支均终止 → 其后语句不可达。
+            if saw_else
+                && pending_term == Some(true)
+                && !branch_terms.is_empty()
+                && branch_terms.iter().all(|b| *b)
+                && t.contains("if")
+                && t.contains('(')
+            {
+                return true;
+            }
+            // 结构关闭，重置跟踪器（避免泄漏到外层作用域）。
+            pending_term = None;
+            branch_terms.clear();
+            saw_else = false;
             if t.starts_with("return") || t.starts_with("throw") || t.starts_with("currentState = ") {
                 return true;
             }
@@ -257,11 +290,16 @@ fn push_logic_line(proc: &mut ProcedureInfo, line: String) {
         }
         return;
     }
+    // switch 的 case/default 标签不受前序不可达影响——注释掉标签会破坏 switch。
+    let is_case_label = {
+        let s = line.trim_start();
+        s.starts_with("case ") || s.starts_with("default")
+    };
     if is_unreachable_after_terminal(&proc.java_logic_lines) {
         let is_for_query_setup = line.starts_with("List<Map<String, Object>>") && line.contains("List = mapper.select");
         let is_null_guard = line.starts_with("if (") && line.contains("List == null)");
         let is_for_loop = line.starts_with("for (Map<String, Object>");
-        if is_for_query_setup || is_null_guard || is_for_loop {
+        if is_for_query_setup || is_null_guard || is_for_loop || is_case_label {
             proc.java_logic_lines.push(line);
             return;
         }
@@ -270,7 +308,7 @@ fn push_logic_line(proc: &mut ProcedureInfo, line: String) {
     }
     // If the previous line was already marked UNREACHABLE, this line is also unreachable
     if let Some(last) = proc.java_logic_lines.last() {
-        if last.trim_start().starts_with("// UNREACHABLE:") {
+        if last.trim_start().starts_with("// UNREACHABLE:") && !is_case_label {
             proc.java_logic_lines.push(format!("// UNREACHABLE: {}", line));
             return;
         }
@@ -2003,7 +2041,7 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
     match method {
         "DELETE" => match args.len() {
             0 => push_logic_line(proc, format!("{}.clear();", base)),
-            1 => push_logic_line(proc, format!("{}.remove({} - 1);", base, crate::expr::coll_idx_java(idx(0)))),
+            1 => push_logic_line(proc, format!("{}.remove({} - 1);", base, crate::expr::coll_idx_java(idx(0), proc))),
             // Oracle DELETE(m,n) removes the 1-based inclusive range m..n;
             // subList is 0-based [from, to) → from = m-1, to = n.
             _ => push_logic_line(
@@ -2011,8 +2049,8 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
                 format!(
                     "{}.subList({} - 1, {}).clear();",
                     base,
-                    crate::expr::coll_idx_java(idx(0)),
-                    crate::expr::coll_idx_java(idx(1))
+                    crate::expr::coll_idx_java(idx(0), proc),
+                    crate::expr::coll_idx_java(idx(1), proc)
                 ),
             ),
         },
@@ -2025,7 +2063,7 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
                     proc,
                     format!(
                         "for (int _ext = 0; _ext < {}; _ext++) {{ {}.add(null); }}",
-                        crate::expr::coll_idx_java(idx(0)),
+                        crate::expr::coll_idx_java(idx(0), proc),
                         base
                     ),
                 );
@@ -2040,7 +2078,7 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
                     proc,
                     format!(
                         "for (int _trim = 0; _trim < {} && !{}.isEmpty(); _trim++) {{ {}.remove({}.size() - 1); }}",
-                        crate::expr::coll_idx_java(idx(0)),
+                        crate::expr::coll_idx_java(idx(0), proc),
                         base,
                         base,
                         base
@@ -2752,7 +2790,7 @@ fn process_forall_stmt(
             // If this is an array ref var, use .get() access
             let is_array_param = array_names.iter().any(|an| an.to_lowercase() == lower);
             if is_array_param {
-                call_args.push(format!("{}.get({} - 1)", jn, crate::expr::coll_idx_java(index_var)));
+                call_args.push(format!("{}.get({} - 1)", jn, crate::expr::coll_idx_java(index_var, proc)));
             } else {
                 call_args.push(jn);
             }
@@ -2773,7 +2811,7 @@ fn process_forall_stmt(
         // Check if this param is an array ref in the FORALL
         let is_array_param = array_names.iter().any(|an| an.to_lowercase() == p.name.to_lowercase());
         if is_array_param {
-            call_args.push(format!("{}.get({} - 1)", pj, crate::expr::coll_idx_java(index_var)));
+            call_args.push(format!("{}.get({} - 1)", pj, crate::expr::coll_idx_java(index_var, proc)));
         } else {
             call_args.push(pj);
         }
@@ -3302,7 +3340,22 @@ pub fn process_statement(
             Ok(())
         }
         PlStatement::While(while_stmt) => {
-            let cond = crate::expr::bool_expr_to_java(&while_stmt.node.condition, proc);
+            let cond_raw = crate::expr::bool_expr_to_java(&while_stmt.node.condition, proc);
+            // `while (false)` 的循环体在 JLS 下不可达（`if (false)` 有豁免，
+            // `while` 没有）——TOBEFIX 降级条件发成字面 false 时 javac 报
+            // "无法访问的语句"。`java.lang.Boolean.FALSE` 不是编译期常量，
+            // 运行时同样永不进入，语义等价。
+            let cond = {
+                let no_comments = regex::Regex::new(r"/\*.*?\*/").unwrap().replace_all(&cond_raw, "");
+                if no_comments.trim() == "false" {
+                    match cond_raw.rfind("false") {
+                        Some(i) => format!("{}java.lang.Boolean.FALSE{}", &cond_raw[..i], &cond_raw[i + 5..]),
+                        None => "java.lang.Boolean.FALSE".to_string(),
+                    }
+                } else {
+                    cond_raw
+                }
+            };
             if let Some(label) = &while_stmt.node.label {
                 push_logic_line(proc, format!("{}: while ({}) {{", label, cond));
             } else {
@@ -3960,7 +4013,7 @@ pub fn process_statement(
                                 format!(
                                     "((java.util.Map<String, Object>) {}.get({} - 1)).put(\"{}\", {});",
                                     base,
-                                    crate::expr::coll_idx_java(&idx),
+                                    crate::expr::coll_idx_java(&idx, proc),
                                     field_camel,
                                     v
                                 ),
@@ -4005,7 +4058,7 @@ pub fn process_statement(
                             // Auto-extend before set (review #129): Oracle
                             // requires a prior EXTEND and raises otherwise;
                             // padding with nulls keeps generated code total.
-                            let idx_java = crate::expr::coll_idx_java(&idx);
+                            let idx_java = crate::expr::coll_idx_java(&idx, proc);
                             // Review #129 R4: a non-trivial index (function
                             // call, NEXT/ternary, arithmetic) would be
                             // evaluated twice (while + set) — bind it once.

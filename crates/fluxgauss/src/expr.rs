@@ -2735,7 +2735,29 @@ fn cross_pkg_var_info<'a>(
         .iter()
         .find(|(k, _)| norm_name_key(k) == field_key)
         .or_else(|| vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(field)))?;
-    Some((format!("{}.{}", svc_var, snake_to_camel(var_name)), var_info))
+    Some((pkg_var_access(proc, svc_var, var_name), var_info))
+}
+
+/// `<svc>.<var>` 包变量访问；svc 即本过程所属服务时降级为 `this.<var>`
+/// （合并模型下自包限定名 `pkg.var` 不应发出不存在的服务字段——
+/// `rptAddedFunctionService.outErrMsg` 在 RptAddedFunctionService 内部
+/// 无此实例字段，javac 报类型错误）。
+fn pkg_var_access(proc: &ProcedureInfo, svc_var: &str, var_name: &str) -> String {
+    let own_svc = {
+        let cn = crate::naming::package_to_classname(&proc.package);
+        let mut c = cn.chars();
+        let base = match c.next() {
+            Some(f) => f.to_ascii_lowercase().to_string() + c.as_str(),
+            None => String::new(),
+        };
+        format!("{}Service", base)
+    };
+    let field = snake_to_camel(var_name);
+    if svc_var == own_svc {
+        format!("this.{}", field)
+    } else {
+        format!("{}.{}", svc_var, field)
+    }
 }
 
 /// Bare-name variant: identifier IS a known package name and that package
@@ -2746,7 +2768,7 @@ fn cross_pkg_self_var_access(proc: &ProcedureInfo, name: &str) -> Option<String>
     let (svc_var, vars) = proc.cross_pkg_vars.iter().find(|(k, _)| norm_name_key(k) == key).map(|(_, v)| v)?;
     let var_name =
         vars.keys().find(|k| norm_name_key(k) == key).or_else(|| vars.keys().find(|k| k.eq_ignore_ascii_case(name)))?;
-    Some(format!("{}.{}", svc_var, snake_to_camel(var_name)))
+    Some(pkg_var_access(proc, svc_var, var_name))
 }
 
 /// Java type of `base_var.field` for record-typed variables/parameters
@@ -3847,7 +3869,28 @@ fn localdate_operand_to_ts(s: &str) -> String {
 /// boxed or `long` arithmetic — a bare `(int)(expr)` cast fails javac on
 /// boxed types (`Long`↛`int` in one cast). `(int)(long)(expr)` is legal for
 /// every integral shape: primitives widen/narrow, boxed types unbox first.
-pub(crate) fn coll_idx_java(idx: &str) -> String {
+/// String-typed indices (e.g. `vParamName` used as `pIParamList(vParamName)`)
+/// additionally route through `Long.parseLong` — `(long)(String)` does not
+/// compile (issue #144 batch5 carrier, AutoSendMailService).
+pub(crate) fn coll_idx_java(idx: &str, proc: &ProcedureInfo) -> String {
+    let t = idx.trim();
+    let numeric_method = t.ends_with(".length()")
+        || t.ends_with(".size()")
+        || t.contains(".longValue()")
+        || t.contains(".intValue()")
+        || t.contains(".doubleValue()")
+        || t.contains("parseLong(")
+        || t.contains("parseInt(")
+        || t.contains("parseDouble(");
+    let string_idx = !numeric_method
+        && (t.starts_with('"')
+            || t.starts_with('\'')
+            || t.contains("String.valueOf(")
+            || looks_like_string_expr(t)
+            || resolve_var_java_type(t, proc).map(|ty| ty.contains("String")).unwrap_or(false));
+    if string_idx {
+        return format!("(int) Long.parseLong(String.valueOf({}))", t);
+    }
     format!("(int)(long)({})", idx)
 }
 
@@ -3899,7 +3942,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 // downstream `(String)`/`(Number)` cast rules still match the
                 // `.get(` shape (review #129 R2).
                 if type_str.is_empty() || type_str == "Object" {
-                    return format!("((java.util.List<?>) {}).get({} - 1)", var_java, coll_idx_java(&idx));
+                    return format!("((java.util.List<?>) {}).get({} - 1)", var_java, coll_idx_java(&idx, proc));
                 }
                 let base =
                     if is_out_param(snake_name, proc) || proc.out_local_vars.contains_key(&snake_name.to_lowercase()) {
@@ -3918,7 +3961,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                     idx,
                     base,
                     base,
-                    coll_idx_java(&idx)
+                    coll_idx_java(&idx, proc)
                 );
             }
         }
@@ -5418,6 +5461,123 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
     use ogsql_parser::ast::{Expr, Literal};
     if matches!(ast, Expr::Literal(Literal::String(_))) {
         return "String".to_string();
+    }
+    // Issue #144 batch5 carrier: AST 感知返回类型（Python `_infer_expr_type`
+    // 的 _NUMERIC/_STRING_FUNC_RETURN 子集）。`iStr.length` 渲染成
+    // `iStr.length()`，resolve_var_java_type 按首段变量 `iStr`（String）误判，
+    // 产生 `Integer.parseInt(iStr.length())` —— int 实参传 String 形参。
+    match ast {
+        Expr::FunctionCall { name, .. } => {
+            let f = name.last().map(|s| s.to_lowercase()).unwrap_or_default();
+            if matches!(f.as_str(), "length" | "instr" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length") {
+                return "Integer".to_string();
+            }
+            if matches!(
+                f.as_str(),
+                "abs"
+                    | "ceil"
+                    | "floor"
+                    | "power"
+                    | "sqrt"
+                    | "log"
+                    | "exp"
+                    | "sin"
+                    | "cos"
+                    | "tan"
+                    | "asin"
+                    | "acos"
+                    | "atan"
+                    | "atan2"
+                    | "radians"
+                    | "degrees"
+                    | "round"
+            ) {
+                return "Double".to_string();
+            }
+            if f == "to_number" {
+                return "Long".to_string();
+            }
+            if matches!(
+                f.as_str(),
+                "upper"
+                    | "lower"
+                    | "trim"
+                    | "replace"
+                    | "concat"
+                    | "lpad"
+                    | "rpad"
+                    | "rtrim"
+                    | "ltrim"
+                    | "chr"
+                    | "substr"
+                    | "substring"
+                    | "to_char"
+                    | "to_clob"
+                    | "reverse"
+                    | "repeat"
+                    | "initcap"
+                    | "regexp_replace"
+                    | "regexp_like"
+                    | "left"
+                    | "right"
+                    | "split_part"
+                    | "translate"
+                    | "overlay"
+            ) {
+                return "String".to_string();
+            }
+        }
+        Expr::SpecialFunction { name, .. } => {
+            let f = name.to_lowercase();
+            if matches!(
+                f.as_str(),
+                "substr" | "substring" | "overlay" | "trim" | "convert" | "replace" | "to_char" | "group_concat"
+            ) {
+                return "String".to_string();
+            }
+            if matches!(f.as_str(), "position" | "extract") {
+                return "Integer".to_string();
+            }
+        }
+        _ => {}
+    }
+    // 渲染侧兜底：方法返回类型先于变量名前缀推断。
+    let j = java.trim();
+    if j.ends_with(".longValue()")
+        || j.ends_with(".intValue()")
+        || j.ends_with(".shortValue()")
+        || j.ends_with(".byteValue()")
+    {
+        return "long".to_string();
+    }
+    if j.ends_with(".doubleValue()") || j.ends_with(".floatValue()") {
+        return "double".to_string();
+    }
+    if j.ends_with(".length()")
+        || j.ends_with(".size()")
+        || j.contains(".compareTo(")
+        || j.contains(".indexOf(")
+        || j.contains(".lastIndexOf(")
+    {
+        return "int".to_string();
+    }
+    if j.starts_with("Integer.parseInt(") {
+        return "Integer".to_string();
+    }
+    if j.starts_with("Long.parseLong(") {
+        return "Long".to_string();
+    }
+    if j.starts_with("Double.parseDouble(") {
+        return "Double".to_string();
+    }
+    if j.starts_with("Float.parseFloat(") {
+        return "Float".to_string();
+    }
+    if j.starts_with("String.valueOf(") {
+        return "String".to_string();
+    }
+    if j.starts_with("java.math.BigDecimal.valueOf(") || j.starts_with("new java.math.BigDecimal(") {
+        return "java.math.BigDecimal".to_string();
     }
     resolve_var_java_type(java, proc).unwrap_or_default()
 }
