@@ -52,8 +52,8 @@ public class OrderService {
         _row = orderMapper.selectTOrders(pOrderId);
         if (_row == null) _row = java.util.Collections.emptyMap();
         _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
-        vProductId = (_row.get("product_id") != null ? (_row.get("product_id") instanceof Number ? ((Number) (_row.get("product_id"))).longValue() : _toLong(_row.get("product_id"))) : 0L);
-        vQty = (_row.get("qty") != null ? (_row.get("qty") instanceof Number ? ((Number) _row.get("qty")).intValue() : _toInteger(_row.get("qty"))) : 0);
+        vProductId = (_row.get("product_id") != null ? (_row.get("product_id") instanceof Number ? ((Number) (_row.get("product_id"))).longValue() : java.util.Objects.requireNonNullElse(_toLong(_row.get("product_id")), 0L)) : 0L);
+        vQty = (_row.get("qty") != null ? (_row.get("qty") instanceof Number ? ((Number) _row.get("qty")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("qty")), 0)) : 0);
         // CALL pkg_inventory.release_stock(...)
         _sqlRowCount = orderMapper.updateTOrders(pOrderId);
         // PERFORM pkg_common . log_operation ( 'ORDER' , 'CANCEL' , p_order_id )

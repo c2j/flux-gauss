@@ -59,8 +59,8 @@ public class Issue144WhileDateArithService {
                 }
             } else if (java.util.Objects.equals(pISettleFrequency, "6")) {
                 vSectionStartDay = _parseDate("yyyyMMdd", String.valueOf(pIStartDate));
-                while (vSectionStartDay.compareTo(new java.sql.Timestamp(_parseDate("yyyyMMdd", String.valueOf(pIEndDate)).getTime() - (pISettleFreqCount != null ? _toLong(pISettleFreqCount) : 0L) * 86400000L)) <= 0) {
-                    vSectionStartDay = new java.sql.Date(vSectionStartDay.getTime() + (pISettleFreqCount != null ? _toLong(pISettleFreqCount) : 0L) * 86400000L);
+                while (vSectionStartDay.compareTo(new java.sql.Timestamp(_parseDate("yyyyMMdd", String.valueOf(pIEndDate)).getTime() - (pISettleFreqCount != null ? java.util.Objects.requireNonNullElse(_toLong(pISettleFreqCount), 0L) : 0L) * 86400000L)) <= 0) {
+                    vSectionStartDay = new java.sql.Date(vSectionStartDay.getTime() + (pISettleFreqCount != null ? java.util.Objects.requireNonNullElse(_toLong(pISettleFreqCount), 0L) : 0L) * 86400000L);
                 }
             } else {
                 return pIStartDate;
@@ -73,7 +73,7 @@ public class Issue144WhileDateArithService {
     public void prcInterestByAmount(DepositReceipt pIDepositReceipt, String pIAmount, AtomicReference<Long> pOAccrualValue) {
         Long vTmp = 0L;
         pOAccrualValue.set(null);
-        vTmp = (long) ((double) Math.round((((pIAmount != null ? _toDouble(pIAmount) : 0.0d) / ((pIDepositReceipt.amount.doubleValue() + (Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) != null ? Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) : 0)))) * 2) * Math.pow(10, 2)) / Math.pow(10, 2));
+        vTmp = (long) ((double) Math.round((((pIAmount != null ? java.util.Objects.requireNonNullElse(_toDouble(pIAmount), 0.0d) : 0.0d) / ((pIDepositReceipt.amount.doubleValue() + (Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) != null ? Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) : 0)))) * 2) * Math.pow(10, 2)) / Math.pow(10, 2));
         pOAccrualValue.set(((Number) vTmp).longValue());
     }
 }

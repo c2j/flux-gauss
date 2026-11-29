@@ -1,0 +1,37 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ToxUnboxConsumerMapper;
+import com.example.demo.service.Issue144ToxUnboxConsumerService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue144ToxUnboxConsumerServiceTest {
+
+    @Mock
+    private Issue144ToxUnboxConsumerMapper issue144ToxUnboxConsumerMapper;
+
+    @InjectMocks
+    private Issue144ToxUnboxConsumerService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcUnbox_success() {
+        String pS = "20240101";
+        Long pN = 100L;
+        AtomicReference<Long> pOPrice = new AtomicReference<>(null);
+        AtomicReference<Long> pOOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcUnbox(pOPrice, pOOut, pS, pN);
+    }
+}

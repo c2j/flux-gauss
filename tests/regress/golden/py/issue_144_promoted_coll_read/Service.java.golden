@@ -47,6 +47,6 @@ public class Issue144PromotedCollReadService {
         vTag = "x";
         // CALL prc_fill(...)
         // CALL prc_consume(...)
-        vAfter = (vArr.get(String.valueOf(2)) != null ? (vArr.get(String.valueOf(2)) instanceof Number ? ((Number) (vArr.get(String.valueOf(2)))).longValue() : _toLong(vArr.get(String.valueOf(2)))) : 0L);
+        vAfter = (vArr.get(String.valueOf(2)) != null ? (vArr.get(String.valueOf(2)) instanceof Number ? ((Number) (vArr.get(String.valueOf(2)))).longValue() : java.util.Objects.requireNonNullElse(_toLong(vArr.get(String.valueOf(2))), 0L)) : 0L);
     }
 }

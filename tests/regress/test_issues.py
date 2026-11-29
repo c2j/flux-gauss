@@ -1682,6 +1682,93 @@ class TestIssue144R2_StubCastDiamond:
         )
 
 
+class TestIssue144R3_ToxUnboxConsumer:
+    """R3 (devin-issue144-025): `_toLong`/`_toInteger`/`_toDouble` return null
+    on NULL input (R1-P5). Unboxing consumers must classify: boxed targets
+    keep null propagation (`.set(_toLong(x))`), arithmetic/Number-unboxing
+    contexts get an explicit null decision (`requireNonNullElse(..., 0)`),
+    and String→numeric assignment must not double-wrap the helper."""
+
+    SQL_FILE = "issue_144_tox_unbox_consumer.sql"
+
+    def test_round_unboxes_with_null_guard(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        # Math.round(_toDouble(x) * Math.pow(..)) unboxes the helper result;
+        # NULL input must be defaulted before the multiply, not NPE.
+        assert re.search(
+            r'Math\.round\(java\.util\.Objects\.requireNonNullElse\(_toDouble\(pOPrice\.get\(\)\), 0\.0d\)',
+            svc,
+        ), f"ROUND arg must be null-guarded before unboxing, got:\n{svc[:2000]}"
+        assert "Math.round(_toDouble(" not in svc, (
+            f"unguarded _toDouble inside Math.round must not remain, got:\n{svc[:2000]}"
+        )
+
+    def test_out_set_propagates_boxed_null(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        # String→OUT-NUMBER assign: `_toLong` result is boxed Long; null must
+        # propagate into the AtomicReference instead of unboxing NPE.
+        assert "pOOut.set(_toLong(pS))" in svc, (
+            f"OUT .set() must accept the boxed-nullable helper result, got:\n{svc[:2000]}"
+        )
+        assert not re.search(r'pOOut\.set\(\(\(Number\)\s*_toLong', svc), (
+            f".set() must not unbox _toLong via ((Number) ...).longValue(), "
+            f"got:\n{svc[:2000]}"
+        )
+
+    def test_string_numeric_assign_not_double_wrapped(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        assert "pN = _toLong(pS)" in svc, (
+            f"String→Long assign must route through the helper once, got:\n{svc[:2000]}"
+        )
+        assert "_toLong(_toLong(" not in svc, (
+            f"helper must not be double-wrapped, got:\n{svc[:2000]}"
+        )
+
+    def test_arithmetic_operand_has_null_default(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        # `p_s + 1`: the String operand coercion is null-safe before `+`.
+        assert re.search(
+            r'requireNonNullElse\(_toDouble\(pS\), 0\.0d\)[^;]*\+\s*\(1\)',
+            svc,
+        ), f"arithmetic operand must carry an explicit null default, got:\n{svc[:2000]}"
+
+    def test_tox_canonical_folds_redundant_unbox(self):
+        # `((Number)(_toX(...))).Y()` / `_toX(...).Y()` / `(_toX(...)).Y()`
+        # unbox wrappers are redundant and NPE on the helper's null result —
+        # collapse to the boxed helper call (accessor kind must match).
+        assert fg._tox_canonical("((Number) (_toLong(x))).longValue()") == "(_toLong(x))"
+        assert fg._tox_canonical("((Number) _toLong(x)).longValue()") == "_toLong(x)"
+        assert fg._tox_canonical("_toLong(x).longValue()") == "_toLong(x)"
+        assert fg._tox_canonical("(_toDouble(p)).doubleValue()") == "(_toDouble(p))"
+        # kind mismatch (Long helper via .doubleValue()) must NOT fold
+        assert fg._tox_canonical("((Number) (_toLong(x))).doubleValue()") == \
+            "((Number) (_toLong(x))).doubleValue()"
+        # non-helper exprs untouched
+        assert fg._tox_canonical("((Number) (foo(bar))).longValue()") == \
+            "((Number) (foo(bar))).longValue()"
+
+    def test_collapse_tox_unbox_line(self):
+        # promoted-carrier `.set()` line shape from the corpus NPEs
+        assert fg._collapse_tox_unbox_line(
+            "            pO.set(((Number) _toLong(vX.get())).longValue());"
+        ) == "            pO.set(_toLong(vX.get()));"
+        assert fg._collapse_tox_unbox_line(
+            "        return _toLong(vPrice.get()).longValue();"
+        ) == "        return _toLong(vPrice.get());"
+        # unbox nested inside the (Number) cast: fold inner, keep null-safe cast
+        assert fg._collapse_tox_unbox_line(
+            "return ((Number) (_toDouble(p)).doubleValue()) + 1;"
+        ) == "return ((Number) (_toDouble(p))) + 1;"
+        # unrelated ((Number) ...) lines untouched
+        assert fg._collapse_tox_unbox_line(
+            "Long v = ((Number) (foo(bar))).longValue();"
+        ) == "Long v = ((Number) (foo(bar))).longValue();"
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:

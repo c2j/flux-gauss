@@ -58,7 +58,7 @@ public class Issue144TestgenDomainService {
         } else {
             vDay = "00000000";
         }
-        vCnt = _toLong(Long.valueOf(_substr(String.valueOf(pStartDate), (5), (2))));
+        vCnt = java.util.Objects.requireNonNullElse(_toLong(Long.valueOf(_substr(String.valueOf(pStartDate), (5), (2)))), 0L);
         return new java.text.DecimalFormat("#000000000").format(vCnt) + "|" + _oracleStrReplace(vDay, ":x", vDay);
     }
 

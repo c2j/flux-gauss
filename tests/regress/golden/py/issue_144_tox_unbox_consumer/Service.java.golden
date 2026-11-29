@@ -1,0 +1,48 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ToxUnboxConsumerMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144ToxUnboxConsumerService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ToxUnboxConsumerService.class);
+
+    private final Issue144ToxUnboxConsumerMapper issue144ToxUnboxConsumerMapper;
+
+    public Issue144ToxUnboxConsumerService(Issue144ToxUnboxConsumerMapper issue144ToxUnboxConsumerMapper) {
+        this.issue144ToxUnboxConsumerMapper = issue144ToxUnboxConsumerMapper;
+    }
+
+    private Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+    // Source: pkg_unbox.prc_unbox (PROCEDURE) — issue_144_tox_unbox_consumer.sql:22-39
+    public void prcUnbox(AtomicReference<Long> pOPrice, AtomicReference<Long> pOOut, String pS, Long pN) {
+        Long vR = 0L;
+        Double vD = 0.0d;
+        pOPrice.set(null);
+        pOOut.set(null);
+        pOPrice.set(((Number) ((Number) ((double) Math.round(java.util.Objects.requireNonNullElse(_toDouble(pOPrice.get()), 0.0d) * Math.pow(10, 2)) / Math.pow(10, 2))).longValue()).longValue());
+        vD = (double) Math.round(java.util.Objects.requireNonNullElse(_toDouble(pS), 0.0d) * Math.pow(10, 1)) / Math.pow(10, 1);
+        pOOut.set(_toLong(pS));
+        vR = (long) (((pS != null ? java.util.Objects.requireNonNullElse(_toDouble(pS), 0.0d) : 0.0d) + (1)));
+        pN = _toLong(pS);
+    }
+}

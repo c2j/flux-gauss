@@ -41,7 +41,7 @@ public class Issue72StringToNumberService {
         pOSucceed.set(null);
         vFlag = "1";
         vCount = _toLong(vFlag);
-        vAmt = (long) (((vFlag != null ? _toDouble(vFlag) : 0.0d) * (0.5d)));
+        vAmt = (long) (((vFlag != null ? java.util.Objects.requireNonNullElse(_toDouble(vFlag), 0.0d) : 0.0d) * (0.5d)));
         if (vCount > 0) {
             pOSucceed.set("0");
         }

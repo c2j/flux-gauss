@@ -58,7 +58,7 @@ public class Issue3435DtoNamingService {
             vAmount = java.math.BigDecimal.valueOf(pQuantity).multiply(pUnitPrice);
             _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34Order(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, vOrderId, vAmount);
             _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34OrderLog(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, vOrderId);
-            pOrderId.set(((Number) _toLong(vOrderId)).longValue());
+            pOrderId.set(_toLong(vOrderId));
             pTotalAmount.set(_toBigDecimal(vAmount));
             pStatusMsg.set("Order created successfully");
         } catch (Exception e) { // EXCEPTION handlers — src: issue_34_35_dto_naming.sql:71
@@ -72,7 +72,7 @@ public class Issue3435DtoNamingService {
         pOrderCount.set(null);
         pTotalRevenue.set(null);
         pAvgAmount.set(null);
-        pOrderCount.set(((Number) _toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount(pStatus, pMinAmount))).intValue());
+        pOrderCount.set(_toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount(pStatus, pMinAmount)));
         pTotalRevenue.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderSumTotalAmount(pStatus, pMinAmount)));
         pAvgAmount.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderAvgTotalAmount(pStatus, pMinAmount)));
     }
@@ -85,7 +85,7 @@ public class Issue3435DtoNamingService {
         pRowsUpdated.set(null);
         pOldStatus.set(String.valueOf(issue3435DtoNamingMapper.selectTIssue34Order(pOrderId, pNewStatus, pUpdatedBy)));
         _sqlRowCount = issue3435DtoNamingMapper.updateTIssue34Order(pOrderId, pNewStatus, pUpdatedBy);
-        pRowsUpdated.set(((Number) _toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount_1(pOrderId, pNewStatus, pUpdatedBy))).intValue());
+        pRowsUpdated.set(_toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount_1(pOrderId, pNewStatus, pUpdatedBy)));
         _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34OrderLog_1(pOrderId, pNewStatus, pUpdatedBy);
     }
 }

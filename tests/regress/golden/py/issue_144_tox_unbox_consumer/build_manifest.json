@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_tox_unbox_consumer.sql",
+  "package_name": "issue_144_tox_unbox_consumer",
+  "files": {
+    "Service.java": "56b17ff73726a8c2",
+    "Mapper.java": "2b50ae9987e70a58",
+    "Mapper.xml": "eaf8358d79288956",
+    "ServiceTest.java": "c7711c2e2fbc82d2"
+  }
+}
