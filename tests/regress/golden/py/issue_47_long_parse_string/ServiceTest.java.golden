@@ -37,7 +37,7 @@ class Issue47LongParseStringServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procProcessId_success() {
-        String pType = "test_pType";
+        String pType = "NEW";
         AtomicReference<String> pProId = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procProcessId(pType, pProId);

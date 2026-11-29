@@ -27,8 +27,8 @@ class Issue44IfElsifGotoServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procDynamicSqlIfElse_success() {
-        String pStatus = "test_pStatus";
-        String pDate = "2024-01-01";
+        String pStatus = "ACTIVE";
+        String pDate = "20240101";
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue44IfElsifGotoMapper.selectTIssue44OrdersCount(any(), any())).thenReturn(0);
@@ -59,7 +59,7 @@ class Issue44IfElsifGotoServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procNestedDynamicIf_success() {
-        String pType = "test_pType";
+        String pType = "SUMMARY";
         String pSubType = "test_pSubType";
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
@@ -90,7 +90,7 @@ class Issue44IfElsifGotoServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procChainedIfWithConcat_success() {
-        String pCode = "test_pCode";
+        String pCode = "A";
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue44IfElsifGotoMapper.selectTIssue44OrdersCount(any(), any())).thenReturn(0);

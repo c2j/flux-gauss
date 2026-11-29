@@ -2994,6 +2994,17 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
     # carriers in IN positions (compile errors).
     if proc is not None:
         line, _pre_lines, _post_lines = _fix_call_arg_carriers(line, var_java, proc, all_packages)
+    # Null-guard dereferenced promoted refs in numeric coercion: a cross-service
+    # OUT ref left unset (e.g. by a mock) would NPE on .longValue()/.intValue().
+    # 必须在 patterns_to_skip 之前 —— `this.f(..., vX.get() ...)` 调用行整体
+    # 被 skip，但其中 `((Number) (vX.get())).longValue()` 实参仍需兜底
+    # （#144 batch7：RptAddedFuncStandstill vLastPrice 族）。
+    _vget = f'{var_java}.get()'
+    if f"({_vget} == null ? null" not in line:
+        for _accessor in ("longValue", "intValue", "doubleValue"):
+            _guarded = f"({_vget} == null ? null : ((Number) ({_vget})).{_accessor}())"
+            line = line.replace(f"((Number) ({_vget})).{_accessor}()", _guarded)
+            line = line.replace(f"((Number) {_vget}).{_accessor}()", _guarded)
     patterns_to_skip = [
         rf'\b{re.escape(var_java)}\s*=',
         rf'\b{re.escape(var_java)}\.set\s*\(',
@@ -3056,13 +3067,6 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
                 lambda m: f'.{m.group(1)}(new java.math.BigDecimal(String.valueOf({_vg})))',
                 line,
             )
-    # Null-guard dereferenced promoted refs in numeric coercion: a cross-service
-    # OUT ref left unset (e.g. by a mock) would NPE on .longValue()/.intValue().
-    _vget = f'{var_java}.get()'
-    for _accessor in ("longValue", "intValue", "doubleValue"):
-        _guarded = f"({_vget} == null ? null : ((Number) ({_vget})).{_accessor}())"
-        line = line.replace(f"((Number) ({_vget})).{_accessor}()", _guarded)
-        line = line.replace(f"((Number) {_vget}).{_accessor}()", _guarded)
     if proc is not None and all_packages:
         line = _strip_get_for_cross_pkg_out_args(line, var_java, proc, all_packages)
     if string_inner:
@@ -9870,7 +9874,9 @@ SQL_FUNCTION_MAP = {
     "substr": "String.valueOf({args0}).substring({args1})",
     "substrb": "String.valueOf({args0}).substring({args1})",
     "substring": "String.valueOf({args0}).substring({args1})",
-    "replace": "String.valueOf({args0}).replace({args1}, {args2})",
+    # #144 batch7: Oracle REPLACE 任一实参 NULL → 结果 NULL；Java
+    # String.replace 对 null 实参抛 NPE —— 走 _oracleStrReplace helper。
+    "replace": "_oracleStrReplace({args0}, {args1}, {args2})",
     "lpad": "__HANDLER__",
     "rpad": "__HANDLER__",
     "nvl": "__EXPR__({args0} != null ? {args0} : {args1})",
@@ -10377,10 +10383,31 @@ def _handle_function(func_name, args_java, proc):
                             break
             if _is_date_arg:
                 return f"new java.text.SimpleDateFormat(\"{java_fmt}\").format({date_expr})"
+            # #144 batch7: date_expr 已是 Date/Timestamp 类型时，
+            # String.valueOf(date) 只产 "yyyy-mm-dd"（无时间部分），
+            # Timestamp.valueOf 必抛 IllegalArgumentException ——
+            # 直接取 getTime()（DepositUtil v_last_day 族）。
+            if re.search(r'java\.sql\.Timestamp|java\.sql\.Date|java\.util\.Date', date_expr):
+                return f"new java.text.SimpleDateFormat(\"{java_fmt}\").format(new java.util.Date(({date_expr}).getTime()))"
             return f"new java.text.SimpleDateFormat(\"{java_fmt}\").format(new java.util.Date(java.sql.Timestamp.valueOf(String.valueOf({date_expr})).getTime()))"
         num_fmt = args_java[1].strip('"').strip("'")
-        num_fmt_java = num_fmt.replace("FM", "").replace(",", "").replace("9", "#").replace("0", "0")
-        return f"new java.text.DecimalFormat(\"{num_fmt_java}\").format({args_java[0]})"
+        # #144 batch7: Oracle 掩码修饰符 fm/fx（任意大小写）不是输出字符，
+        # 须先剥离；Java DecimalFormat 整数部分要求 '#'（可选位）全部
+        # 先于 '0'（必填位），而 Oracle 掩码常见 0…0# 逆序 → 重排。
+        num_fmt_java = (num_fmt.replace("FM", "").replace("fm", "")
+                        .replace("FX", "").replace("fx", "")
+                        .replace(",", "").replace("9", "#"))
+        _int_part, _dot, _frac_part = num_fmt_java.partition(".")
+        if "#" in _int_part and "0" in _int_part and re.fullmatch(r'[#0]+', _int_part):
+            num_fmt_java = ("#" * _int_part.count("#") + "0" * _int_part.count("0")
+                            + _dot + _frac_part)
+        # #144 batch7: NEXTVAL/CURRVAL 等桩值是 `/* … */ null` ——
+        # DecimalFormat.format(null) 抛 "Cannot format given Object as a
+        # Number"，以 BigDecimal.ZERO 兜底（_1FncGetTrdSeq 族）。
+        _fmt_arg = args_java[0]
+        if _fmt_arg.strip() == "null" or re.search(r'/\*\s*(NEXTVAL|CURRVAL|TODO|UNSUPPORTED)', _fmt_arg):
+            _fmt_arg = "java.math.BigDecimal.ZERO"
+        return f"new java.text.DecimalFormat(\"{num_fmt_java}\").format({_fmt_arg})"
 
     elif func_name == "date_trunc":
         if len(args_java) < 2:
@@ -12214,11 +12241,15 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     return f"{right}.equals({left})"
                 return f"java.util.Objects.equals({left}, {right})"
             elif op == "<>" and _is_string_comparison(val, proc):
+                # #144 batch7: Oracle `a <> b` 在任一侧为 NULL 时结果是 NULL，
+                # IF/布尔上下文按 FALSE 处理 —— 不能用 `!Objects.equals`
+                # （null <> '0' 会误判为真，RptAddedFuncStandstill 族）。
+                # 正确形态：两侧均非空且不等。
                 if ".get(" in right and ".get(" not in left:
-                    return f"!{left}.equals({right})"
+                    return f"({left} != null && {right} != null && !{left}.equals({right}))"
                 if ".get(" in left and ".get(" not in right:
-                    return f"!{right}.equals({left})"
-                return f"!java.util.Objects.equals({left}, {right})"
+                    return f"({right} != null && {left} != null && !{right}.equals({left}))"
+                return f"({left} != null && {right} != null && !java.util.Objects.equals({left}, {right}))"
             if op in ("<", ">", "<=", ">=") and _is_string_comparison(val, proc):
                 if "Timestamp" in left_type and right_type == "String" and "Timestamp" not in right:
                     right = _coerce_type(right, "String", "java.sql.Timestamp")
@@ -15592,6 +15623,13 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
         lines.append("        return Double.parseDouble(String.valueOf(v));")
         lines.append("    }")
+    if "_oracleStrReplace(" in all_body_text:
+        lines.append("")
+        lines.append("    private String _oracleStrReplace(Object a0, Object a1, Object a2) {")
+        lines.append("        // Oracle REPLACE：任一实参 NULL → 结果 NULL（String.replace 对 null 抛 NPE）")
+        lines.append("        if (a0 == null || a1 == null || a2 == null) return null;")
+        lines.append("        return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));")
+        lines.append("    }")
 
     # Stubs for known SQL functions that bypass _register_missing_overload
     _known_func_stubs = []
@@ -17337,7 +17375,7 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
     test_methods = []
     seen_method_names: dict = {}
     for proc in pkg.procedures:
-        tests = _build_test_methods(proc, mapper_name, service_injections, svc_method_param_counts, pkg)
+        tests = _build_test_methods(proc, mapper_name, service_injections, svc_method_param_counts, pkg, all_packages)
         for i, test_code in enumerate(tests):
             lines_of_code = test_code.strip().split("\n")
             method_line = next((l for l in lines_of_code if "void test_" in l), None)
@@ -17412,13 +17450,29 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
     4. Fallback to the generic placeholder generator.
     """
     jn = param.java_name
-    # 1. Validation literal sampling
+    # 1. Validation literal sampling — 首个在函数体中与该参做相等性比较的
+    # 字面量（#144 batch7：补 Objects.equals/.equals 形态，原仅覆盖
+    # Arrays.asList.contains；CASE/三元枚举守卫同样需要域内取值）。
+    _esc_jn = re.escape(jn)
+    # #144 batch7 续：`"string" in java_type.lower()` 会把
+    # `Map<String, Object>` 误判为 String（demo MapperParamTest 族）——
+    # 按去泛型后的基类型精确判定。
+    _jt_base = param.java_type.split("<", 1)[0].strip()
+    _is_str_param = _jt_base in ("String", "Object", "java.lang.String")
     for line in proc.java_logic_lines:
-        m = re.search(r'Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*' + re.escape(jn) + r'\s*\)', line)
+        m = re.search(r'Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*(?:String\.valueOf\(\s*)?' + _esc_jn + r'\s*\)?\s*\)', line)
         if m:
             lits = re.findall(r'"([^"]*)"', m.group(1))
-            if lits:
+            if lits and _is_str_param:
                 return f'"{lits[0]}"'
+        _bjn = r'\b' + _esc_jn
+        _eq = (re.search(r'Objects\.equals\(\s*' + _bjn + r'\s*,\s*"([^"]+)"\s*\)', line)
+               or re.search(r'Objects\.equals\(\s*"([^"]+)"\s*,\s*' + _bjn + r'\s*\)', line)
+               or re.search(r'String\.valueOf\(\s*' + _bjn + r'\s*\)\.equals\(\s*"([^"]+)"\s*\)', line)
+               or re.search(_bjn + r'\.equals\(\s*"([^"]+)"\s*\)', line)
+               or re.search(r'"([^"]+)"\.equals\(\s*' + _bjn + r'\s*\)', line))
+        if _eq and _is_str_param:
+            return f'"{_eq.group(1)}"'
     # 2. Date-prefix usage: `to_date(x || '-01')` appears in declaration
     # defaults (local_var_defaults) or arithmetic lines. Scan the whole pkg:
     # a param may be validated inside a cross-called method (verifyFingerprint
@@ -17431,15 +17485,57 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
     for line in _date_ctx_lines:
         if re.search(re.escape(jn) + r'\s*\+\s*"-0[1-9]"', line) or re.search(re.escape(jn) + r"\s*\|\|\s*'-0[1-9]'", line):
             return '"2024-01"'
+    # 2.5 String 参数的日期形态由消费方式决定（#144 batch7）：
+    #     Date.valueOf/Timestamp.valueOf 需要 ISO；_parseDate/to_date 的
+    #     格式串决定 YYYYMMDD 紧凑还是带分隔符。名字启发（*date*→
+    #     "20240101"）对 valueOf 消费者是 NumberFormatException/IAE 之源
+    #     （demo sp_goto_skip_logic 的 pBizDate 族）。
+    if _is_str_param:
+        _esc_jn = re.escape(jn)
+        _date_body = "\n".join(list(proc.java_logic_lines) + list(proc.local_var_defaults.values()))
+        # #144 batch7 续：String 参被数值化消费（Double.parseDouble /
+        # Long.parseLong / _toLong / BigDecimal.valueOf 等）时，
+        # "test_pX" 占位必抛 NumberFormatException —— 给可解析字面量
+        # （RptAddedFuncStandstill pICostValue 族）。实参必须是直接参数
+        # （可经 String.valueOf 包裹）—— `[^;\n]*` 跨度会把
+        # `Long.parseLong(_substr(...pIStartDate...))` 的 substr 内层参
+        # 误判为数值消费（DepositUtil pIStartDate 族）。
+        _num_arg = (r'\(\s*(?:String\.valueOf\(\s*)?' + _esc_jn
+                    + r'\b[^()]*\)*\s*\)')
+        if re.search(
+                r'(?:Double|Long|Integer|Float|Short|Byte)\.(?:parse\w+|valueOf)'
+                + _num_arg
+                + r'|_to(?:Long|Integer|Double|Float|BigDecimal)'
+                + _num_arg
+                + r'|new\s+java\.math\.BigDecimal'
+                + _num_arg
+                + r'|(?:java\.math\.)?BigDecimal\.valueOf'
+                + _num_arg, _date_body):
+            # "20240101" 同时满足数值解析（long/double/BigDecimal）与
+            # yyyymmdd 日期形态，且长度足够 substr(len-2) 类消费
+            # （"1" 会让 `_substr(s,1,len-2)` 越界 —— RptAddedFunc 族）。
+            return '"20240101"'
+        if re.search(r'Timestamp\.valueOf\([^;\n]*\b' + _esc_jn + r'\b', _date_body):
+            return '"2024-01-01 00:00:00"'
+        if re.search(r'Date\.valueOf\([^;\n]*\b' + _esc_jn + r'\b', _date_body):
+            return '"2024-01-01"'
+        _pd = re.search(r'_parseDate\(\s*"([^"]*)"\s*,[^;\n]*\b' + _esc_jn + r'\b', _date_body)
+        if _pd:
+            _fmt = _pd.group(1)
+            if "-" in _fmt:
+                return '"2024-01-01"'
+            if "/" in _fmt:
+                return '"2024/01/01"'
+            return '"20240101"'
     # 3. DEFAULT value
     if param.default_value:
         dv = str(param.default_value).strip()
         if dv and dv.lower() != "null":
             if (dv.startswith("'") and dv.endswith("'")) or (dv.startswith('"') and dv.endswith('"')):
                 inner = dv[1:-1]
-                if inner.isdigit() and "string" not in param.java_type.lower():
+                if inner.isdigit() and not _is_str_param:
                     return inner
-                if "string" in param.java_type.lower():
+                if _is_str_param:
                     return f'"{inner}"'
                 # M2 (#114 review): a quoted default on a non-String param (e.g.
                 # `p_start date default '2024-01-01'`) must not produce a bare
@@ -17472,7 +17568,8 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
 
 
 def _build_test_methods(proc: ProcedureInfo, mapper_name: str, service_injections: dict,
-                         svc_method_param_counts: dict, pkg: PackageInfo) -> list:
+                         svc_method_param_counts: dict, pkg: PackageInfo,
+                         all_packages: Optional[dict] = None) -> list:
     method_name = java_method_name(proc.proc_name)
     results = []
 
@@ -17515,9 +17612,9 @@ def _build_test_methods(proc: ProcedureInfo, mapper_name: str, service_injection
 
     if has_raise:
         results.append(_build_error_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg))
-        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params))
+        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params, all_packages))
     else:
-        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params))
+        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params, all_packages))
 
     return results
 
@@ -17577,7 +17674,10 @@ def _default_test_value(java_type: str, param_name: str, pkg=None) -> str:
                 return f"new {svc_class}Service.{java_type}()"
     if "string" in lower or lower == "object":
         if "date" in name_lower:
-            return "\"2024-01-01\""
+            # #144 batch7: Oracle VARCHAR2 日期参数语料惯例为 YYYYMMDD——
+            # 过程体普遍 substr(x,5,2)/to_date(x,'YYYYMMDD')，ISO 形态
+            # "2024-01-01" 会让 substr(5,2)="-0"/parseLong 崩溃。
+            return "\"20240101\""
         if any(kw in name_lower for kw in ("list", "ids", "task_list", "id_list", "values")):
             return "\"1,2,3\""
         if any(kw in name_lower for kw in ("flag", "amount", "seqno", "interfaceseq", "operflag", "stepno", "count", "quantity", "qty", "price", "total")):
@@ -17637,11 +17737,66 @@ def _has_unchecked_null_size(proc: ProcedureInfo) -> bool:
     return False
 
 
+_PRIM_MATCHER = {"long": "anyLong()", "Long": "anyLong()", "int": "anyInt()",
+                 "Integer": "anyInt()", "double": "anyDouble()", "Double": "anyDouble()",
+                 "float": "anyFloat()", "Float": "anyFloat()", "boolean": "anyBoolean()",
+                 "Boolean": "anyBoolean()"}
+
+
+def _service_call_stub_lines(proc: ProcedureInfo, pkg: PackageInfo,
+                             service_injections: dict, all_packages: dict) -> list:
+    """为成功路径测试补跨服务 @Mock 的桩（#144 batch7）。
+
+    Mockito 默认应答对引用类型返回 null——`return otherService.f(...)`
+    形态的方法（Bigfund.fncComGetday→utilrateService）会把 null 传给
+    assertNotNull。按被调函数签名补 `when(svc.f(any...)).thenReturn(默认)`。
+    仅处理可唯一解析的 FUNCTION；重载/不可解析/自身包调用跳过。
+    """
+    if not all_packages or not proc.service_calls:
+        return []
+    out = []
+    seen = set()
+    for call in proc.service_calls:
+        svc_var = call.service_name
+        if not svc_var or svc_var not in service_injections:
+            continue
+        if not call.package_name or call.package_name == pkg.package_name:
+            continue
+        dep_name = _find_registered_pkg(call.package_name, all_packages)
+        if not dep_name or dep_name == pkg.package_name:
+            continue
+        target_pkg = all_packages.get(dep_name)
+        if target_pkg is None:
+            continue
+        cands = [p for p in target_pkg.procedures
+                 if java_method_name(p.proc_name) == call.method_name]
+        if len(cands) != 1 or not cands[0].is_function:
+            continue
+        tp = cands[0]
+        sig_params = [p for p in tp.parameters if not p.is_refcursor]
+        key = (svc_var, call.method_name, len(sig_params))
+        if key in seen:
+            continue
+        seen.add(key)
+        matchers = ", ".join(
+            "any()" if p.is_out else _PRIM_MATCHER.get(p.java_type, "any()")
+            for p in sig_params)
+        try:
+            ret_java = sql_type_to_java(tp.return_type)
+            ret_val = _default_test_value(ret_java, call.method_name, pkg=target_pkg)
+        except Exception:
+            continue
+        if not ret_val:
+            continue
+        out.append(f"        when({svc_var}.{call.method_name}({matchers})).thenReturn({ret_val});")
+    return out
+
+
 def _build_success_test(proc: ProcedureInfo, mapper_name: str,
                          param_values: list, out_decls: list,
                          args_str: str, service_injections: dict,
                          svc_method_param_counts: dict, pkg: PackageInfo,
-                         out_params: list = None) -> str:
+                         out_params: Optional[list] = None, all_packages: Optional[dict] = None) -> str:
     method_name = java_method_name(proc.proc_name)
     lines = []
     has_while = any("while (" in line or "while(" in line for line in proc.java_logic_lines)
@@ -17657,6 +17812,10 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
         lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock cannot terminate while loop\")")
     elif is_recursive:
         lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock cannot terminate recursive call\")")
+    # #144 batch7: ScalarSublink 谓词是显式不支持特性（PR #143）——命中即
+    # 抛 UnsupportedOperationException，成功路径测试无意义，禁用而非硬跑。
+    elif "_unsupportedScalarSublink(" in " ".join(proc.java_logic_lines):
+        lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock hits unsupported ScalarSublink predicate\")")
     lines.append("    @Test")
     lines.append(f"    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)")
     lines.append(f"    void test_{method_name}_success() {{")
@@ -17667,6 +17826,8 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
         lines.append(f"        {od}")
 
     _mock_all_mapper_methods(mapper_name, pkg, lines)
+    for _stub in _service_call_stub_lines(proc, pkg, service_injections, all_packages or {}):
+        lines.append(_stub)
 
     is_function = proc.is_function
     is_stubbed = (proc.name, len(proc.parameters)) in STUB_PROCEDURES
@@ -17675,10 +17836,17 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
     # #100: unhandled statement types (RETURN NEXT/QUERY etc.) produce a null-returning
     # stub — the generated test must not assert non-null against it.
     has_unhandled_stmt = any("unhandled PL/pgSQL statement type" in line for line in proc.java_logic_lines)
+    # #144 batch7: 返回值直接来自 `/* TODO: implement X */ null` 桩赋值的
+    # 变量（未实现包函数，如 DBE_XMLDOM.*）——null 是诚实结果，跳过断言。
+    _body_join = "\n".join(proc.java_logic_lines)
+    _todo_null_vars = set(re.findall(r'(\w+)\s*=\s*(?:\([^)]*\)\s*)?/\* TODO: implement[^\n]*?\*/\s*null', _body_join))
+    has_todo_null_return = bool(_todo_null_vars) and any(
+        re.search(r'\breturn\s+' + re.escape(_v) + r'\s*;', _l)
+        for _v in _todo_null_vars for _l in proc.java_logic_lines)
     if is_function:
         lines.append(f"        var result = service.{method_name}({args_str});")
-        if is_stubbed or has_empty_body or has_body_error or has_unhandled_stmt:
-            lines.append(f"        // Stub/empty/error/unhandled implementation — result may be null")
+        if is_stubbed or has_empty_body or has_body_error or has_unhandled_stmt or has_todo_null_return:
+            lines.append(f"        // Stub/empty/error/unhandled/TODO-null implementation — result may be null")
         else:
             lines.append(f"        assertNotNull(result);")
     else:
@@ -17868,6 +18036,116 @@ def _extract_mock_fields_from_sql(sql_text: str) -> dict:
     for col in clean_columns:
         fields[col] = _mock_value_for_column(col)
     return fields if fields else {}
+
+
+def _collect_row_domain_literals(pkg: PackageInfo) -> dict:
+    """Map `_row.get("key")` 列名 → 函数体中与该列来源变量做相等比较的
+    首个字符串字面量（#144 batch7）。
+
+    生成代码形如 `vFlag = String.valueOf((_row.get("csbs_status") ...))`
+    随后 `Arrays.asList("1","3").contains(vFlag)` / `Objects.equals(vFlag,"9")`。
+    mock 行若给 "test"/时间戳占位值，枚举守卫全部落空 → 函数返回 null
+    （Oracle 语义合法但 assertNotNull 必挂）。按域内字面量填充可让守卫
+    走到业务分支。结果缓存在 pkg 上（每个 test method 都会调用）。
+    """
+    cached: Optional[dict] = getattr(pkg, "_fg_row_domain_literals", None)
+    if cached is not None:
+        return cached
+    var_key: dict = {}
+    lines: list = []
+    for _p in getattr(pkg, "procedures", []):
+        lines.extend(_p.java_logic_lines)
+    for line in lines:
+        for m in re.finditer(r'(\w+)\s*=[^;\n]*?\.get(?:OrDefault)?\(\s*"(\w+)"', line):
+            var_key.setdefault(m.group(1), m.group(2))
+    # 名字回退的列名宇宙：所有 `.get("col")` 键（含 `.set(...get("col"))`
+    # 形态——OUT 传参行读取不经 `var =` 赋值，var_key 覆盖不到）。
+    known_cols = set(re.findall(r'\.get(?:OrDefault)?\(\s*"(\w+)"', "\n".join(lines)))
+
+    def _col_candidates(var: str) -> list:
+        """var_key 未命中时按名字推断列名：camel→snake 后剥去 pI_/pO_/v_
+        等前缀 token（#144 batch7 续：守卫常落在跨进程 OUT 传入的形参上，
+        如 `Arrays.asList("0","5").contains(pIValueType)` 对应列
+        `value_type`）。"""
+        snake = re.sub(r'(?<!^)(?=[A-Z])', '_', var).lower()
+        toks = snake.split("_")
+        cands = []
+        for i in range(0, 3):
+            if toks and toks[0] in ("p", "v"):
+                toks = toks[1:]
+                if toks and toks[0] in ("i", "o"):
+                    toks = toks[1:]
+                cands.append("_".join(toks))
+            else:
+                break
+        if snake not in cands:
+            cands.insert(0, snake)
+        return [c for c in cands if c]
+
+    lits: dict = {}
+
+    def _add(var: str, lit: str):
+        key = var_key.get(var)
+        if not key:
+            for cand in _col_candidates(var):
+                if cand in known_cols:
+                    key = cand
+                    break
+        if key and key not in lits:
+            lits[key] = lit
+
+    for line in lines:
+        for m in re.finditer(r'Objects\.equals\(\s*(\w+)\s*,\s*"([^"]+)"\s*\)', line):
+            _add(m.group(1), m.group(2))
+        for m in re.finditer(r'Objects\.equals\(\s*"([^"]+)"\s*,\s*(\w+)\s*\)', line):
+            _add(m.group(2), m.group(1))
+        for m in re.finditer(r'String\.valueOf\(\s*(\w+)\s*\)\.equals\(\s*"([^"]+)"\s*\)', line):
+            _add(m.group(1), m.group(2))
+        for m in re.finditer(r'(\w+)\.equals\(\s*"([^"]+)"\s*\)', line):
+            _add(m.group(1), m.group(2))
+        for m in re.finditer(r'"([^"]+)"\.equals\(\s*(\w+)\s*\)', line):
+            _add(m.group(2), m.group(1))
+        for m in re.finditer(r'Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*(?:String\.valueOf\(\s*)?(\w+)\s*\)?\s*\)', line):
+            _fl = re.findall(r'"([^"]*)"', m.group(1))
+            if _fl:
+                _add(m.group(2), _fl[0])
+    setattr(pkg, "_fg_row_domain_literals", lits)
+    return lits
+
+
+def _collect_row_numeric_columns(pkg: PackageInfo) -> set:
+    """Map `_row.get("key")` 列名 → 需要数值型 mock 值的列集合
+    （#144 batch7）。
+
+    列值被 `Long.valueOf(v)`/`_toLong(v)`/`Long.parseLong(v)` 等数值化
+    上下文消费时，`_mock_value_for_column` 的名字启发（"time_date"→
+    时间戳字面量）会产生 NumberFormatException。此类列改填 "1"。
+    """
+    cached: Optional[set] = getattr(pkg, "_fg_row_numeric_columns", None)
+    if cached is not None:
+        return cached
+    var_key: dict = {}
+    lines: list = []
+    for _p in getattr(pkg, "procedures", []):
+        lines.extend(_p.java_logic_lines)
+    for line in lines:
+        for m in re.finditer(r'(\w+)\s*=[^;\n]*?\.get(?:OrDefault)?\(\s*"(\w+)"', line):
+            var_key.setdefault(m.group(1), m.group(2))
+    cols = set()
+    _num_use = re.compile(
+        r'(?:Long|Integer|Double|Float|Short|Byte)\.valueOf\(\s*(\w+)\s*\)'
+        r'|(?:Long|Integer|Double|Float)\.parse\w+\(\s*(\w+)\s*\)'
+        r'|_to(?:Long|Integer|BigDecimal|Double)\(\s*(\w+)\s*\)'
+        r'|new\s+java\.math\.BigDecimal\(\s*(\w+)\s*\)'
+        r'|java\.math\.BigDecimal\.valueOf\(\s*(\w+)\s*\)')
+    for line in lines:
+        for m in _num_use.finditer(line):
+            var = next((g for g in m.groups() if g), None)
+            key = var_key.get(var) if var else None
+            if key:
+                cols.add(key)
+    setattr(pkg, "_fg_row_numeric_columns", cols)
+    return cols
 
 
 def _mock_value_for_column(col_name: str) -> str:
@@ -18065,16 +18343,25 @@ def _mock_all_mapper_methods(mapper_name: str, pkg: PackageInfo, lines: list, er
                     _seen_keys.add(_k)
                     _extra_keys.append(_k)
 
+    _row_lits = _collect_row_domain_literals(pkg)
+    _row_num_cols = _collect_row_numeric_columns(pkg)
+
     def _tmpl_value(k):
         c = _key_cast.get(k)
         if c and "Map" in c:
             return "new java.util.HashMap<String,Object>()"
+        if c and ("Timestamp" in c or "Date" in c):
+            if "Timestamp" in c:
+                return "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")"
+            return "java.sql.Date.valueOf(\"2024-01-01\")"
+        # #144 batch7: 域内字面量优先（枚举/状态守卫需要命中分支）；
+        # 仅 String/无 cast 列适用——Number/Map cast 列放字符串会 CCE。
+        if c in (None, "String") and k in _row_lits:
+            return f'"{_row_lits[k]}"'
+        if c in (None, "String") and k in _row_num_cols:
+            return '"1"'
         if c == "String":
             return "\"1\""
-        if c and "Timestamp" in c:
-            return "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")"
-        if c and "Date" in c:
-            return "java.sql.Date.valueOf(\"2024-01-01\")"
         return _mock_value_for_column(k)
 
     _tmpl_puts = " ".join(f'_rowTmpl.put("{_escape_java_string(k)}", {_tmpl_value(k)});' for k in _extra_keys)

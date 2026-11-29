@@ -28,10 +28,10 @@ class Issue144WhileDateArithServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_getSectionBeginDate_success() {
-        String pIStartDate = "2024-01-01";
-        String pIEndDate = "2024-01-01";
-        String pISettleFrequency = "test_pISettleFrequency";
-        String pISettleFreqCount = "1";
+        String pIStartDate = "20240101";
+        String pIEndDate = "20240101";
+        String pISettleFrequency = "5";
+        String pISettleFreqCount = "20240101";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.getSectionBeginDate(pIStartDate, pIEndDate, pISettleFrequency, pISettleFreqCount);
         assertNotNull(result);
@@ -41,7 +41,7 @@ class Issue144WhileDateArithServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcInterestByAmount_success() {
         DepositReceipt pIDepositReceipt = "test_pIDepositReceipt";
-        String pIAmount = "1";
+        String pIAmount = "20240101";
         AtomicReference<Long> pOAccrualValue = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcInterestByAmount(pIDepositReceipt, pIAmount, pOAccrualValue);
