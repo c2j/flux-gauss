@@ -3131,11 +3131,16 @@ def _todo_stub_typed(expr: str, inner_type: str) -> str:
     if _inner_type_is_string(t):
         # String 内层：裸 null 同样无法驱动菱形推断，沿用 String.valueOf 包裹
         return expr if expr.lstrip().startswith("String.valueOf(") else f"String.valueOf({expr})"
+    # R2-P2: stub 落在 cast/嵌套 diamond 实参位时 `<>` 推断不出目标类型
+    # （HashMap<Object,Object> 不可转 Map<String,Object>）——把内层泛型实参
+    # 显式带上，去掉对推断上下文的依赖。
+    _gen = re.search(r'<([^<>]*(?:<[^<>]*>[^<>]*)*)>', t)
+    _args = f"<{_gen.group(1)}>" if _gen else "<>"
     if t.startswith(("Map<", "java.util.Map")):
-        stub = "new java.util.HashMap<>()"
+        stub = f"new java.util.HashMap{_args}()"
     elif t.startswith(("List<", "java.util.List", "java.util.ArrayList", "Set<", "java.util.Set")):
-        stub = ("new java.util.HashSet<>()" if t.startswith(("Set<", "java.util.Set"))
-                else "new java.util.ArrayList<>()")
+        stub = (("new java.util.HashSet" if t.startswith(("Set<", "java.util.Set"))
+                 else "new java.util.ArrayList") + _args + "()")
     elif t in ("long", "int", "double", "float", "boolean", "char", "byte", "short"):
         return expr
     elif t != "Object":

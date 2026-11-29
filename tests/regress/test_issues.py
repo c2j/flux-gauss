@@ -1659,6 +1659,29 @@ class TestIssue144R2_PromotedCollRead:
         )
 
 
+class TestIssue144R2_StubCastDiamond:
+    """R2-P2: TODO-stubs rendered under a cast inside `new AtomicReference<>()`
+    cannot rely on diamond inference — `(Map<String, Object>) new HashMap<>()`
+    infers HashMap<Object,Object> which is not convertible (InstXmlInterface
+    sortjavac regression). Stubs must emit explicit type arguments."""
+
+    SQL_FILE = "issue_144_stub_typed.sql"
+
+    def test_cast_position_stub_has_explicit_type_args(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue144StubTyped"))
+        assert "(Map<String, Object>) /* TODO: implement map_object()" in svc, (
+            f"cast-position TODO stub scenario missing, got:\n{svc[:1500]}"
+        )
+        assert "new java.util.HashMap<String, Object>()" in svc, (
+            f"stub must carry explicit type arguments, got:\n{svc[:1500]}"
+        )
+        assert "new java.util.HashMap<>()" not in svc, (
+            f"diamond HashMap stub must not remain (Object,Object inference), "
+            f"got:\n{svc[:1500]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:
