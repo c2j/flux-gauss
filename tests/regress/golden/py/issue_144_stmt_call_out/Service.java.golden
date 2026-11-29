@@ -26,7 +26,7 @@ public class Issue144StmtCallOutService {
     // Source: issue_144_stmt_call_out.helper_num (PROCEDURE) — issue_144_stmt_call_out.sql:24-27
     public void helperNum(Long pN, AtomicReference<Long> pOut) {
         pOut.set(null);
-        pOut.set(((Number) pN * 2).longValue());
+        pOut.set(((Number) (pN * 2)).longValue());
     }
 
     // Source: issue_144_stmt_call_out.prc_stmt_call_out (PROCEDURE) — issue_144_stmt_call_out.sql:29-49
