@@ -437,6 +437,21 @@ impl ProcedureInfo {
     pub fn is_stub(&self) -> bool {
         self.java_logic_lines.len() == 1 && self.java_logic_lines[0].contains("TODO") && self.dml_statements.is_empty()
     }
+
+    /// Full overload signature: routine kind + return type + name + per-param
+    /// (java_type, sql_type, mode). Single source of truth for both
+    /// extraction-time dedup (spec/body pairing) and cross-file merge dedup —
+    /// `(name, arity)` alone drops valid same-arity overloads differing in
+    /// param types/modes/OUT shape (issue #144 R1-R2 / R2-R2, PR #145).
+    pub fn overload_signature(&self) -> String {
+        let params = self
+            .parameters
+            .iter()
+            .map(|p| format!("{}:{}:{:?}", p.java_type, p.sql_type, p.mode))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{}|{}|{}|{}", self.is_function, self.return_type.as_deref().unwrap_or(""), self.proc_name, params)
+    }
 }
 
 // ── Package Info ──

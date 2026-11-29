@@ -846,7 +846,13 @@ fn dedup_procedures(procs: Vec<ProcedureInfo>) -> Vec<ProcedureInfo> {
     for proc in procs {
         let short_name = proc.name.split('.').next_back().unwrap_or(&proc.name);
         let method_name = crate::naming::java_method_name(short_name);
-        let key = format!("{}_{}", method_name, proc.parameters.len());
+        // Issue #144 R2-R2 (PR #145 review, gh_comment 4733650505): key on the
+        // full overload signature — (method_name, arity) dropped same-arity
+        // overloads (PKG_INST_XML_INTERFACE.add_data 2nd, PKG_MT_HANDLE
+        // .mt_genl_info_mang 3rd) before merge_package_info ever saw them.
+        // Spec/body pairs share the identical signature, so the body-replaces-
+        // spec pairing below is preserved.
+        let key = format!("{}|{}", method_name, proc.overload_signature());
         if let Some(&existing_idx) = seen.get(&key) {
             let existing_has_body = result[existing_idx].body.is_some();
             let new_has_body = proc.body.is_some();
@@ -1236,5 +1242,47 @@ mod tests {
         assert_eq!(result[1].java_type, "String");
         assert_eq!(result[2].java_type, "Integer");
         assert!(result[2].is_out());
+    }
+
+    /// Issue #144 R2-R2 (PR #145 review, gh_comment 4733650505): same-arity
+    /// overloads differing in param types/modes must survive extraction
+    /// dedup — (method_name, arity) collapsed them before merge ever ran
+    /// (PKG_INST_XML_INTERFACE.add_data 2nd / PKG_MT_HANDLE.mt_genl_info_mang
+    /// 3rd overload missing from the 351-vs-353 procedure count).
+    #[test]
+    fn test_dedup_procedures_keeps_same_arity_overloads() {
+        let param = |name: &str, java: &str, sql: &str, mode: ParamMode| Parameter {
+            name: name.into(),
+            java_type: java.into(),
+            sql_type: sql.into(),
+            mode: Some(mode),
+            default_value: None,
+        };
+        let mut p1 = ProcedureInfo::new("pkg.f".into(), "pkg".into(), "f".into());
+        p1.proc_name = "f".into();
+        p1.parameters =
+            vec![param("a", "Long", "bigint", ParamMode::In), param("b", "String", "varchar", ParamMode::In)];
+        let mut p2 = ProcedureInfo::new("pkg.f".into(), "pkg".into(), "f".into());
+        p2.proc_name = "f".into();
+        p2.parameters =
+            vec![param("a", "String", "varchar", ParamMode::In), param("b", "Integer", "integer", ParamMode::In)];
+        // Same name + same arity, different types → both kept.
+        let out = dedup_procedures(vec![p1.clone(), p2]);
+        assert_eq!(out.len(), 2, "same-arity overloads must not dedup: {}", out.len());
+
+        // Identical signature (spec/body pair shape) still dedups, body wins.
+        let mut spec = p1.clone();
+        spec.body = None;
+        let mut body = p1.clone();
+        body.body = Some(ogsql_parser::ast::plpgsql::PlBlock {
+            label: None,
+            declarations: Vec::new(),
+            body: Vec::new(),
+            exception_block: None,
+            end_label: None,
+        });
+        let out2 = dedup_procedures(vec![spec, body]);
+        assert_eq!(out2.len(), 1);
+        assert!(out2[0].body.is_some(), "body declaration must replace spec");
     }
 }
