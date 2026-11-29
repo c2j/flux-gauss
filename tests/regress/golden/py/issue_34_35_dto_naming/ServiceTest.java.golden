@@ -77,7 +77,7 @@ class Issue3435DtoNamingServiceTest {
     void test_procUpdateOrder_success() {
         Long pOrderId = 1L;
         String pNewStatus = "test_pNewStatus";
-        String pUpdatedBy = "2024-01-01";
+        String pUpdatedBy = "20240101";
         AtomicReference<String> pOldStatus = new AtomicReference<>(null);
         AtomicReference<Integer> pRowsUpdated = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();

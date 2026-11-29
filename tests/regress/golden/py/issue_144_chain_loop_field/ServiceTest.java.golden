@@ -28,7 +28,7 @@ class Issue144ChainLoopFieldServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcMoveCols_success() {
         Long pIInstNum = 100L;
-        String pIDataDate = "2024-01-01";
+        String pIDataDate = "20240101";
         AtomicReference<String> pORetcode = new AtomicReference<>(null);
         AtomicReference<String> pORetmsg = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("column_name", "test");

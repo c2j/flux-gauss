@@ -27,7 +27,7 @@ class Issue40StringCompareServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procCheckStatus_success() {
-        String pStatus = "test_pStatus";
+        String pStatus = "ACTIVE";
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procCheckStatus(pStatus, pResult);
@@ -46,7 +46,7 @@ class Issue40StringCompareServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procCompareVersions_success() {
-        String pVersion = "test_pVersion";
+        String pVersion = "0";
         String pMinVer = "test_pMinVer";
         AtomicReference<Boolean> pOk = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();

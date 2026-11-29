@@ -26,7 +26,7 @@ class Issue79UnqualifiedFnCallerServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncGetPurchaseJsDays_success() {
-        String pIDate = "2024-01-01";
+        String pIDate = "20240101";
         String pISecurityId = "test_pISecurityId";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncGetPurchaseJsDays(pIDate, pISecurityId);

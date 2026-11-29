@@ -27,7 +27,7 @@ class Issue72StringToNumberServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcTypeWall_success() {
-        String pIDate = "2024-01-01";
+        String pIDate = "20240101";
         AtomicReference<String> pOSucceed = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcTypeWall(pIDate, pOSucceed);
