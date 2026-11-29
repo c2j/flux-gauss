@@ -672,6 +672,90 @@ fn record_field_placeholder(root: &str, field: &str, proc: &mut ProcedureInfo) -
     placeholder
 }
 
+/// Issue #144 batch5g (Python `_process_for` 记录循环变量 DML 展开对偶):
+/// 记录型 FOR 循环（Query/Cursor，%ROWTYPE）体内产生的静态 DML 若引用
+/// `r.field`，把字段访问改写为 `#{r_field}` 占位符并登记
+/// `(r_field, "Object")` extra_param（占位符名 → `r.get("field")` 实参经
+/// `record_field_placeholder`/`dot_access_exprs` 桥接）；整记录裸引用兜底
+/// 登记 `(rJava, "Object")`（Map 实参 → Object 形参可编译）。
+fn expand_record_loop_var_dmls(proc: &mut ProcedureInfo, variable: &str, var_java: &str, dml_start: usize) {
+    let field_re = regex::Regex::new(&format!(r"(?:^|[^\w$#{{}}]){}\.(\w+)", regex::escape(variable))).unwrap();
+    let ph_re = regex::Regex::new(r"[#\$]\{(\w+)").unwrap();
+    let bare_re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(variable))).unwrap();
+
+    // Pass 1: 判定哪些 DML 引用循环变量并收集字段名（只读 sql_text）。
+    let mut work: Vec<(usize, Vec<String>)> = Vec::new();
+    for (i, dml) in proc.dml_statements.iter().enumerate().skip(dml_start) {
+        let sql_raw = dml.sql_text.clone();
+        if sql_raw.is_empty() {
+            continue;
+        }
+        let uses = ph_re.captures_iter(&sql_raw).any(|c| c.get(1).is_some_and(|m| m.as_str() == var_java))
+            || bare_re.is_match(&sql_raw);
+        if !uses {
+            continue;
+        }
+        let (masked, _) = crate::generate::mapper::mask_sql_literals(&sql_raw);
+        let mut fields: Vec<String> = Vec::new();
+        for caps in field_re.captures_iter(&masked) {
+            let f = caps.get(1).unwrap().as_str().to_string();
+            if !fields.contains(&f) {
+                fields.push(f);
+            }
+        }
+        work.push((i, fields));
+    }
+
+    // Pass 2: 登记占位符并改写 sql_text/base_sql（需要 &mut proc）。
+    for (i, fields) in work {
+        // 每个字段先登记 dot_access_exprs（record_field_placeholder 返回
+        // `root_field`，与占位符名一致）。
+        for f in &fields {
+            record_field_placeholder(variable, f, proc);
+        }
+        let rewrite = |sql: &str| -> String {
+            let (masked, spans) = crate::generate::mapper::mask_sql_literals(sql);
+            let mut out = String::with_capacity(masked.len());
+            let mut last = 0usize;
+            for caps in field_re.captures_iter(&masked) {
+                let m = caps.get(0).unwrap();
+                let field = caps.get(1).unwrap().as_str();
+                let whole = m.as_str();
+                // 保留前导边界字符（非捕获组只保证不匹配，不进替换文本）。
+                let prefix_len = whole.len() - variable.len() - 1 - field.len();
+                out.push_str(&masked[last..m.start()]);
+                out.push_str(&whole[..prefix_len]);
+                out.push_str("#{");
+                out.push_str(variable);
+                out.push('_');
+                out.push_str(field);
+                out.push('}');
+                last = m.end();
+            }
+            out.push_str(&masked[last..]);
+            crate::generate::mapper::restore_sql_literals(&out, &spans)
+        };
+        let dml = &mut proc.dml_statements[i];
+        let sql_raw = dml.sql_text.clone();
+        dml.sql_text = rewrite(&sql_raw);
+        if !dml.base_sql.is_empty() {
+            let bs = dml.base_sql.clone();
+            dml.base_sql = rewrite(&bs);
+        }
+        let mut seen: std::collections::HashSet<String> = dml.extra_params.iter().map(|(n, _)| n.clone()).collect();
+        for f in fields {
+            let ph = format!("{}_{}", variable, f);
+            if seen.insert(ph.clone()) {
+                dml.extra_params.push((ph, "Object".to_string()));
+            }
+        }
+        // 整记录裸引用兜底（少见）：Map 实参 → Object 形参可编译。
+        if bare_re.is_match(&dml.sql_text) && seen.insert(var_java.to_string()) {
+            dml.extra_params.push((var_java.to_string(), "Object".to_string()));
+        }
+    }
+}
+
 /// 片段是否引用了循环记录字段占位符（`#{j_column_name}` ← `j.column_name`）。
 /// Issue #144 batch2b：这类片段只在对应循环体内有效；concat-chain 合并把它
 /// 拖进循环外的模板会在调用点生成循环变量越界引用。Python `_frag_refs_loop_record` 对偶。
@@ -3435,8 +3519,23 @@ pub fn process_statement(
             if let Some(v) = &active_range_push {
                 proc.active_range_fors.push(v.clone());
             }
+            let dml_len_before_body = proc.dml_statements.len();
             for s in &for_stmt.node.body {
                 process_statement(s, proc, ctx)?;
+            }
+            // Issue #144 batch5g (Python `_process_for` 记录循环变量 DML 展开
+            // 对偶): FOR r IN query/cursor（%ROWTYPE，循环体内注册为
+            // Map<String,Object>）的循环体 DML 若引用 `r.field`，改写为
+            // `#{r_field}` 占位符并登记 `(r_field, "Object")` extra_param；
+            // 裸 `r` 引用兜底登记 `(rJava, "Object")`。
+            let var_lower_f = for_stmt.node.variable.to_lowercase();
+            // 注意 Python 仅 Cursor 分支落到该后处理（Query/Range 分支提前
+            // return）—— Query-FOR 的 `r.field` 保持 `#{rJava.fieldCamel}`
+            // 点号方言 + 整记录 Map 实参，这里必须同样只覆盖 Cursor。
+            let is_record_loop_var = matches!(for_stmt.node.kind, ogsql_parser::ast::plpgsql::PlForKind::Cursor { .. })
+                && proc.local_vars.get(&var_lower_f).is_some_and(|t| t.starts_with("Map<"));
+            if is_record_loop_var {
+                expand_record_loop_var_dmls(proc, &for_stmt.node.variable, &var, dml_len_before_body);
             }
             push_logic_line(proc, "}".into());
             if let Some(restore) = range_restore {
@@ -4199,6 +4298,59 @@ mod tests {
         assert_eq!(text.matches("for (int i = ").count(), 1, "only the outer loop may declare int i:\n{}", text);
         assert!(text.contains("for (i = 1; i <= 3; i++)"), "inner loop reuses outer counter:\n{}", text);
         assert!(text.contains("__forSave"), "save/restore temporaries expected:\n{}", text);
+    }
+
+    #[test]
+    fn test_expand_record_loop_var_dmls_rewrites_field_refs() {
+        // Issue #144 batch5g: 记录型 cursor-FOR 循环体内 DML 的 `r.field`
+        // 引用改写为 `#{r_field}` 占位符 + `(r_field, "Object")` extra_param，
+        // sql_text 与 base_sql 同步改写；dml_start 之前的 DML 不受影响。
+        let mut proc = empty_proc();
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Select,
+            method_id: "selectY".into(),
+            sql_text: "SELECT r_date.x FROM t".into(),
+            ..Default::default()
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Update,
+            method_id: "updateX".into(),
+            sql_text: "UPDATE t SET a = #{other} WHERE d = r_date.withdrawal_date AND e = r_date.cap_date".into(),
+            base_sql: "UPDATE t SET a = ? WHERE d = r_date.withdrawal_date".into(),
+            extra_params: vec![("other".into(), "String".into())],
+            ..Default::default()
+        });
+        expand_record_loop_var_dmls(&mut proc, "r_date", "rDate", 1);
+        let d = &proc.dml_statements[1];
+        assert!(d.sql_text.contains("#{r_date_withdrawal_date}"), "sql_text: {}", d.sql_text);
+        assert!(d.sql_text.contains("#{r_date_cap_date}"), "sql_text: {}", d.sql_text);
+        assert!(d.base_sql.contains("#{r_date_withdrawal_date}"), "base_sql: {}", d.base_sql);
+        assert!(d.extra_params.contains(&("r_date_withdrawal_date".to_string(), "Object".to_string())));
+        assert!(d.extra_params.contains(&("r_date_cap_date".to_string(), "Object".to_string())));
+        assert_eq!(
+            proc.dot_access_exprs.get("r_date_withdrawal_date").map(|s| s.as_str()),
+            Some("rDate.get(\"withdrawal_date\")")
+        );
+        // dml_start 之前的 DML 不得改写。
+        assert!(proc.dml_statements[0].sql_text.contains("r_date.x"));
+        assert!(proc.dml_statements[0].extra_params.is_empty());
+    }
+
+    #[test]
+    fn test_expand_record_loop_var_dmls_bare_record_fallback() {
+        // 整记录裸引用（SQL 文本中的裸 `r_date`，非 `r_date.field`）兜底登记
+        // `(rDate, "Object")`；注意 `#{rDate}` 占位符形态在 Python 侧同样不
+        // 触发兜底（bare 检查针对 snake 变量名）。
+        let mut proc = empty_proc();
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "insertX".into(),
+            sql_text: "INSERT INTO t (a) VALUES (r_date)".into(),
+            ..Default::default()
+        });
+        expand_record_loop_var_dmls(&mut proc, "r_date", "rDate", 0);
+        let d = &proc.dml_statements[0];
+        assert!(d.extra_params.contains(&("rDate".to_string(), "Object".to_string())), "{:?}", d.extra_params);
     }
 
     #[test]

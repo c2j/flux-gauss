@@ -27,7 +27,8 @@ class CasefoldServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_delEntry_success() {
-        String pIId = "test_p_i_id";
+        String pIId = "test_pIId";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         service.delEntry(pIId);
     }
 }

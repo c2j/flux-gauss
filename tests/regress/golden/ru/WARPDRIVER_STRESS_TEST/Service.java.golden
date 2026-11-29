@@ -116,7 +116,7 @@ public class WarpdriverStressTestService {
                         vSavepoint1 = String.valueOf("sp_").concat(String.valueOf(vRec.getOrDefault("orderId", vRec.get("order_id"))));
                         // SQL: SAVEPOINT ${vSavepoint1}
                         try {
-                            vCleaned = ((Number) this.fnRecursiveTreeCleanup(Long.parseLong(String.valueOf(vRec.getOrDefault("orderId", vRec.get("order_id")))), 0)).intValue();
+                            vCleaned = ((Number) this.fnRecursiveTreeCleanup(Long.parseLong(String.valueOf(vRec.getOrDefault("orderId", vRec.get("order_id")))), Integer.valueOf(0))).intValue();
                             __ROWCOUNT__ = warpdriverStressTestMapper.updateOrders_1(pBizDate,  pMode,  vRec);
                             if (java.util.Objects.equals(__ROWCOUNT__, 0)) {
                                 // SQL: ROLLBACK TO SAVEPOINT ${vSavepoint1}
@@ -492,7 +492,7 @@ public class WarpdriverStressTestService {
                 vChildId = (_row.get("v_child_id") instanceof Number ? ((Number) _row.get("v_child_id")).longValue() : 0L);
             }
             if (!found) { break; }
-            vCount = vCount + this.fnRecursiveTreeCleanup(Long.parseLong(String.valueOf(vChildId)), pDepth + 1);
+            vCount = vCount + this.fnRecursiveTreeCleanup(Long.valueOf(vChildId), pDepth + 1);
             warpdriverStressTestMapper.deleteTreeAttributes(pParentId,  pDepth,  vChildId);
             warpdriverStressTestMapper.deleteTreeNodes(pParentId,  pDepth,  vChildId);
             vCount = vCount + 1;

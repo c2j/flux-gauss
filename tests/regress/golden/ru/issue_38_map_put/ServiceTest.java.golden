@@ -28,22 +28,25 @@ class Issue38MainServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procDoWork_success() {
-        String pInput = "test_p_input";
-        AtomicReference<String> pStatusRef = new AtomicReference<>(null);
-        service.procDoWork(pInput, pStatusRef);
+        String pInput = "test_pInput";
+        AtomicReference<String> pStatus = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("globalCounter", 5); _rowTmpl.put("global_counter", 5);
+        service.procDoWork(pInput, pStatus);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procCrossSetError_success() {
-        String pCode = "test_p_code";
-        String pMsg = "test_p_msg";
+        String pCode = "test_pCode";
+        String pMsg = "test_pMsg";
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("globalCounter", 5); _rowTmpl.put("global_counter", 5);
         service.procCrossSetError(pCode, pMsg);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procIncrementCounter_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("globalCounter", 5); _rowTmpl.put("global_counter", 5);
         service.procIncrementCounter();
     }
 }

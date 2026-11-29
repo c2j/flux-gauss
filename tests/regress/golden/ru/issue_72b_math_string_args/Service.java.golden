@@ -25,8 +25,8 @@ public class Issue72bService {
         Long vAbs = ((Number)(0L)).longValue();
         Long vRnd = ((Number)(0L)).longValue();
         vFlag = "-5";
-        vAbs = ((Number)(Math.abs(Double.parseDouble(String.valueOf(vFlag))))).longValue();
-        vRnd = ((Number)(Math.round(Double.parseDouble(String.valueOf(vFlag))))).longValue();
+        vAbs = Long.parseLong(String.valueOf(Math.abs(Double.parseDouble(String.valueOf(vFlag)))));
+        vRnd = Long.parseLong(String.valueOf(Math.round(Double.parseDouble(String.valueOf(vFlag)))));
         pOSucceed.set("0");
     }
 }

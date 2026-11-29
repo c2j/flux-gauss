@@ -27,7 +27,8 @@ class Issue144cmpServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcCmpLiteral_success() {
-        { var m = new java.util.HashMap<String,Object>(); m.put("operationNo", 1L); m.put("batchCnt", 1L); when(issue144cmpMapper.selectPrcCmpLiteral()).thenReturn(java.util.List.of(m)); }
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("operationNo", 1); _rowTmpl.put("operation_no", 1); _rowTmpl.put("batchCnt", 1); _rowTmpl.put("batch_cnt", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("operation_no", 1); m.put("batch_cnt", 1); m.putAll(_rowTmpl); when(issue144cmpMapper.selectPrcCmpLiteral()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         service.prcCmpLiteral();
     }
 }

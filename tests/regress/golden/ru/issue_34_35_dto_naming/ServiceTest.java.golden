@@ -28,68 +28,71 @@ class Issue34OrderServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procCreateOrder_success() {
-        String pCustomerName = "test_p_customer_name";
-        String pProductCode = "test_p_product_code";
+        String pCustomerName = "test_pCustomerName";
+        String pProductCode = "test_pProductCode";
         Integer pQuantity = 1;
         java.math.BigDecimal pUnitPrice = new java.math.BigDecimal("99.99");
-        String pCreatedBy = "test_p_created_by";
-        AtomicReference<Long> pOrderIdRef = new AtomicReference<>(1L);
-        AtomicReference<java.math.BigDecimal> pTotalAmountRef = new AtomicReference<>(java.math.BigDecimal.ZERO);
-        AtomicReference<String> pStatusMsgRef = new AtomicReference<>(null);
-        when(issue34OrderMapper.selectTIssue34Order((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any())).thenReturn(999L);
-        when(issue34OrderMapper.insertTIssue34Order((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any(), (java.math.BigDecimal) any(), (Long) any())).thenReturn(1);
-        when(issue34OrderMapper.insertTIssue34OrderLog((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any(), (Long) any())).thenReturn(1);
-        when(issue34OrderMapper.selectTIssue34Order_1((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_2((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_3((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_4((Long) any(), (String) any(), (String) any())).thenReturn(999);
-        when(issue34OrderMapper.updateTIssue34Order((Long) any(), (String) any(), (String) any())).thenReturn(1);
-        when(issue34OrderMapper.selectTIssue34Order_5((Long) any(), (String) any(), (String) any())).thenReturn(999);
-        when(issue34OrderMapper.insertTIssue34OrderLog_1((Long) any(), (String) any(), (String) any(), (String) any())).thenReturn(1);
-        service.procCreateOrder(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, pOrderIdRef, pTotalAmountRef, pStatusMsgRef);
-        verify(issue34OrderMapper, atLeast(0)).insertTIssue34Order((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any(), (java.math.BigDecimal) any(), (Long) any());
+        String pCreatedBy = "test_pCreatedBy";
+        AtomicReference<Long> pOrderId = new AtomicReference<>(null);
+        AtomicReference<java.math.BigDecimal> pTotalAmount = new AtomicReference<>(null);
+        AtomicReference<String> pStatusMsg = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue34OrderMapper.selectTIssue34Order(any(), any(), any(), any(), any())).thenReturn(999L);
+        when(issue34OrderMapper.insertTIssue34Order(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.insertTIssue34OrderLog(any(), any(), any(), any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.selectTIssue34Order_1(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_2(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_3(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_4(any(), any(), any())).thenReturn(null);
+        when(issue34OrderMapper.updateTIssue34Order(any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.selectTIssue34Order_5(any(), any(), any())).thenReturn(null);
+        when(issue34OrderMapper.insertTIssue34OrderLog_1(any(), any(), any(), any())).thenReturn(1);
+        service.procCreateOrder(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, pOrderId, pTotalAmount, pStatusMsg);
+        verify(issue34OrderMapper, atLeast(0)).insertTIssue34Order(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procQueryOrderStats_success() {
-        String pStatus = "test_p_status";
+        String pStatus = "test_pStatus";
         java.math.BigDecimal pMinAmount = new java.math.BigDecimal("99.99");
-        AtomicReference<Integer> pOrderCountRef = new AtomicReference<>(0);
-        AtomicReference<java.math.BigDecimal> pTotalRevenueRef = new AtomicReference<>(java.math.BigDecimal.ZERO);
-        AtomicReference<java.math.BigDecimal> pAvgAmountRef = new AtomicReference<>(java.math.BigDecimal.ZERO);
-        when(issue34OrderMapper.selectTIssue34Order((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any())).thenReturn(999L);
-        when(issue34OrderMapper.insertTIssue34Order((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any(), (java.math.BigDecimal) any(), (Long) any())).thenReturn(1);
-        when(issue34OrderMapper.insertTIssue34OrderLog((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any(), (Long) any())).thenReturn(1);
-        when(issue34OrderMapper.selectTIssue34Order_1((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_2((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_3((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_4((Long) any(), (String) any(), (String) any())).thenReturn(999);
-        when(issue34OrderMapper.updateTIssue34Order((Long) any(), (String) any(), (String) any())).thenReturn(1);
-        when(issue34OrderMapper.selectTIssue34Order_5((Long) any(), (String) any(), (String) any())).thenReturn(999);
-        when(issue34OrderMapper.insertTIssue34OrderLog_1((Long) any(), (String) any(), (String) any(), (String) any())).thenReturn(1);
-        service.procQueryOrderStats(pStatus, pMinAmount, pOrderCountRef, pTotalRevenueRef, pAvgAmountRef);
+        AtomicReference<Integer> pOrderCount = new AtomicReference<>(null);
+        AtomicReference<java.math.BigDecimal> pTotalRevenue = new AtomicReference<>(null);
+        AtomicReference<java.math.BigDecimal> pAvgAmount = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue34OrderMapper.selectTIssue34Order(any(), any(), any(), any(), any())).thenReturn(999L);
+        when(issue34OrderMapper.insertTIssue34Order(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.insertTIssue34OrderLog(any(), any(), any(), any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.selectTIssue34Order_1(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_2(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_3(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_4(any(), any(), any())).thenReturn(null);
+        when(issue34OrderMapper.updateTIssue34Order(any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.selectTIssue34Order_5(any(), any(), any())).thenReturn(null);
+        when(issue34OrderMapper.insertTIssue34OrderLog_1(any(), any(), any(), any())).thenReturn(1);
+        service.procQueryOrderStats(pStatus, pMinAmount, pOrderCount, pTotalRevenue, pAvgAmount);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procUpdateOrder_success() {
         Long pOrderId = 1L;
-        String pNewStatus = "test_p_new_status";
-        String pUpdatedBy = "20240101";
-        AtomicReference<String> pOldStatusRef = new AtomicReference<>(null);
-        AtomicReference<Integer> pRowsUpdatedRef = new AtomicReference<>(0);
-        when(issue34OrderMapper.selectTIssue34Order((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any())).thenReturn(999L);
-        when(issue34OrderMapper.insertTIssue34Order((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any(), (java.math.BigDecimal) any(), (Long) any())).thenReturn(1);
-        when(issue34OrderMapper.insertTIssue34OrderLog((String) any(), (String) any(), (Integer) any(), (java.math.BigDecimal) any(), (String) any(), (Long) any())).thenReturn(1);
-        when(issue34OrderMapper.selectTIssue34Order_1((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_2((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_3((String) any(), (java.math.BigDecimal) any())).thenReturn(999);
-        when(issue34OrderMapper.selectTIssue34Order_4((Long) any(), (String) any(), (String) any())).thenReturn(999);
-        when(issue34OrderMapper.updateTIssue34Order((Long) any(), (String) any(), (String) any())).thenReturn(1);
-        when(issue34OrderMapper.selectTIssue34Order_5((Long) any(), (String) any(), (String) any())).thenReturn(999);
-        when(issue34OrderMapper.insertTIssue34OrderLog_1((Long) any(), (String) any(), (String) any(), (String) any())).thenReturn(1);
-        service.procUpdateOrder(pOrderId, pNewStatus, pUpdatedBy, pOldStatusRef, pRowsUpdatedRef);
-        verify(issue34OrderMapper, atLeast(0)).updateTIssue34Order((Long) any(), (String) any(), (String) any());
+        String pNewStatus = "test_pNewStatus";
+        String pUpdatedBy = "2024-01-01";
+        AtomicReference<String> pOldStatus = new AtomicReference<>(null);
+        AtomicReference<Integer> pRowsUpdated = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue34OrderMapper.selectTIssue34Order(any(), any(), any(), any(), any())).thenReturn(999L);
+        when(issue34OrderMapper.insertTIssue34Order(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.insertTIssue34OrderLog(any(), any(), any(), any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.selectTIssue34Order_1(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_2(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_3(any(), any())).thenReturn(null);
+        when(issue34OrderMapper.selectTIssue34Order_4(any(), any(), any())).thenReturn(null);
+        when(issue34OrderMapper.updateTIssue34Order(any(), any(), any())).thenReturn(1);
+        when(issue34OrderMapper.selectTIssue34Order_5(any(), any(), any())).thenReturn(null);
+        when(issue34OrderMapper.insertTIssue34OrderLog_1(any(), any(), any(), any())).thenReturn(1);
+        service.procUpdateOrder(pOrderId, pNewStatus, pUpdatedBy, pOldStatus, pRowsUpdated);
+        verify(issue34OrderMapper, atLeast(0)).updateTIssue34Order(any(), any(), any());
     }
 }

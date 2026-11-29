@@ -163,7 +163,9 @@ fn build_success_test(
                 continue;
             }
             let inner_type = p.java_type.clone();
-            let ref_var = format!("{}Ref", snake_to_camel(&p.name));
+            // Python `_build_test_methods` 对偶：OUT 实参名用 java_name
+            // （camelCase，无 Ref 后缀），种子恒为 null。
+            let ref_var = snake_to_camel(&p.name);
             // composite_type_shims: an OUT param of a shim record type must be
             // seeded with a populated map (parallel lists) — a null ref NPEs
             // on the first field write inside the procedure.
@@ -180,7 +182,7 @@ fn build_success_test(
                     continue;
                 }
             }
-            param_values.push(crate::generate::service::atomic_ref_decl(&inner_type, &ref_var));
+            param_values.push(format!("AtomicReference<{}> {} = new AtomicReference<>(null);", inner_type, ref_var));
             param_args.push(ref_var);
         } else {
             // Issue #136 batch-4 F5: a `DEFAULT NULL` param is the PL
@@ -191,7 +193,7 @@ fn build_success_test(
             let val = if null_default {
                 "null".to_string()
             } else {
-                domain_test_value(proc, pkg, &p.java_type, &p.name, &p.sql_type)
+                domain_test_value(proc, pkg, &p.java_type, &p.name, &p.sql_type, p.default_value.as_deref())
             };
             param_values.push(format!("{} {} = {};", p.java_type, snake_to_camel(&p.name), val));
             param_args.push(snake_to_camel(&p.name));
@@ -226,12 +228,24 @@ fn build_success_test(
         proc.dml_statements.iter().find(|d| matches!(d.sql_type, DmlType::Insert | DmlType::Update | DmlType::Delete));
     if let Some(dml) = first_dml {
         let pts = crate::generate::mapper::mapper_param_types(proc, dml, &pkg.package_vars);
-        let verify_args = if pts.is_empty() {
-            String::new()
+        // Python `_build_success_test` verify 对偶：与 when() mock 同一
+        // method_any 规则（overloaded → any(Type.class)，否则 any()×N）。
+        let sig_dmls: Vec<(String, Vec<String>)> = pkg
+            .procedures
+            .iter()
+            .flat_map(|pp| {
+                pp.dml_statements.iter().map(move |dd| {
+                    (dd.method_id.clone(), crate::generate::mapper::mapper_param_types(pp, dd, &pkg.package_vars))
+                })
+            })
+            .collect();
+        let overloaded = overloaded_mapper_ids(&sig_dmls);
+        if dml.is_forall_batch {
+            lines.push(format!("        verify({}, atLeast(0)).{}(anyList());", mapper_name, dml.method_id));
         } else {
-            pts.iter().map(|t| any_matcher_expr(t)).collect::<Vec<_>>().join(", ")
-        };
-        lines.push(format!("        verify({}, atLeast(0)).{}({});", mapper_name, dml.method_id, verify_args));
+            let verify_args = mapper_method_any(&dml.method_id, &pts, &overloaded);
+            lines.push(format!("        verify({}, atLeast(0)).{}({});", mapper_name, dml.method_id, verify_args));
+        }
     }
 
     lines.push("    }".to_string());
@@ -277,146 +291,359 @@ fn proc_has_unterminated_loop(proc: &crate::types::ProcedureInfo, pkg: &PackageI
     has_while_with_mapper
 }
 
-fn extract_select_columns(sql: &str) -> Vec<String> {
-    let upper = sql.to_uppercase();
-    let select_pos = match upper.find("SELECT") {
-        Some(p) => p,
-        None => return Vec::new(),
-    };
-    let from_pos = match upper.find(" FROM ") {
-        Some(p) => p,
-        None => return Vec::new(),
-    };
-    if from_pos <= select_pos + 6 {
-        return Vec::new();
-    }
-    let cols_part = &sql[select_pos + 6..from_pos];
-    let mut cols = Vec::new();
-    for part in cols_part.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let up = part.to_uppercase();
-        if up == "*" {
-            return Vec::new();
-        }
-        let part = if up.starts_with("DISTINCT ") { &part[9..] } else { part };
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let col_name =
-            if let Some(as_pos) = part.to_uppercase().find(" AS ") { part[as_pos + 4..].trim() } else { part };
-        let col_name = if let Some(dot_pos) = col_name.rfind('.') { &col_name[dot_pos + 1..] } else { col_name };
-        let col_name = col_name.trim().trim_matches('"').trim_matches('\'');
-        let col_name = if let Some(space_pos) = col_name.find(' ') { &col_name[..space_pos] } else { col_name };
-        let col_name = col_name.replace('"', "");
-        if !col_name.is_empty() && col_name != "*" && !col_name.contains('(') && !col_name.contains(')') {
-            cols.push(col_name.to_lowercase());
-        }
-    }
-    cols
-}
-
-fn column_mock_value(col_name: &str) -> String {
-    column_mock_value_for_key(&crate::naming::snake_to_camel(col_name))
-}
-
-fn column_mock_value_for_key(camel_key: &str) -> String {
-    let nl = camel_key.to_lowercase();
-    if nl.ends_with("id") || nl.ends_with("no") || nl == "id" {
-        return "1L".to_string();
-    }
-    if nl == "name"
-        || nl.ends_with("name")
-        || nl.ends_with("code")
-        || nl.ends_with("type")
-        || nl.ends_with("status")
-        || nl.ends_with("desc")
-        || nl.ends_with("text")
-        || nl.ends_with("memo")
-        || nl.ends_with("reason")
-    {
-        return "\"test\"".to_string();
-    }
-    if nl == "salary"
-        || nl.ends_with("salary")
-        || nl.ends_with("count")
-        || nl.ends_with("qty")
-        || nl.ends_with("num")
-        || nl.ends_with("amount")
-        || nl.ends_with("total")
-        || nl.ends_with("price")
-        || nl.ends_with("fee")
-        || nl.ends_with("rate")
-        || nl.ends_with("pct")
-        || nl.ends_with("bonus")
-        || nl.ends_with("balance")
-    {
-        return "java.math.BigDecimal.TEN".to_string();
-    }
-    if nl.ends_with("_ts")
-        || nl.contains("ts_value")
-        || nl.contains("tsvalue")
-        || nl.ends_with("_at")
-        || nl.contains("timestamp")
-        || nl.ends_with("time")
-    {
-        return "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")".to_string();
-    }
-    if nl.ends_with("date") {
-        return "java.sql.Date.valueOf(\"2024-01-01\")".to_string();
-    }
-    if nl.ends_with("flag") || nl.starts_with("is") {
-        return "true".to_string();
-    }
-    if nl == "age"
-        || nl.ends_with("age")
-        || nl == "year"
-        || nl.ends_with("year")
-        || nl == "month"
-        || nl.ends_with("month")
-        || nl == "day"
-        || nl.ends_with("day")
-    {
+/// Python `_mock_value_for_column` 对偶 — map mock 字段值（P1：
+/// 日期/时间给字符串字面量而非 java.sql.*.valueOf）。
+fn mock_value_for_column(col_name: &str) -> String {
+    let n = col_name.to_lowercase();
+    if n.ends_with("_id") || n == "id" {
         return "1".to_string();
     }
-    "1L".to_string()
-}
-
-fn build_map_mock(cols: &[String]) -> String {
-    let mut s = "{ var m = new java.util.HashMap<String,Object>(); ".to_string();
-    for col in cols {
-        let val = column_mock_value(col);
-        let camel_key = crate::naming::snake_to_camel(col);
-        let safe_key = escape_java_string(&camel_key);
-        s.push_str(&format!("m.put(\"{}\", {}); ", safe_key, val));
+    if ["salary", "amount", "price", "total", "balance", "cost"].iter().any(|k| n.contains(k)) {
+        return "java.math.BigDecimal.TEN".to_string();
     }
-    s
+    if ["name", "dept", "title", "label", "status", "desc"].iter().any(|k| n.contains(k)) {
+        return "\"test\"".to_string();
+    }
+    if ["count", "qty", "quantity", "num", "head_count"].iter().any(|k| n.contains(k)) {
+        return "5".to_string();
+    }
+    if ["_ts", "ts_value", "_at", "time", "timestamp"].iter().any(|k| n.contains(k)) {
+        return "\"2024-01-01 00:00:00\"".to_string();
+    }
+    if ["date", "created", "updated"].iter().any(|k| n.contains(k)) {
+        return "\"20240101\"".to_string();
+    }
+    "1".to_string()
 }
 
-fn escape_java_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('"', "\\\"").replace('\t', "\\t")
+/// Python `_sanitize_column_name` 对偶。
+fn sanitize_column_name(name: &str) -> String {
+    let mut s = name.to_lowercase();
+    s = s.replace(['\n', '\r'], " ");
+    s = regex::Regex::new(r"\s+").unwrap().replace_all(&s, " ").to_string();
+    s = regex::Regex::new(r"(?i)\bbulk\s+collect\b").unwrap().replace_all(&s, "").to_string();
+    s = s.chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_').collect();
+    let s = s.trim_matches('_').to_string();
+    if s.is_empty() {
+        "col".to_string()
+    } else {
+        s
+    }
 }
 
-/// Scan all procedures in the package for `.get("key")` patterns in logic lines,
-/// returning camelCase keys that the service code accesses on Map results.
-fn extract_map_access_keys(pkg: &PackageInfo) -> Vec<String> {
-    let mut keys = std::collections::HashSet::new();
-    let re = regex::Regex::new(r#"\.get\("(\w+)"\)"#).unwrap_or_else(|_| regex::Regex::new(r#""#).unwrap());
-    for proc in &pkg.procedures {
-        for line in &proc.java_logic_lines {
-            for cap in re.captures_iter(line) {
-                if let Some(k) = cap.get(1) {
-                    keys.insert(k.as_str().to_string());
+/// Python `_extract_mock_fields_from_sql` 对偶 — SELECT 列 → (小写列名,
+/// mock 值)，保持首次出现顺序（dict 语义：重复列覆盖值、保留位置）。
+fn extract_mock_fields_from_sql(sql_text: &str) -> Vec<(String, String)> {
+    if sql_text.is_empty() {
+        return Vec::new();
+    }
+    let mut stripped = regex::Regex::new(r"--.*$").unwrap().replace_all(sql_text, "").to_string();
+    stripped = regex::Regex::new(r"(?s)/\*.*?\*/").unwrap().replace_all(&stripped, "").to_string();
+    stripped =
+        regex::Regex::new(r"(?i)\bBULK\s+COLLECT\s+INTO\b\s+[\w\s,]+").unwrap().replace_all(&stripped, "").to_string();
+    stripped = regex::Regex::new(r"(?i)\bINTO\s+\w+").unwrap().replace_all(&stripped, "").to_string();
+    // Python 存的 dml.sql_text 不带外层括号；Rust 保留 `(SELECT ...)`
+    // 包裹 —— 先剥掉整体包裹的括号对，否则子查询剥离会把整条 SELECT
+    // 当成一个括号组删掉（selectPrcMoveCols 族）。
+    loop {
+        let t = stripped.trim();
+        if !t.starts_with('(') || !t.ends_with(')') {
+            break;
+        }
+        let mut depth = 0i32;
+        let mut wraps_all = true;
+        for (i, ch) in t.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && i != t.len() - 1 {
+                        wraps_all = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wraps_all && depth == 0 {
+            stripped = t[1..t.len() - 1].to_string();
+        } else {
+            break;
+        }
+    }
+    // Remove parenthesized subqueries (up to 5 passes, like Python).
+    let subq_re = regex::Regex::new(r"\([^()]*\)").unwrap();
+    for _ in 0..5 {
+        let prev = stripped.clone();
+        stripped = subq_re.replace_all(&stripped, "").to_string();
+        if stripped == prev {
+            break;
+        }
+    }
+    let m = regex::Regex::new(r"(?is)^\s*select\s+(.*?)\s+from\b").unwrap();
+    let Some(caps) = m.captures(&stripped) else { return Vec::new() };
+    let col_clause = caps[1].trim();
+    if col_clause == "*" {
+        return Vec::new();
+    }
+    // Split on top-level commas (respect parens).
+    let mut columns: Vec<String> = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for ch in col_clause.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => {
+                columns.push(cur.trim().to_string());
+                cur.clear();
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(ch);
+    }
+    if !cur.trim().is_empty() {
+        columns.push(cur.trim().to_string());
+    }
+    let alias_re = regex::Regex::new(r"(?i)^.+\s+[Aa][Ss]\s+(\w+)\s*$").unwrap();
+    let orphan_re = regex::Regex::new(r"(?i)^[Aa][Ss]\s+(\w+)\s*$").unwrap();
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for part in columns {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let col = if let Some(c) = alias_re.captures(part) {
+            c[1].to_lowercase()
+        } else if let Some(c) = orphan_re.captures(part) {
+            c[1].to_lowercase()
+        } else if part.contains('.') {
+            let tail = part.rsplit('.').next().unwrap().trim();
+            if tail.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !tail.is_empty() {
+                tail.to_lowercase()
+            } else {
+                continue;
+            }
+        } else if part.contains('(') || part == "*" {
+            continue;
+        } else {
+            let san = sanitize_column_name(part);
+            if san == "col" {
+                continue;
+            }
+            san
+        };
+        let val = mock_value_for_column(&col);
+        if let Some(existing) = fields.iter_mut().find(|(k, _)| *k == col) {
+            existing.1 = val;
+        } else {
+            fields.push((col, val));
+        }
+    }
+    fields
+}
+
+/// Python `_key_cast`/`_extra_keys`/`_tmpl_value` 对偶 — `_rowTmpl` 模板：
+/// 扫 java_logic_lines 的 `.get("k")`/`.getOrDefault("k")` 键（保序），
+/// 以及 `(Type) x.get("k")` 强转决定值类型。
+fn extract_row_template_keys(pkg: &PackageInfo) -> (Vec<String>, std::collections::HashMap<String, String>) {
+    let cast_re = regex::Regex::new(
+        r#"\((Map<String, ?Object>|String|java\.sql\.Timestamp|java\.sql\.Date|Number)\)\s*\(?\s*[\w.]+\.get(?:OrDefault)?\("(\w+)""#,
+    )
+    .unwrap();
+    let get_re = regex::Regex::new(r#"\.get(?:OrDefault)?\("(\w+)""#).unwrap();
+    let mut key_cast: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut extra_keys: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in &pkg.procedures {
+        for line in &p.java_logic_lines {
+            for m in cast_re.captures_iter(line) {
+                let k = m[2].to_string();
+                key_cast.entry(k).or_insert_with(|| m[1].to_string());
+            }
+            for m in get_re.captures_iter(line) {
+                let k = m[1].to_string();
+                if seen.insert(k.clone()) {
+                    extra_keys.push(k);
                 }
             }
         }
     }
-    let mut result: Vec<String> = keys.into_iter().collect();
-    result.sort();
-    result
+    (extra_keys, key_cast)
+}
+
+fn row_tmpl_value(key: &str, key_cast: &std::collections::HashMap<String, String>) -> String {
+    match key_cast.get(key).map(String::as_str) {
+        Some(c) if c.contains("Map") => "new java.util.HashMap<String,Object>()".to_string(),
+        Some("String") => "\"1\"".to_string(),
+        Some(c) if c.contains("Timestamp") => "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")".to_string(),
+        Some(c) if c.contains("Date") => "java.sql.Date.valueOf(\"2024-01-01\")".to_string(),
+        _ => mock_value_for_column(key),
+    }
+}
+
+/// Python `_detect_overloaded_ids` 对偶：同 method_id 出现多组
+/// param_types 且参数个数一致 → overloaded（mock 实参用 any(Type.class)）。
+fn overloaded_mapper_ids(dmls: &[(String, Vec<String>)]) -> std::collections::HashSet<String> {
+    let mut by_id: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, (id, _)) in dmls.iter().enumerate() {
+        by_id.entry(id.as_str()).or_default().push(i);
+    }
+    let mut out = std::collections::HashSet::new();
+    for (id, idxs) in by_id {
+        if idxs.len() > 1 {
+            let lens: std::collections::HashSet<usize> = idxs.iter().map(|i| dmls[*i].1.len()).collect();
+            if lens.len() == 1 {
+                out.insert(id.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Python `_any_type_class` 对偶。
+fn any_type_class(java_type: &str) -> String {
+    let base = regex::Regex::new(r"<.*>").unwrap().replace(java_type.trim(), "").to_string();
+    let base = match base.as_str() {
+        "boolean" => "Boolean",
+        "int" => "Integer",
+        "long" => "Long",
+        "double" => "Double",
+        "float" => "Float",
+        "short" => "Short",
+        "byte" => "Byte",
+        "char" => "Character",
+        b => b,
+    };
+    let base = match base {
+        "Map" => "java.util.Map",
+        "List" => "java.util.List",
+        "AtomicReference" => "java.util.concurrent.atomic.AtomicReference",
+        b => b,
+    };
+    format!("{}.class", base)
+}
+
+/// Python method_any 规则：overloaded → `any(Type.class)`×param_types，
+/// 否则 `any()`×param_count。原始类型实参保留 anyInt()/anyLong() 等专用
+/// matcher（any() 返回 null 拆箱即 NPE，issue #136）。
+fn mapper_method_any(
+    method_id: &str,
+    param_types: &[String],
+    overloaded: &std::collections::HashSet<String>,
+) -> String {
+    let count = param_types.len();
+    if overloaded.contains(method_id) && !param_types.is_empty() {
+        param_types.iter().map(|t| format!("any({})", any_type_class(t))).collect::<Vec<_>>().join(", ")
+    } else if count > 0 {
+        param_types
+            .iter()
+            .map(|t| {
+                if matches!(t.as_str(), "int" | "long" | "boolean" | "double" | "float" | "short" | "byte" | "char") {
+                    any_matcher_expr(t)
+                } else {
+                    "any()".to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        String::new()
+    }
+}
+
+/// Python `_extract_returning_cols`/`_into_vars` 的 sql_text 近似：
+/// 提取 `RETURNING col[, col...] [INTO var[, var...]]` 的列名与 INTO 变量
+/// （按位置配对），返回 (col, into_var) 列表。
+fn extract_returning_cols(sql_text: &str) -> Vec<(String, Option<String>)> {
+    let re = regex::Regex::new(r"(?is)\bRETURNING\s+(.+?)(?:\s+INTO\s+([\w\s,]+))?\s*$").unwrap();
+    let Some(caps) = re.captures(sql_text) else { return Vec::new() };
+    let cols: Vec<String> = caps[1].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let into_vars: Vec<String> = caps
+        .get(2)
+        .map(|m| m.as_str().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    cols.iter().enumerate().map(|(i, c)| (c.clone(), into_vars.get(i).cloned())).collect()
+}
+
+/// Python returning_cols puts_parts 值规则：time/date→当前时间戳、
+/// salary/amount/price/pct/bonus→TEN、name/reason/fmt→"test"、其余→1。
+fn returning_col_put(col: &str, into_var: Option<&str>) -> String {
+    let c = col.to_lowercase();
+    let v = into_var.unwrap_or("").to_lowercase();
+    let val = if c.contains("time") || c.contains("date") || v.contains("time") || v.contains("date") {
+        "new java.sql.Timestamp(System.currentTimeMillis())".to_string()
+    } else if ["salary", "amount", "price", "pct", "bonus"].iter().any(|k| c.contains(k))
+        || ["bonus", "salary", "amount", "pct"].iter().any(|k| v.contains(k))
+    {
+        "java.math.BigDecimal.TEN".to_string()
+    } else if ["name", "reason", "fmt"].iter().any(|k| c.contains(k))
+        || ["name", "fmt", "reason"].iter().any(|k| v.contains(k))
+    {
+        "\"test\"".to_string()
+    } else {
+        "1".to_string()
+    };
+    format!("m.put(\"{}\", {});", escape_java_string(col), val)
+}
+
+/// Python `_collect_count_usage` 对偶：`v = ...Mapper.m(` 后 3 行内
+/// `== 0`/`Objects.equals(v, 0)` → exists；`> 0`/`!= 0`/`!Objects.equals` → guard。
+fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, String> {
+    let assign_re = regex::Regex::new(
+        r#"(\w+)\s*=\s*[^;
+]*?[Mm]apper\.(\w+)\s*\("#,
+    )
+    .unwrap();
+    let mut usage: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for p in &pkg.procedures {
+        let lines: Vec<&str> = p.java_logic_lines.iter().map(String::as_str).collect();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(caps) = assign_re.captures(line) else { continue };
+            let var = caps[1].to_string();
+            let method_id = caps[2].to_string();
+            for l2 in lines.iter().skip(i).take(3) {
+                // Python `(?<!!)` lookbehind 对偶：Rust regex 无 look-around，
+                // 用捕获组取 `Objects.equals` 前的可选 `!` 判断否定。
+                let eq_re = regex::Regex::new(&format!(
+                    r#"(!?)java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\)"#,
+                    regex::escape(&var)
+                ))
+                .unwrap();
+                let ne_re = regex::Regex::new(&format!(
+                    r#"(?:!\s*java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\))|(?:{}\s*>\s*0)|(?:{}\s*!=\s*0)"#,
+                    regex::escape(&var),
+                    regex::escape(&var),
+                    regex::escape(&var)
+                ))
+                .unwrap();
+                let if_eq0 = regex::Regex::new(&format!(r#"if\s*\(\s*{}\s*==\s*0\s*\)"#, regex::escape(&var))).unwrap();
+                let if_ne0 = regex::Regex::new(&format!(
+                    r#"if\s*\(\s*{}\s*!=\s*0\s*\)|if\s*\(\s*{}\s*>\s*0\s*\)"#,
+                    regex::escape(&var),
+                    regex::escape(&var)
+                ))
+                .unwrap();
+                let code = l2.split("//").next().unwrap_or(l2);
+                let eq0_hit = if_eq0.is_match(code)
+                    || eq_re.captures(code).is_some_and(|c| c.get(1).map(|m| m.as_str()) != Some("!"));
+                if eq0_hit {
+                    usage.insert(method_id.clone(), "exists".to_string());
+                    break;
+                }
+                if if_ne0.is_match(code) || ne_re.is_match(code) {
+                    usage.insert(method_id.clone(), "guard".to_string());
+                    break;
+                }
+            }
+        }
+    }
+    usage
+}
+
+fn escape_java_string(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('"', "\\\"").replace('\t', "\\t")
 }
 
 /// Root cause G (#107 follow-up): the test generator only stubbed the
@@ -505,122 +732,170 @@ fn mock_cross_service_calls(pkg: &PackageInfo, sorted_injections: &[(&String, &S
 }
 
 fn mock_all_mapper_methods(mapper_name: &str, pkg: &PackageInfo) -> Vec<String> {
-    let extra_keys = extract_map_access_keys(pkg);
+    // Python `_mock_all_mapper_methods` 对偶：先发 `_rowTmpl` 模板行
+    // （extra .get("k") 键 + 强转感知值），再逐 DML 发 when() mock。
+    let (extra_keys, key_cast) = extract_row_template_keys(pkg);
+    let tmpl_puts: Vec<String> = extra_keys
+        .iter()
+        .map(|k| format!("_rowTmpl.put(\"{}\", {});", escape_java_string(k), row_tmpl_value(k, &key_cast)))
+        .collect();
+    let mut lines = vec![format!(
+        "        var _rowTmpl = new java.util.HashMap<String,Object>();{}",
+        if tmpl_puts.is_empty() { String::new() } else { format!(" {}", tmpl_puts.join(" ")) }
+    )];
+
     #[allow(clippy::type_complexity)]
-    let mut all_dmls: Vec<(String, DmlType, usize, bool, Option<String>, String, Vec<String>)> = Vec::new();
+    let mut all_dmls: Vec<(String, DmlType, bool, bool, String, String, Vec<String>)> = Vec::new();
     for proc in &pkg.procedures {
         for dml in &proc.dml_statements {
             let param_types = crate::generate::mapper::mapper_param_types(proc, dml, &pkg.package_vars);
             let mut dummy_imports: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             let ret_type = crate::generate::mapper::return_type_for_dml(dml, &mut dummy_imports);
-            let total_params = param_types.len();
             all_dmls.push((
                 dml.method_id.clone(),
                 dml.sql_type,
-                total_params,
                 dml.returns_list,
-                Some(ret_type),
+                dml.is_forall_batch,
+                ret_type,
                 dml.sql_text.clone(),
                 param_types,
             ));
         }
     }
-
-    let mut lines = Vec::new();
+    // Python `_collect_all_dmls` keyed by (method_id, param_types) — dedup.
     let mut seen_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let all_dmls: Vec<_> = all_dmls
-        .into_iter()
-        .filter(|(id, _, _, _, _, _, pts)| seen_sigs.insert(format!("{}|{}", id, pts.join(","))))
-        .collect();
-    for (method_id, sql_type, param_count, _returns_list, result_type, sql_text, param_types) in &all_dmls {
-        let _is_overloaded =
-            all_dmls.iter().filter(|(id, _, _, _, _, _, pts)| id == method_id && pts != param_types).count() > 0;
-        let any_args = if *param_count > 0 {
-            if !param_types.is_empty() {
-                let mut args: Vec<String> = param_types.iter().map(|t| any_matcher_expr(t)).collect();
-                while args.len() < *param_count {
-                    args.push("any()".to_string());
-                }
-                args.join(", ")
-            } else {
-                (0..*param_count).map(|_| "any()".to_string()).collect::<Vec<_>>().join(", ")
-            }
-        } else {
-            String::new()
-        };
+    let sig_dmls: Vec<(String, Vec<String>)> =
+        all_dmls.iter().map(|(id, _, _, _, _, _, pts)| (id.clone(), pts.clone())).collect();
+    let overloaded = overloaded_mapper_ids(&sig_dmls);
+    let count_usage = collect_count_usage(pkg);
+
+    for (method_id, sql_type, returns_list, is_forall, result_type, sql_text, param_types) in &all_dmls {
+        if !seen_sigs.insert(format!("{}|{}", method_id, param_types.join(","))) {
+            continue;
+        }
+        if *is_forall {
+            // Python: success 模式 thenReturn(1)（error_mode 才 0）。
+            lines.push(format!("        when({}.{}(anyList())).thenReturn(1);", mapper_name, method_id));
+            continue;
+        }
+        let any_args = mapper_method_any(method_id, param_types, &overloaded);
         match sql_type {
             DmlType::Select => {
-                let rt = result_type.as_deref().unwrap_or("Map<String, Object>");
-                let is_scalar = !rt.contains("Map<") && !rt.contains("List<");
-                if rt.starts_with("List<") {
-                    let cols = extract_select_columns(sql_text);
-                    if cols.is_empty() {
-                        let mut mock = build_map_mock(&extra_keys);
-                        if extra_keys.is_empty() {
-                            mock.push_str("m.put(\"id\", 1L); ");
-                        }
-                        mock.push_str(&format!(
-                            "when({}.{}({})).thenReturn(java.util.List.of(m)); }}",
-                            mapper_name, method_id, any_args
+                if *returns_list {
+                    let fields = extract_mock_fields_from_sql(sql_text);
+                    if !fields.is_empty() {
+                        let puts: Vec<String> = fields
+                            .iter()
+                            .map(|(k, v)| format!("m.put(\"{}\", {});", escape_java_string(k), v))
+                            .collect();
+                        lines.push(format!(
+                            "        {{ var m = new java.util.HashMap<String,Object>(); {} m.putAll(_rowTmpl); when({}.{}({})).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }}",
+                            puts.join(" "), mapper_name, method_id, any_args
                         ));
-                        lines.push(format!("        {}", mock));
                     } else {
-                        let mut mock = build_map_mock(&cols);
-                        mock.push_str(&format!(
-                            "when({}.{}({})).thenReturn(java.util.List.of(m)); }}",
+                        lines.push(format!(
+                            "        {{ var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put(\"id\", 1); when({}.{}({})).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }}",
                             mapper_name, method_id, any_args
                         ));
-                        lines.push(format!("        {}", mock));
                     }
-                } else if is_scalar {
-                    let is_count = is_count_method(method_id, sql_text);
-                    let scalar_val = if rt == "Object" {
-                        "999".to_string()
-                    } else {
-                        let v = scalar_mock_value(rt);
-                        if is_count && (v == "999L" || v == "999" || v == "999.0d") {
-                            if v == "999L" {
-                                "0L".to_string()
-                            } else if v == "999" {
-                                "0".to_string()
-                            } else {
-                                "0.0d".to_string()
-                            }
+                    continue;
+                }
+                let rt = result_type.as_str();
+                let is_count = is_count_method(method_id, sql_text);
+                let usage = count_usage.get(method_id).map(String::as_str).unwrap_or("");
+                if rt == "Integer" {
+                    let v = if is_count {
+                        if usage == "exists" {
+                            "1"
                         } else {
-                            v
+                            "0"
                         }
+                    } else {
+                        "999"
                     };
+                    lines.push(format!("        when({}.{}({})).thenReturn({});", mapper_name, method_id, any_args, v));
+                    continue;
+                }
+                if rt == "Long" {
+                    let v = if is_count {
+                        if usage == "exists" {
+                            "1L"
+                        } else {
+                            "0L"
+                        }
+                    } else {
+                        "999L"
+                    };
+                    lines.push(format!("        when({}.{}({})).thenReturn({});", mapper_name, method_id, any_args, v));
+                    continue;
+                }
+                if rt == "String" {
+                    lines.push(format!("        when({}.{}({})).thenReturn(\"1\");", mapper_name, method_id, any_args));
+                    continue;
+                }
+                if rt == "Boolean" {
+                    lines.push(format!("        when({}.{}({})).thenReturn(true);", mapper_name, method_id, any_args));
+                    continue;
+                }
+                if rt == "java.math.BigDecimal" {
                     lines.push(format!(
-                        "        when({}.{}({})).thenReturn({});",
-                        mapper_name, method_id, any_args, scalar_val
+                        "        when({}.{}({})).thenReturn(java.math.BigDecimal.TEN);",
+                        mapper_name, method_id, any_args
+                    ));
+                    continue;
+                }
+                if rt.contains("Timestamp") {
+                    lines.push(format!(
+                        "        when({}.{}({})).thenReturn(java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\"));",
+                        mapper_name, method_id, any_args
+                    ));
+                    continue;
+                }
+                if rt.contains("Date") {
+                    lines.push(format!(
+                        "        when({}.{}({})).thenReturn(java.sql.Date.valueOf(\"2024-01-01\"));",
+                        mapper_name, method_id, any_args
+                    ));
+                    continue;
+                }
+                if !rt.is_empty() && rt != "Map<String, Object>" && rt != "java.util.Map" {
+                    lines.push(format!("        when({}.{}({})).thenReturn(null);", mapper_name, method_id, any_args));
+                    continue;
+                }
+                // Map 结果：mock_fields 优先，否则固定默认 puts。
+                let fields = extract_mock_fields_from_sql(sql_text);
+                if !fields.is_empty() {
+                    let puts: Vec<String> =
+                        fields.iter().map(|(k, v)| format!("m.put(\"{}\", {});", escape_java_string(k), v)).collect();
+                    lines.push(format!(
+                        "        {{ var m = new java.util.HashMap<String,Object>(); {} m.putAll(_rowTmpl); when({}.{}({})).thenReturn(m).thenReturn(null); }}",
+                        puts.join(" "), mapper_name, method_id, any_args
                     ));
                 } else {
-                    let cols = extract_select_columns(sql_text);
-                    if cols.is_empty() {
-                        let mut mock = build_map_mock(&extra_keys);
-                        if extra_keys.is_empty() {
-                            mock.push_str("m.put(\"id\", 1L); ");
-                        }
-                        mock.push_str(&format!("when({}.{}({})).thenReturn(m); }}", mapper_name, method_id, any_args));
-                        lines.push(format!("        {}", mock));
-                    } else {
-                        let mut mock = build_map_mock(&cols);
-                        for k in &extra_keys {
-                            if !cols.iter().any(|c| crate::naming::snake_to_camel(c) == *k) {
-                                mock.push_str(&format!(
-                                    "m.put(\"{}\", {}); ",
-                                    escape_java_string(k),
-                                    column_mock_value_for_key(k)
-                                ));
-                            }
-                        }
-                        mock.push_str(&format!("when({}.{}({})).thenReturn(m); }}", mapper_name, method_id, any_args));
-                        lines.push(format!("        {}", mock));
-                    }
+                    lines.push(format!(
+                        "        {{ var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put(\"id\", 1L); m.put(\"emp_id\", 1L); m.put(\"product_id\", 1L); m.put(\"v_product_id\", 1L); m.put(\"v_qty\", 10); m.put(\"total\", 100); m.put(\"v_total\", 100); m.put(\"stock_qty\", 999); m.put(\"name\", \"test\"); m.put(\"emp_name\", \"test\"); m.put(\"status\", \"ACTIVE\"); m.put(\"v_status\", \"PENDING\"); m.put(\"v_amount\", java.math.BigDecimal.TEN); m.put(\"base_salary\", java.math.BigDecimal.TEN); m.put(\"bonus_pct\", 0.10d); m.put(\"allowance\", 1000); m.put(\"count\", 1); when({}.{}({})).thenReturn(m).thenReturn(null); }}",
+                        mapper_name, method_id, any_args
+                    ));
                 }
             }
             _ => {
-                lines.push(format!("        when({}.{}({})).thenReturn(1);", mapper_name, method_id, any_args));
+                // Python `_mock_select_return` 非 select + returning_cols 分支：
+                // INSERT/UPDATE...RETURNING 的 mock 返回填充 map。
+                // Rust DmlStatement 未存 returning_cols —— 从 sql_text 提取。
+                let ret_cols = extract_returning_cols(sql_text);
+                if ret_cols.is_empty() {
+                    lines.push(format!("        when({}.{}({})).thenReturn(1);", mapper_name, method_id, any_args));
+                } else {
+                    let puts_parts: Vec<String> =
+                        ret_cols.iter().map(|(c, v)| returning_col_put(c, v.as_deref())).collect();
+                    lines.push(format!(
+                        "        {{ var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); {} when({}.{}({})).thenReturn(m).thenReturn(null); }}",
+                        puts_parts.join(" "),
+                        mapper_name,
+                        method_id,
+                        any_args
+                    ));
+                }
             }
         }
     }
@@ -636,8 +911,10 @@ fn domain_test_value(
     java_type: &str,
     param_name: &str,
     sql_type: &str,
+    default_value: Option<&str>,
 ) -> String {
-    let jn = crate::naming::snake_to_camel(param_name);
+    // Python `_domain_test_value` 对偶：jn 一律用 java_name（camelCase）。
+    let jn = snake_to_camel(param_name);
     // 1. Validation literal sampling: `Arrays.asList("A","B").contains(<param>)`
     let as_list_re =
         regex::Regex::new(&format!(r#"Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*{}\s*\)"#, regex::escape(&jn)))
@@ -718,7 +995,53 @@ fn domain_test_value(
             }
         }
     }
-    default_test_value(java_type, param_name)
+    // 3. SQL DEFAULT value (Python `_domain_test_value` step 3 / #144 batch6):
+    // 数值 DEFAULT 按 Java 类型渲染后缀（Long→0L、Double→4.0d、
+    // BigDecimal→new BigDecimal("2.75")），裸 int 字面量赋给 Long/Double
+    // 形参会 testCompile 失败。
+    if let Some(dv) = default_value.map(str::trim).filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("null")) {
+        let quoted = (dv.starts_with('\'') && dv.ends_with('\'')) || (dv.starts_with('"') && dv.ends_with('"'));
+        if quoted {
+            let inner = &dv[1..dv.len() - 1];
+            let jtl_q = java_type.to_lowercase();
+            if inner.chars().all(|c| c.is_ascii_digit()) && !jtl_q.contains("string") {
+                return inner.to_string();
+            }
+            if jtl_q.contains("string") {
+                return format!("\"{}\"", inner);
+            }
+            return default_test_value(java_type, &jn);
+        }
+        let numeric = regex::Regex::new(r"^-?\d+(\.\d+)?$").unwrap().is_match(dv);
+        if numeric {
+            let jt = java_type;
+            let lower_jt = jt.to_lowercase();
+            if lower_jt.contains("bigdecimal") {
+                return format!("new java.math.BigDecimal(\"{}\")", dv);
+            }
+            if lower_jt.contains("string") {
+                return format!("\"{}\"", dv);
+            }
+            let is_int_lit = !dv.contains('.');
+            if jt == "Long" || jt == "long" {
+                return if is_int_lit { format!("{}L", dv) } else { default_test_value(jt, &jn) };
+            }
+            if matches!(jt, "Integer" | "int" | "Short" | "short" | "Byte" | "byte") {
+                return if is_int_lit { dv.to_string() } else { default_test_value(jt, &jn) };
+            }
+            if jt == "Double" || jt == "double" {
+                let base = if is_int_lit { format!("{}.0", dv) } else { dv.to_string() };
+                return format!("{}d", base);
+            }
+            if jt == "Float" || jt == "float" {
+                let base = if is_int_lit { format!("{}.0", dv) } else { dv.to_string() };
+                return format!("{}f", base);
+            }
+            return default_test_value(jt, &jn);
+        }
+    }
+    // 4. Fallback
+    default_test_value(java_type, &jn)
 }
 
 fn default_test_value(java_type: &str, param_name: &str) -> String {
@@ -735,9 +1058,17 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
         }
         return "100L".to_string();
     }
-    if tl.contains("integer") || tl == "int" {
-        if nl.contains("qty") || nl.contains("limit") {
+    if tl.contains("integer") || tl.contains("int") {
+        // Python `_default_test_value` 对偶：count→10 / dept→20 /
+        // threshold→5 先于通用 1。
+        if nl.contains("qty") || nl.contains("limit") || nl.contains("threshold") {
             return "5".to_string();
+        }
+        if nl.contains("count") {
+            return "10".to_string();
+        }
+        if nl.contains("dept") {
+            return "20".to_string();
         }
         return "1".to_string();
     }
@@ -760,35 +1091,26 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
         return "java.sql.Date.valueOf(\"2024-01-01\")".to_string();
     }
     if tl.contains("map") {
-        return "new java.util.HashMap<String, Object>()".to_string();
+        // Python `_default_test_value` 对偶：rec/order/detail/row 名
+        // 的 Map 参数给带种子数据的 fixture。
+        if ["rec", "order", "detail", "row"].iter().any(|kw| nl.contains(kw)) {
+            return "new java.util.HashMap<>() {{ put(\"id\", 1L); put(\"order_id\", 1L); put(\"emp_id\", 1L); put(\"status\", \"ACTIVE\"); put(\"total_amount\", java.math.BigDecimal.TEN); put(\"amount\", java.math.BigDecimal.TEN); put(\"qty\", 10); put(\"price\", java.math.BigDecimal.TEN); }}".to_string();
+        }
+        return "new java.util.HashMap<>()".to_string();
     }
-    if tl == "object" {
-        if nl.contains("spectrum") {
-            return "java.util.Arrays.asList(1.0, 2.0, 3.0, 2.5, 1.5, 0.5, 1.0, 2.0, 3.0, 1.0)".to_string();
+    // Python `_default_test_value` 对偶：string/object 共用一组关键词；
+    // "date" 名给完整日期字面量（P1 日期字面量类型对齐）。
+    if tl.contains("string") || tl == "object" {
+        if nl.contains("date") {
+            return "\"2024-01-01\"".to_string();
         }
-        if nl.contains("array")
-            || nl.contains("list")
-            || nl.contains("funds")
-            || nl.contains("tab")
-            || nl.ends_with("arr")
-            || nl.contains("_arr")
-        {
-            return "java.util.Arrays.asList(\"1\")".to_string();
-        }
-        return "new java.util.HashMap<String, Object>()".to_string();
-    }
-    if tl.contains("string") {
-        if nl.contains("date") || nl.contains("day") {
-            return "\"20240101\"".to_string();
-        }
-        if nl.contains("ids") || nl.contains("list") {
+        if ["list", "ids", "task_list", "id_list", "values"].iter().any(|kw| nl.contains(kw)) {
             return "\"1,2,3\"".to_string();
         }
         if [
             "flag",
             "amount",
             "seqno",
-            "seq",
             "interfaceseq",
             "operflag",
             "stepno",
@@ -1028,7 +1350,9 @@ mod tests {
         // count(*) in the SQL text marks this as a count query → mock 0, not
         // 999 (mirrors the Python engine; the method_id has no Count token).
         assert!(content.contains("when(inventoryMapper.selectCheckStock()).thenReturn(0)"));
-        assert!(!content.contains("HashMap"));
+        // `_rowTmpl` is always declared; the scalar mock must not add a
+        // per-method result map.
+        assert!(!content.contains(".thenReturn(m)"));
     }
 
     #[test]
@@ -1048,7 +1372,7 @@ mod tests {
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/OrderServiceTest.java"))
                 .unwrap();
         assert!(content.contains("when(orderMapper.selectGetId()).thenReturn(999L)"));
-        assert!(!content.contains("HashMap"));
+        assert!(!content.contains(".thenReturn(m)"));
     }
 
     #[test]
@@ -1081,53 +1405,57 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_select_columns_basic() {
+    fn test_extract_mock_fields_from_sql_basic() {
         let sql = "select id, name, salary from t_employees where dept_id = p_dept_id order by id";
-        let cols = extract_select_columns(sql);
+        let fields = extract_mock_fields_from_sql(sql);
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(cols, vec!["id", "name", "salary"]);
     }
 
     #[test]
-    fn test_extract_select_columns_star() {
+    fn test_extract_mock_fields_from_sql_star() {
         let sql = "select * from t";
-        let cols = extract_select_columns(sql);
-        assert!(cols.is_empty());
+        assert!(extract_mock_fields_from_sql(sql).is_empty());
     }
 
     #[test]
-    fn test_extract_select_columns_alias() {
+    fn test_extract_mock_fields_from_sql_alias() {
         let sql = "select e.id, e.name as emp_name, count(*) as cnt from emp e";
-        let cols = extract_select_columns(sql);
+        let fields = extract_mock_fields_from_sql(sql);
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(cols, vec!["id", "emp_name", "cnt"]);
     }
 
     #[test]
-    fn test_extract_select_columns_distinct() {
-        let sql = "select distinct dept_id, dept_name from departments";
-        let cols = extract_select_columns(sql);
-        assert_eq!(cols, vec!["dept_id", "dept_name"]);
+    fn test_extract_mock_fields_from_sql_wrapped_select() {
+        // Rust stores `(SELECT ...)` with outer parens; the wrapper must be
+        // stripped before subquery removal or the whole SELECT is deleted.
+        let sql = "(select id, name from t_emp where dept_id = p_dept_id)";
+        let fields = extract_mock_fields_from_sql(sql);
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["id", "name"]);
     }
 
     #[test]
-    fn test_extract_select_columns_no_from() {
+    fn test_extract_mock_fields_from_sql_no_from() {
         let sql = "insert into t values(1)";
-        let cols = extract_select_columns(sql);
-        assert!(cols.is_empty());
+        assert!(extract_mock_fields_from_sql(sql).is_empty());
     }
 
     #[test]
-    fn test_column_mock_value_patterns() {
-        assert_eq!(column_mock_value("id"), "1L");
-        assert_eq!(column_mock_value("order_id"), "1L");
-        assert_eq!(column_mock_value("order_no"), "1L");
-        assert_eq!(column_mock_value("name"), "\"test\"");
-        assert_eq!(column_mock_value("status_code"), "\"test\"");
-        assert_eq!(column_mock_value("salary"), "java.math.BigDecimal.TEN");
-        assert_eq!(column_mock_value("total_amount"), "java.math.BigDecimal.TEN");
-        assert_eq!(column_mock_value("created_date"), "java.sql.Date.valueOf(\"2024-01-01\")");
-        assert_eq!(column_mock_value("is_active"), "true");
-        assert_eq!(column_mock_value("age"), "1");
-        assert_eq!(column_mock_value("unknown_col"), "1L");
+    fn test_mock_value_for_column_patterns() {
+        // Python `_mock_value_for_column` parity: ids → "1", money-ish →
+        // BigDecimal.TEN, text-ish → "test", counts → "5", dates → literals.
+        assert_eq!(mock_value_for_column("id"), "1");
+        assert_eq!(mock_value_for_column("order_id"), "1");
+        assert_eq!(mock_value_for_column("name"), "\"test\"");
+        assert_eq!(mock_value_for_column("status_code"), "\"test\"");
+        assert_eq!(mock_value_for_column("salary"), "java.math.BigDecimal.TEN");
+        assert_eq!(mock_value_for_column("total_amount"), "java.math.BigDecimal.TEN");
+        assert_eq!(mock_value_for_column("created_date"), "\"20240101\"");
+        assert_eq!(mock_value_for_column("is_active"), "1");
+        assert_eq!(mock_value_for_column("age"), "1");
+        assert_eq!(mock_value_for_column("unknown_col"), "1");
     }
 
     #[test]
@@ -1143,10 +1471,11 @@ mod tests {
         let pkg = make_pkg("pkg_data", vec![proc]);
         let lines = mock_all_mapper_methods("dataMapper", &pkg);
         let joined = lines.join("\n");
-        assert!(joined.contains("m.put(\"id\", 1L)"));
-        assert!(joined.contains("m.put(\"name\", \"test\")"));
-        assert!(joined.contains("m.put(\"salary\", java.math.BigDecimal.TEN)"));
-        assert!(joined.contains("when(dataMapper.selectData()).thenReturn(m)"));
+        assert!(joined.contains("m.put(\"id\", 1);"), "got: {}", joined);
+        assert!(joined.contains("m.put(\"name\", \"test\");"), "got: {}", joined);
+        assert!(joined.contains("m.put(\"salary\", java.math.BigDecimal.TEN);"), "got: {}", joined);
+        assert!(joined.contains("m.putAll(_rowTmpl)"), "got: {}", joined);
+        assert!(joined.contains("when(dataMapper.selectData()).thenReturn(m).thenReturn(null)"), "got: {}", joined);
     }
 
     #[test]
@@ -1163,9 +1492,15 @@ mod tests {
         let pkg = make_pkg("pkg_data", vec![proc]);
         let lines = mock_all_mapper_methods("dataMapper", &pkg);
         let joined = lines.join("\n");
-        assert!(joined.contains("m.put(\"id\", 1L)"));
-        assert!(joined.contains("m.put(\"name\", \"test\")"));
-        assert!(joined.contains("when(dataMapper.selectListData()).thenReturn(java.util.List.of(m))"));
+        assert!(joined.contains("m.put(\"id\", 1);"), "got: {}", joined);
+        assert!(joined.contains("m.put(\"name\", \"test\");"), "got: {}", joined);
+        assert!(
+            joined.contains(
+                "when(dataMapper.selectListData()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of())"
+            ),
+            "got: {}",
+            joined
+        );
     }
 
     #[test]
@@ -1221,7 +1556,7 @@ mod tests {
         fields.insert("amount".to_string(), "java.math.BigDecimal".to_string());
         proc.param_rowtype_fields.insert("p_old_rec".to_string(), fields);
         let pkg = make_pkg("pkg_x", vec![]);
-        let val = domain_test_value(&proc, &pkg, "Map<String, Object>", "p_old_rec", "trade_record%ROWTYPE");
+        let val = domain_test_value(&proc, &pkg, "Map<String, Object>", "p_old_rec", "trade_record%ROWTYPE", None);
         assert!(val.contains("put(\"status\""), "fixture must seed status field: {}", val);
         assert!(val.contains("put(\"amount\""), "fixture must seed amount field: {}", val);
         // snake_case keys are also emitted for engines that read raw column names.
@@ -1232,8 +1567,10 @@ mod tests {
     fn test_domain_test_value_rowtype_without_fields_falls_back() {
         let proc = make_proc("handle_change");
         let pkg = make_pkg("pkg_x", vec![]);
-        let val = domain_test_value(&proc, &pkg, "Map<String, Object>", "p_old_rec", "trade_record%ROWTYPE");
-        assert_eq!(val, "new java.util.HashMap<String, Object>()");
+        let val = domain_test_value(&proc, &pkg, "Map<String, Object>", "p_old_rec", "trade_record%ROWTYPE", None);
+        // No resolved fields → generic fallback; "pOldRec" contains "rec" so
+        // `_default_test_value` seeds the record-shaped map fixture.
+        assert!(val.contains("put(\"id\""), "got: {}", val);
     }
 
     #[test]
@@ -1245,15 +1582,15 @@ mod tests {
         let mut proc = make_proc("fnc_decimal");
         proc.java_logic_lines.push("return (new java.math.BigDecimal(pValue)).longValue();".into());
         let pkg = make_pkg("pkg_x", vec![]);
-        let val = domain_test_value(&proc, &pkg, "String", "p_value", "varchar2");
+        let val = domain_test_value(&proc, &pkg, "String", "p_value", "varchar2", None);
         assert_eq!(val, "\"1\"");
         // A String param NOT consumed numerically keeps the placeholder.
         proc.java_logic_lines.clear();
         proc.java_logic_lines.push("return String.valueOf(pValue);".into());
-        let val = domain_test_value(&proc, &pkg, "String", "p_value", "varchar2");
-        assert_eq!(val, "\"test_p_value\"");
+        let val = domain_test_value(&proc, &pkg, "String", "p_value", "varchar2", None);
+        assert_eq!(val, "\"test_pValue\"");
         // Numeric params already get numeric literals.
-        let val = domain_test_value(&proc, &pkg, "Long", "p_num", "number");
+        let val = domain_test_value(&proc, &pkg, "Long", "p_num", "number", None);
         assert!(val.ends_with('L') || val.parse::<i64>().is_ok() || val.contains("BigDecimal"), "got: {}", val);
     }
 }

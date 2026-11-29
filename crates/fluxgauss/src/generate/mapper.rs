@@ -286,6 +286,10 @@ pub(crate) fn mapper_param_types(
 
     let mut types: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Issue #144 batch5g: 占位符名大小写敏感（`r_date_FLOAT_RATE` 与
+    // `r_date_float_rate` 是两个不同的 @Param/实参），发射去重用精确名；
+    // `seen`（小写）只用于扫描函数的"已发射"排除。
+    let mut seen_exact: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for p in &proc.parameters {
         if p.is_out() {
@@ -293,9 +297,11 @@ pub(crate) fn mapper_param_types(
         }
         types.push(p.java_type.clone());
         seen.insert(snake_to_camel(&p.name).to_lowercase());
+        seen_exact.insert(snake_to_camel(&p.name));
     }
     for (java_name, java_type) in &extra_params {
-        if seen.insert(java_name.to_lowercase()) {
+        seen.insert(java_name.to_lowercase());
+        if seen_exact.insert(java_name.clone()) {
             types.push(java_type.clone());
         }
     }
@@ -303,12 +309,14 @@ pub(crate) fn mapper_param_types(
     for (java_name, java_type) in
         extract_local_var_refs(&dml.sql_text, &proc.local_vars, &param_java_names, &proc.out_local_vars)
     {
-        if seen.insert(java_name.to_lowercase()) {
+        seen.insert(java_name.to_lowercase());
+        if seen_exact.insert(java_name.clone()) {
             types.push(java_type.clone());
         }
     }
     for (java_name, java_type) in extract_package_var_refs(&dml.sql_text, package_vars, &seen) {
-        if seen.insert(java_name.to_lowercase()) {
+        seen.insert(java_name.to_lowercase());
+        if seen_exact.insert(java_name.clone()) {
             types.push(java_type.clone());
         }
     }
@@ -349,6 +357,10 @@ fn build_mapper_method(
     // interface gets a duplicate `@Param("n")` that breaks compilation and
     // mismatches the service call arity.
     let mut emitted_param_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Issue #144 batch5g: 发射去重按精确名（占位符名大小写敏感，Python
+    // `_build_mapper_method` 的 `seen_java` 精确匹配对偶）；小写集仅供
+    // SQL 文本扫描函数做"已发射"排除。
+    let mut emitted_exact: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for p in &proc.parameters {
         if p.is_out() {
@@ -356,6 +368,7 @@ fn build_mapper_method(
         }
         let jn = snake_to_camel(&p.name);
         emitted_param_names.insert(jn.to_lowercase());
+        emitted_exact.insert(jn.clone());
         params.push(format!("@Param(\"{}\") {} {}", jn, p.java_type, jn));
         if let Some(imp) = resolve_import(&p.java_type) {
             imports.insert(imp);
@@ -363,7 +376,8 @@ fn build_mapper_method(
     }
 
     for (java_name, java_type) in &dml.extra_params {
-        if !emitted_param_names.insert(java_name.to_lowercase()) {
+        emitted_param_names.insert(java_name.to_lowercase());
+        if !emitted_exact.insert(java_name.clone()) {
             continue;
         }
         params.push(format!("@Param(\"{}\") {} {}", java_name, java_type, java_name));
@@ -375,7 +389,8 @@ fn build_mapper_method(
     let local_var_refs =
         extract_local_var_refs(&dml.sql_text, &proc.local_vars, &emitted_param_names, &proc.out_local_vars);
     for (java_name, java_type) in &local_var_refs {
-        if !emitted_param_names.insert(java_name.to_lowercase()) {
+        emitted_param_names.insert(java_name.to_lowercase());
+        if !emitted_exact.insert(java_name.clone()) {
             continue;
         }
         params.push(format!("@Param(\"{}\") {} {}", java_name, java_type, java_name));
@@ -386,7 +401,8 @@ fn build_mapper_method(
 
     let pkg_var_refs = extract_package_var_refs(&dml.sql_text, package_vars, &emitted_param_names);
     for (java_name, java_type) in &pkg_var_refs {
-        if !emitted_param_names.insert(java_name.to_lowercase()) {
+        emitted_param_names.insert(java_name.to_lowercase());
+        if !emitted_exact.insert(java_name.clone()) {
             continue;
         }
         params.push(format!("@Param(\"{}\") {} {}", java_name, java_type, java_name));

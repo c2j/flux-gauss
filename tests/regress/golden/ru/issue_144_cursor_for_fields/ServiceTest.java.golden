@@ -27,8 +27,9 @@ class Issue144cfServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcCursorFields_success() {
-        String pInFundCode = "test_p_in_fund_code";
-        { var m = new java.util.HashMap<String,Object>(); m.put("capDate", java.sql.Date.valueOf("2024-01-01")); m.put("maturityDate", java.sql.Date.valueOf("2024-01-01")); m.put("withdrawalDate", java.sql.Date.valueOf("2024-01-01")); m.put("lastWithdrawalDate", java.sql.Date.valueOf("2024-01-01")); m.put("submitDate", java.sql.Date.valueOf("2024-01-01")); when(issue144cfMapper.selectPrcCursorFields((String) any())).thenReturn(java.util.List.of(m)); }
+        String pInFundCode = "test_pInFundCode";
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("withdrawalDate", "20240101"); _rowTmpl.put("withdrawal_date", "20240101"); _rowTmpl.put("capDate", "20240101"); _rowTmpl.put("cap_date", "20240101"); _rowTmpl.put("maturityDate", "20240101"); _rowTmpl.put("maturity_date", "20240101");
+        { var m = new java.util.HashMap<String,Object>(); m.put("cap_date", "20240101"); m.put("maturity_date", "20240101"); m.put("withdrawal_date", "20240101"); m.put("last_withdrawal_date", "20240101"); m.put("submit_date", "20240101"); m.putAll(_rowTmpl); when(issue144cfMapper.selectPrcCursorFields(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         service.prcCursorFields(pInFundCode);
     }
 }
