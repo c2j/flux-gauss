@@ -1480,6 +1480,38 @@ class TestStringTargetHelperCoercion:
         assert re.search(r'vRec\.get\("amount"\)\s*!=\s*null', svc)
 
 
+class TestIssue144R1_InOutCarrier:
+    """R1-P2 (gh_comment 4731279898): parser reports `IN OUT` params with mode
+    "IN OUT"; `Parameter.is_out` only accepted OUT/INOUT so the param stayed a
+    plain local — callee writes never reached the caller. Mode is normalized
+    to INOUT; the carrier path must then apply end-to-end: callee signature
+    takes AtomicReference, the caller's locals are promoted, the call passes
+    the carrier itself, and post-call reads use .get() so the caller observes
+    the written-back value."""
+
+    SQL_FILE = "issue_144_inout_caller.sql"
+
+    def test_in_out_params_become_carriers(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
+        assert "prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum)" in svc, (
+            f"IN OUT params must be AtomicReference carriers, got:\n{svc[:1500]}"
+        )
+
+    def test_caller_passes_carrier_and_reads_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
+        assert "this.prcSet(((Number) (pX)).longValue(), vMsg, vNum);" in svc, (
+            f"IN OUT call must pass the AtomicReference itself, got:\n{svc[:1500]}"
+        )
+        assert "vAfter = vMsg.get();" in svc, (
+            f"post-call read must observe the write-back via .get(), got:\n{svc[:1500]}"
+        )
+        assert "vNum.get() > 5" in svc, (
+            f"IN OUT numeric local must be read through the carrier, got:\n{svc[:1500]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:

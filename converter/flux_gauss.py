@@ -2158,6 +2158,26 @@ def _ident_str(part) -> str:
     return str(part) if part is not None else ""
 
 
+_PARAM_MODE_ALIASES = {
+    "in": "IN",
+    "out": "OUT",
+    "inout": "INOUT",
+    "in out": "INOUT",
+    "out in": "INOUT",
+}
+
+
+def _normalize_param_mode(mode) -> Optional[str]:
+    """Canonicalize parser mode spellings (``IN OUT``, ``INOUT``...) to
+    ``IN``/``OUT``/``INOUT`` so every downstream ``mode.upper()`` comparison
+    (``Parameter.is_out``, OUT-param exclusion lists, carrier promotion)
+    sees a single vocabulary."""
+    if not mode:
+        return None
+    key = str(mode).strip().lower()
+    return _PARAM_MODE_ALIASES.get(key, str(mode).strip().upper() or None)
+
+
 def extract_parameters(params_list: list) -> list:
     """Extract parameter info from AST parameter list."""
     result = []
@@ -2199,7 +2219,7 @@ def extract_parameters(params_list: list) -> list:
             name=name,
             java_type=java_type,
             sql_type=sql_type,
-            mode=mode,
+            mode=_normalize_param_mode(mode),
             default_value=p.get("default_value"),
         ))
     # Deduplicate parameter names: PG catalog-style signatures reuse the type

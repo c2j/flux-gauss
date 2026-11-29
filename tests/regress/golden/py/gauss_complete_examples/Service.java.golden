@@ -414,7 +414,7 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_cursor_lifecycle.proc_consume_cursor (PROCEDURE) — gauss_complete_examples.sql:751-783
-    public void procConsumeCursor(List<Map<String, Object>> pCursor, Map<String, Object> pMap, AtomicReference<String> pSummary) {
+    public void procConsumeCursor(List<Map<String, Object>> pCursor, AtomicReference<Map<String, Object>> pMap, AtomicReference<String> pSummary) {
         Integer vId = 0;
         String vName = null;
         java.math.BigDecimal vSalary = java.math.BigDecimal.ZERO;
@@ -427,6 +427,7 @@ public class GaussCompleteExamplesService {
         int _loopGuard1 = 0;
         int pCursorIdx = 0;
         List<Map<String, Object>> pCursorResult = null;
+        pMap.set(null);
         pSummary.set(null);
         java.util.Map<String, Object> _row = null;
         while (true) {
