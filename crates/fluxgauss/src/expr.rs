@@ -36,7 +36,7 @@ fn null_comparison_result(l: &str, r: &str) -> String {
 /// `expr == null` would not compile (primitive `double`/`int`/`long`).
 fn expr_never_null_java(expr: &str, proc: &ProcedureInfo) -> bool {
     let t = expr.trim();
-    if t.is_empty() || t == "null" || t.contains('?') {
+    if t.is_empty() || t == "null" || has_top_level_question(t) {
         return false;
     }
     if t == "true" || t == "false" || t.starts_with('"') || t.starts_with('\'') {
@@ -82,6 +82,44 @@ fn expr_never_null_java(expr: &str, proc: &ProcedureInfo) -> bool {
     if is_bare_identifier(t) {
         if let Some(ty) = resolve_var_java_type(t, proc) {
             return matches!(ty.as_str(), "int" | "long" | "short" | "byte" | "double" | "float" | "boolean");
+        }
+    }
+    false
+}
+
+/// True when `?` appears at bracket depth 0 outside string/char literals —
+/// i.e. the expression IS a top-level ternary whose `!= null` guard would
+/// bind incorrectly. Nested `cond ? a : b` inside parens is safe.
+fn has_top_level_question(t: &str) -> bool {
+    let bytes = t.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                i += 1;
+            }
+            b'?' if depth == 0 => return true,
+            _ => i += 1,
         }
     }
     false
