@@ -3523,6 +3523,53 @@ def _wrap_ar_local_assign(line: str, var_java: str, ar_type: str) -> str:
     return line
 
 
+def _rewrite_carrier_elem_get(line: str, var_java: str, inner: str | None = None) -> str:
+    """Rewrite indexed element reads `var.get(key)` on a promoted
+    AtomicReference carrier to `var.get().get(key)` — `AR.get(arg)` has no
+    such overload, so a bare `var.get(arg)` is always an element read, never
+    the unwrap (R2-P1). List-typed carriers additionally shift the PL/SQL
+    1-based index: `var.get().get((int)(key)-1)`. Balanced-paren scan so
+    nested args like `String.valueOf(j)` survive; idempotent (`get()` empty
+    arg is skipped, and the inserted `.get().get(` contains no `var.get(`
+    prefix to rematch)."""
+    prefix = f'{var_java}.get('
+    _is_list = inner is not None and re.match(
+        r'^(java\.util\.)?(List|ArrayList|LinkedList|Vector)<', inner.strip()) is not None
+    i = 0
+    while True:
+        j = line.find(prefix, i)
+        if j < 0:
+            break
+        # Same guards as the legacy regex: not `.var.get(` / `xvar.get(`.
+        if j > 0 and (line[j - 1] == '.' or line[j - 1].isalnum() or line[j - 1] == '_'):
+            i = j + len(prefix)
+            continue
+        k = j + len(prefix)
+        depth = 1
+        arg_start = k
+        while k < len(line) and depth:
+            c = line[k]
+            if c == '(':
+                depth += 1
+            elif c == ')':
+                depth -= 1
+            k += 1
+        if depth:
+            break
+        arg = line[arg_start:k - 1]
+        if not arg.strip():
+            # `var.get()` — the carrier unwrap, leave as-is.
+            i = k
+            continue
+        repl = (f'{var_java}.get().get((int)({arg})-1)' if _is_list
+                else f'{var_java}.get().get({arg})')
+        line = line[:j] + repl + line[k:]
+        # Resume inside the rewritten arg so nested same-var reads are
+        # rewritten too.
+        i = j + len(f'{var_java}.get().get(')
+    return line
+
+
 def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = False,
                               proc: ProcedureInfo = None, all_packages: dict = None) -> list:
     """Return the rewritten line(s): ``[pre..., line, post...]``. Pre/post
@@ -3553,6 +3600,21 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
             _guarded = f"({_vget} == null ? null : ((Number) ({_vget})).{_accessor}())"
             line = line.replace(f"((Number) ({_vget})).{_accessor}()", _guarded)
             line = line.replace(f"((Number) {_vget}).{_accessor}()", _guarded)
+    # R2-P1: 带参元素读 `var.get(key)` 重写必须在 patterns_to_skip 早退之前——
+    # 调用行（this./Service./Mapper. 实参内的 String.valueOf(var.get(k)) 读）
+    # 会命中 skip 而跳过解包，AR.get(arg) 无此重载 → 编译错误。AR.get()
+    # 无参解包不受影响（带参 get 在载体上永远非法，重写恒安全）。
+    _promoted_inner = None
+    if proc is not None:
+        for _vn, _vt in (proc.local_vars or {}).items():
+            if snake_to_camel(_vn) == var_java:
+                _vt_s = str(_vt).strip()
+                _promoted_inner = _carrier_inner(_vt_s)
+                if _promoted_inner is None and re.match(
+                        r'^(java\.util\.)?(Map|List|Set|HashMap|ArrayList|HashSet|LinkedHashMap)<', _vt_s):
+                    _promoted_inner = _vt_s
+                break
+    line = _rewrite_carrier_elem_get(line, var_java, _promoted_inner)
     patterns_to_skip = [
         rf'\b{re.escape(var_java)}\s*=',
         rf'\b{re.escape(var_java)}\.set\s*\(',
@@ -3564,14 +3626,6 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
     for pat in patterns_to_skip:
         if re.search(pat, line):
             return [_indent + l for l in _pre_lines] + [line] + [_indent + l for l in _post_lines]
-    # #144 batch5: AR 载体上的 Map 式索引读 `var.get(key)` —— 通用补丁的
-    # `(?!\.get\b)` 守卫会把它误判为已解包而跳过，实际 `AR.get(arg)` 无此
-    # 重载。先补一层 `.get()` 解包载体：`var.get().get(key)`。
-    line = re.sub(
-        rf'(?<!\.)\b{re.escape(var_java)}\.get\((?=[^)\s])',
-        f'{var_java}.get().get(',
-        line,
-    )
     line = re.sub(
         rf'(?<!\.)(?<!\w){re.escape(var_java)}\b(?!\s*=)(?!\s*\.set)(?!\s*\.get\b)(?!\s*\()',
         f'{var_java}.get()',

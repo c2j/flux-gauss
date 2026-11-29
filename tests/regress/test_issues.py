@@ -1631,6 +1631,34 @@ class TestIssue144R1_BoxedNumCompare:
             assert "return null" in body
 
 
+class TestIssue144R2_PromotedCollRead:
+    """R2-P1: promoted collection carriers (AtomicReference<Map<..>>) keep
+    indexed element reads `v_arr(key)` — `AR.get(arg)` has no such overload.
+    Reads inside call argument lists hit `_patch_promoted_var_reads` skip
+    patterns and previously escaped the `var.get(key)` → `var.get().get(key)`
+    rewrite (BigfundService vBicArray, sortjavac 0→3 regression)."""
+
+    SQL_FILE = "issue_144_promoted_coll_read.sql"
+
+    def test_collection_local_promoted_to_carrier(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert "AtomicReference<Map<String, Object>> vArr" in svc, (
+            f"IN OUT collection local must be promoted, got:\n{svc[:1500]}"
+        )
+
+    def test_indexed_read_inside_call_args_is_unwrapped(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert "vArr.get().get(String.valueOf(1))" in svc, (
+            f"element read must unwrap carrier first, got:\n{svc[:1500]}"
+        )
+        # No surviving `vArr.get(<arg>)` — AR.get() takes no arguments.
+        assert not re.search(r'\bvArr\.get\([^)\s]', svc), (
+            f"bare vArr.get(arg) on the carrier must not remain, got:\n{svc[:1500]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:
