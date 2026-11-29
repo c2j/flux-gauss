@@ -1,0 +1,66 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.BoxedMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_boxed_num_compare.sql
+public class BoxedService {
+    private static final Logger log = LoggerFactory.getLogger(BoxedService.class);
+
+    private final BoxedMapper boxedMapper;
+
+    public BoxedService(BoxedMapper boxedMapper) {
+        this.boxedMapper = boxedMapper;
+    }
+
+    // Source: pkg_boxed.prc (PROCEDURE) — {FIXTURES_ROOT}/issue_144_boxed_num_compare.sql:19-58
+    public void prc(long pN, String pS) {
+        Double vD = 0.0d;
+        Integer vI = 0;
+        Integer vJ = 0;
+        Long vA = ((Number)(0L)).longValue();
+        Long vB = ((Number)(0L)).longValue();
+        Long vFlag = ((Number)(0L)).longValue();
+        Long vN2 = ((Number)(0L)).longValue();
+        Long vR = ((Number)(0L)).longValue();
+        vA = Long.valueOf(1000);
+        vB = Long.valueOf(1000);
+        vI = 7;
+        vJ = 7;
+        if (java.util.Objects.equals(vA, vB)) {
+            vFlag = Long.valueOf(1);
+        }
+        if (!java.util.Objects.equals(vA, vB)) {
+            vFlag = Long.valueOf(2);
+        }
+        if (java.util.Objects.equals(vI, vJ)) {
+            vFlag = Long.valueOf(3);
+        }
+        if (java.util.Objects.equals(vA, 1000L)) {
+            vFlag = Long.valueOf(4);
+        }
+        vR = ((Number)((vA == vB ? 1 : 0))).longValue();
+        vR = ((Number)((vA == 1000 ? 1 : 0))).longValue();
+        vR = ((Number)((vA == vI ? 1 : 0))).longValue();
+        if (java.util.Objects.equals(pS, "5")) {
+            vFlag = Long.valueOf(5);
+        }
+        vD = 1.5;
+        if (Double.parseDouble(pS) == vD) {
+            vFlag = Long.valueOf(8);
+        }
+        vN2 = Long.parseLong(String.valueOf(pS));
+        vA = 0L;
+        if (java.util.Objects.equals(vA, 1L)) {
+            vFlag = Long.valueOf(6);
+        }
+        if (!java.util.Objects.equals(vA, 1L)) {
+            vFlag = Long.valueOf(7);
+        }
+    }
+}

@@ -1,0 +1,38 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.InoutCalleeMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_inout_caller.sql
+public class InoutCalleeService {
+    private static final Logger log = LoggerFactory.getLogger(InoutCalleeService.class);
+
+    private final InoutCalleeMapper inoutCalleeMapper;
+
+    public InoutCalleeService(InoutCalleeMapper inoutCalleeMapper) {
+        this.inoutCalleeMapper = inoutCalleeMapper;
+    }
+
+    // Source: pkg_inout_callee.prc_set (PROCEDURE) — {FIXTURES_ROOT}/issue_144_inout_caller.sql:14-18
+    public void prcSet(long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum) {
+        pOMsg.set(String.valueOf(String.valueOf("set-").concat(String.valueOf(pIId))));
+        pONum.set(Long.parseLong(String.valueOf(pIId * 10)));
+    }
+
+    // Source: pkg_inout_caller.prc_drive (PROCEDURE) — {FIXTURES_ROOT}/issue_144_inout_caller.sql:28-41
+    public void prcDrive(long pX) {
+        String vAfter = null;
+        AtomicReference<String> vMsg = new AtomicReference<>(null);
+        AtomicReference<Long> vNum = new AtomicReference<>(1L);
+        vMsg.set("before");
+        vNum.set(((Number)(Long.valueOf(1))).longValue());
+        this.prcSet(Long.valueOf(pX), vMsg, vNum);
+        vAfter = String.valueOf(vMsg.get());
+    }
+}

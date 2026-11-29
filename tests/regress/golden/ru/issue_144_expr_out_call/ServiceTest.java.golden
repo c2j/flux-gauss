@@ -1,0 +1,60 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.ExprHelperMapper;
+import com.example.demo.service.ExprHelperService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_144_expr_out_call.sql
+class ExprHelperServiceTest {
+
+    @Mock
+    private ExprHelperMapper exprHelperMapper;
+
+    @InjectMocks
+    private ExprHelperService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_bump_success() {
+        AtomicReference<Long> pX = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.bump(pX);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_wrap_success() {
+        Long pA = 100L;
+        AtomicReference<Long> pB = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.wrap(pA, pB);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcCond_success() {
+        Long pN = 100L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcCond(pN);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncRet_success() {
+        Long pN = 100L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncRet(pN);
+    }
+}
