@@ -46,7 +46,7 @@ class DynamicXmlServiceTest {
     void test_procConditionalUpdate_success() {
         String pTableName = "test_pTableName";
         Integer pId = 1;
-        String pStatus = "test_pStatus";
+        String pStatus = "1";
         Long pAmount = 100L;
         String pRemark = "test_pRemark";
         var _rowTmpl = new java.util.HashMap<String,Object>();

@@ -17,6 +17,22 @@ public class Issue72StringToNumberService {
     public Issue72StringToNumberService(Issue72StringToNumberMapper issue72StringToNumberMapper) {
         this.issue72StringToNumberMapper = issue72StringToNumberMapper;
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return 0L;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        return Long.parseLong(_s);
+    }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return 0.0d;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0.0d;
+        return Double.parseDouble(_s);
+    }
     // Source: pkg_issue72.prc_type_wall (PROCEDURE) — issue_72_string_to_number.sql:8-19
     public void prcTypeWall(String pIDate, AtomicReference<String> pOSucceed) {
         Long vCount = 0L;
@@ -24,8 +40,8 @@ public class Issue72StringToNumberService {
         String vFlag = null;
         pOSucceed.set(null);
         vFlag = "1";
-        vCount = (long) (Long.parseLong(vFlag));
-        vAmt = (long) (((vFlag != null ? Double.parseDouble(String.valueOf(vFlag)) : 0.0d) * (0.5d)));
+        vCount = _toLong(vFlag);
+        vAmt = (long) (((vFlag != null ? _toDouble(vFlag) : 0.0d) * (0.5d)));
         if (vCount > 0) {
             pOSucceed.set("0");
         }

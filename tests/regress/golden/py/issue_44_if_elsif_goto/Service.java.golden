@@ -23,13 +23,17 @@ public class Issue44IfElsifGotoService {
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
-        return new java.math.BigDecimal(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
     }
 
     private Integer _toInteger(Object v) {
         if (v == null) return 0;
         if (v instanceof Number) return ((Number) v).intValue();
-        return Integer.parseInt(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        return Integer.parseInt(_s);
     }
     // Source: pkg_issue44_bugs.proc_dynamic_sql_if_else (PROCEDURE) — issue_44_if_elsif_goto.sql:56-95
     public void procDynamicSqlIfElse(String pStatus, String pDate, AtomicReference<String> pResult) {

@@ -31,6 +31,14 @@ public class StringHelperCoercionService {
         // TODO: implement jsonAppend(String pa, String pb)
         return null;
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return 0L;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        return Long.parseLong(_s);
+    }
     // Source: string_helper_coercion.func_for_dynamic_to_json (FUNCTION) — pkg_string_helper_coercion.sql:12-41
     public String funcForDynamicToJson(String pTableName, String pWhereClause) {
         String vSql = null;
@@ -41,7 +49,7 @@ public class StringHelperCoercionService {
         for (Map<String, Object> vRec : vRecList) {
             vIdx = vIdx + 1;
             vItem = "{}";
-            vItem = String.valueOf(this.jsonObject((vRec.get("id") == null ? null : Long.parseLong(String.valueOf(vRec.get("id")))), String.valueOf(vRec.get("name")), String.valueOf(vRec.get("status")), (vRec.get("amount") != null ? (vRec.get("amount") instanceof java.math.BigDecimal ? (java.math.BigDecimal) vRec.get("amount") : new java.math.BigDecimal(String.valueOf(vRec.get("amount")))) : java.math.BigDecimal.ZERO), vIdx));
+            vItem = String.valueOf(this.jsonObject((vRec.get("id") == null ? null : _toLong(vRec.get("id"))), String.valueOf(vRec.get("name")), String.valueOf(vRec.get("status")), (vRec.get("amount") != null ? (vRec.get("amount") instanceof java.math.BigDecimal ? (java.math.BigDecimal) vRec.get("amount") : new java.math.BigDecimal(String.valueOf(vRec.get("amount")))) : java.math.BigDecimal.ZERO), vIdx));
             vJson = String.valueOf(this.jsonAppend(vJson, vItem));
         }
         return vJson;

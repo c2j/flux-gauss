@@ -19,10 +19,22 @@ public class Issue48LongComparetoStringService {
         this.issue48LongComparetoStringMapper = issue48LongComparetoStringMapper;
     }
 
+    private java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
+
     private Integer _toInteger(Object v) {
         if (v == null) return 0;
         if (v instanceof Number) return ((Number) v).intValue();
-        return Integer.parseInt(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        return Integer.parseInt(_s);
     }
     // Source: pkg_issue48_compare.proc_check_pro_id (PROCEDURE) — issue_48_long_compareto_string.sql:51-75
     public void procCheckProId(Long pProId, AtomicReference<String> pResult) {
@@ -75,7 +87,7 @@ public class Issue48LongComparetoStringService {
     // Source: pkg_issue48_compare.proc_compare_level (PROCEDURE) — issue_48_long_compareto_string.sql:122-135
     public void procCompareLevel(java.math.BigDecimal pLevel, String pThreshold, AtomicReference<String> pResult) {
         pResult.set(null);
-        if (pLevel.compareTo(new java.math.BigDecimal(pThreshold)) >= 0) {
+        if (pLevel.compareTo(_toBigDecimal(pThreshold)) >= 0) {
             pResult.set("ABOVE");
         } else if (pLevel.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
             pResult.set("POSITIVE");

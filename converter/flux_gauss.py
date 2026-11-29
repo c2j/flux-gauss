@@ -551,7 +551,7 @@ def _param_default_java(param) -> str:
             # (#115 review #6): SQL doubles single quotes to escape them
             # (`DEFAULT 'it''s'`); Java string literals need the raw quote,
             # plus standard backslash/quote escaping for the literal.
-            return f'"{_escape_java_string(inner.replace("''", "\'"))}"'
+            return '"' + _escape_java_string(inner.replace("''", "'")) + '"'
         if inner.isdigit() or (inner.startswith("-") and inner[1:].isdigit()):
             return _typed_numeric_literal(inner, param.java_type)
         return _default_for_type(param.java_type)
@@ -865,6 +865,497 @@ def _resolve_import(java_type: str):
     return None
 
 
+def _split_sql_call_args(s: str) -> list:
+    """Split a SQL argument list on top-level commas.
+
+    Atom-aware: single/double quotes, ``#{...}``/``${...}`` placeholders and
+    nested parentheses are kept intact (their inner commas don't split).
+    """
+    parts, cur = [], []
+    i, n = 0, len(s)
+    depth = 0
+    while i < n:
+        ch = s[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if s[j] == "'":
+                    if j + 1 < n and s[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if ch == '"':
+            j = s.find('"', i + 1)
+            j = n - 1 if j < 0 else j
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if s.startswith('#{', i) or s.startswith('${', i):
+            close = '}'
+            j = s.find(close, i + 2)
+            j = n - 1 if j < 0 else j
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            parts.append(''.join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = ''.join(cur).strip()
+    if tail or parts:
+        parts.append(tail)
+    return parts
+
+
+def _extract_balanced(s: str, start: int) -> tuple:
+    """Return (content, end_index) for the parenthesised group at ``start``
+    (``s[start]`` must be ``(``), respecting quotes and #{}/$ {} placeholders."""
+    depth, i, n = 0, start, len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if s[j] == "'":
+                    if j + 1 < n and s[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if ch == '"':
+            j = s.find('"', i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if s.startswith('#{', i) or s.startswith('${', i):
+            j = s.find('}', i + 2)
+            i = n if j < 0 else j + 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                return s[start + 1:i], i + 1
+        i += 1
+    return s[start + 1:], n
+
+
+def _rewrite_xmlelement(sql: str) -> str:
+    """Rewrite GaussDB ``xmlelement(...)`` calls into NULL-safe ``concat()``.
+
+    openGauss 5.0.x has no ``xmlelement``/``xmlserialize`` functions; the
+    corpus uses ``xmlelement("TAG", expr [, ...])`` to build XML strings.
+    ``concat()`` skips NULL args (matching Oracle empty-element semantics)
+    and text-ifies xml-typed args, producing the same ``<TAG>..</TAG>`` text.
+    """
+    out = []
+    pos = 0
+    for m in re.finditer(r'\bxmlelement\s*\(', sql, re.IGNORECASE):
+        lp = sql.index('(', m.start())
+        content, end = _extract_balanced(sql, lp)
+        args = _split_sql_call_args(content)
+        if not args:
+            continue
+        arg0 = args[0].strip()
+        rest = args[1:]
+        noesc = False
+        tag_m = re.match(r'(?i)^noentityescaping\s+(.+)$', arg0, re.DOTALL)
+        if tag_m:
+            noesc = True
+            arg0 = tag_m.group(1).strip()
+        # tag: "NAME" / 'NAME' literal, bare identifier, ${...} or expression
+        tm = re.match(r'^["\'](.*)["\']$', arg0, re.DOTALL)
+        if not tm and re.match(r'^[A-Za-z_]\w*$', arg0):
+            tm = re.match(r'^(.*)$', arg0)
+
+        def _attr_concat(inner_args: list, prefix: str) -> str:
+            expr = prefix
+            for a in inner_args:
+                am = re.match(r'(?is)^xmlattributes\s*\((.*)\)\s*$', a, re.DOTALL)
+                if am:
+                    for ia in _split_sql_call_args(am.group(1)):
+                        if ia:
+                            expr += f", (' ' || ({ia}))"
+                else:
+                    expr += f", {a}"
+            return expr
+
+        if tm:
+            tag = tm.group(1).replace("''", "'")
+            if not tag:
+                repl = "''"
+            else:
+                _t = tag.replace("'", "''")
+                attr_args: list = []
+                body: list = []
+                for a in rest:
+                    (attr_args if re.match(r'(?is)^xmlattributes\s*\(', a) else body).append(a)
+                expr = _attr_concat(attr_args, f"concat('<{_t}'")
+                expr += ", '>'"
+                for b in body:
+                    expr += f", {b}"
+                expr += f", '</{_t}>'" + ")"
+                repl = expr
+        else:
+            # dynamic tag expression
+            attr_args = []
+            body = []
+            for a in rest:
+                (attr_args if re.match(r'(?is)^xmlattributes\s*\(', a) else body).append(a)
+            expr = _attr_concat(attr_args, f"concat('<', {arg0}")
+            expr += ", '>'"
+            for b in body:
+                expr += f", {b}"
+            expr += f", '</', {arg0}, '>')"
+            repl = expr
+        out.append(sql[pos:m.start()])
+        out.append(repl)
+        pos = end
+    if pos == 0:
+        return sql
+    out.append(sql[pos:])
+    return ''.join(out)
+
+
+def _rewrite_pkg_sql_funcs(sql: str) -> str:
+    """Rewrite Oracle package/schema functions embedded in mapper SQL that have
+    no openGauss counterpart (#144 batch8).
+
+    - ``map_object.map_value(#{pMap}, 'KEY')`` -> ``#{pMap['KEY']}`` (MyBatis
+      binds the whole Map param; OGNL index extracts the key — avoids needing a
+      DB function and a Map type handler).
+    - ``pkg_xmldom.xml_concat(a, b, ...)`` -> ``concat(a, b, ...)``.
+    - ``pkg_xmldom.insertchildxml(xml, path, node, val)`` -> concat of the
+      parent xml with a ``<node>val</node>`` fragment (path arg dropped).
+    """
+    sql = re.sub(
+        r"map_object\.map_value\s*\(\s*#\{(\w+)[^}]*\}\s*,\s*'((?:[^']|'')*)'\s*\)",
+        lambda m: "#{" + m.group(1) + "['" + m.group(2).replace("''", "'") +
+                  "'], jdbcType=VARCHAR}",
+        sql, flags=re.IGNORECASE)
+    sql = re.sub(r'\bpkg_xmldom\.xml_concat\s*\(', 'concat(', sql, flags=re.IGNORECASE)
+    # ``extractvalue(pkg_xmldom, xml, path)`` — converter emitted the package
+    # name as a literal first arg; drop it (#144 batch8).
+    sql = re.sub(r'\bextractvalue\s*\(\s*pkg_xmldom\s*,', 'extractvalue(', sql, flags=re.IGNORECASE)
+    # Oracle error-stack introspection has no openGauss counterpart; '' keeps
+    # surrounding || concatenations non-NULL (#144 batch8).
+    sql = re.sub(r'\b(?:dbe_utility|dbms_utility)\.format_error_stack\b', "''", sql, flags=re.IGNORECASE)
+
+    out = []
+    pos = 0
+    for m in re.finditer(r'\bpkg_xmldom\.insertchildxml\s*\(', sql, re.IGNORECASE):
+        lp = sql.index('(', m.start())
+        content, end = _extract_balanced(sql, lp)
+        args = _split_sql_call_args(content)
+        if len(args) < 4:
+            continue
+        xml_e, _path, node_e, val_e = args[0], args[1], args[2], args[3]
+        out.append(sql[pos:m.start()])
+        out.append("concat(" + xml_e + ", '<', " + node_e + ", '>', " + val_e +
+                   ", '</', " + node_e + ", '>')")
+        pos = end
+    if pos:
+        out.append(sql[pos:])
+        sql = ''.join(out)
+    # Package-qualified calls ``pkg_x.fn(...)`` / ``SCHEMA.PKG_X.FN(...)``:
+    # openGauss has no such schemas — the standalone functions are created
+    # unqualified, so strip every leading package/schema qualifier.
+    sql = re.sub(r'\b(?:(?:bigfund|pkg_\w+)\.)+([A-Za-z_]\w*)\s*\(',
+                 r'\1(', sql, flags=re.IGNORECASE)
+    # Remaining qualified refs are package constants/variables with no SQL
+    # counterpart — NULL keeps the expression valid.
+    sql = re.sub(r'\b(?:bigfund|pkg_\w+)\.[A-Za-z_]\w*', 'NULL', sql,
+                 flags=re.IGNORECASE)
+    return sql
+
+
+def _sql_word_at(text: str, i: int, word: str) -> bool:
+    """True if ``word`` occurs at ``i`` with non-identifier boundaries."""
+    n = len(word)
+    if text[i:i + n].lower() != word:
+        return False
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] == '_'):
+        return False
+    j = i + n
+    return j >= len(text) or not (text[j].isalnum() or text[j] == '_')
+
+
+def _paren_depths(text: str) -> list:
+    """Depth BEFORE each char (quotes skipped)."""
+    depths = [0] * len(text)
+    d = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            j = i + 1
+            while j < len(text):
+                if text[j] == "'":
+                    if j + 1 < len(text) and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            for k in range(i, min(j + 1, len(text))):
+                depths[k] = d
+            i = j + 1
+            continue
+        if ch == '"':
+            j = text.find('"', i + 1)
+            j = len(text) if j < 0 else j + 1
+            for k in range(i, min(j, len(text))):
+                depths[k] = d
+            i = j
+            continue
+        depths[i] = d
+        if ch == '(':
+            d += 1
+        elif ch == ')':
+            d = max(0, d - 1)
+        i += 1
+    return depths
+
+
+def _split_where_conjuncts(text: str) -> list:
+    """Split a WHERE body on top-level AND (BETWEEN-aware, paren/quote aware)."""
+    parts, depth, start, i, n = [], 0, 0, 0, len(text)
+    in_between = False
+    while i < n:
+        ch = text[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if text[j] == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif depth == 0:
+            if _sql_word_at(text, i, 'between'):
+                in_between = True
+                i += 7
+                continue
+            if _sql_word_at(text, i, 'and'):
+                if in_between:
+                    in_between = False
+                else:
+                    parts.append(text[start:i])
+                    start = i + 3
+                i += 3
+                continue
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _rewrite_oracle_plus_join(sql: str) -> str:
+    """Rewrite Oracle ``(+)`` outer-join markers to ``LEFT JOIN ... ON``.
+
+    Handles the corpus shapes: comma-separated FROM items where the optional
+    side's columns carry ``(+)`` inside top-level AND conjuncts of the
+    governing WHERE (including UNION branches and subqueries, via paren
+    depth). Bails per-block on unrecognized layouts — those statements were
+    already failing, so a missed rewrite is never a regression.
+    """
+    if '(+)' not in sql:
+        return sql
+    depths = _paren_depths(sql)
+    n = len(sql)
+    groups: dict = {}
+    for m in re.finditer(r'\(\+\)', sql):
+        pi = m.start()
+        d = depths[pi]
+        w = -1
+        j = pi
+        while j >= 5:
+            if depths[j] == d and _sql_word_at(sql, j, 'where'):
+                w = j
+                break
+            j -= 1
+        if w < 0:
+            continue
+        e = n
+        k = w + 5
+        while k < n:
+            if depths[k] == d and (
+                    _sql_word_at(sql, k, 'union') or sql[k] == ')' or
+                    any(_sql_word_at(sql, k, kw) for kw in
+                        ('limit', 'order', 'group', 'having', 'offset',
+                         'fetch', 'for'))):
+                e = k
+                break
+            k += 1
+        groups.setdefault((d, w, e), []).append(pi)
+    if not groups:
+        return sql
+    edits = []
+    for (d, w, e), _pos in groups.items():
+        where_body = sql[w + 5:e]
+        conjuncts = _split_where_conjuncts(where_body)
+        keep_conds = []
+        opt_alias_conds: dict = {}
+        bail = False
+        for c in conjuncts:
+            if '(+)' not in c:
+                keep_conds.append(c)
+                continue
+            # top-level OR inside a (+) conjunct → bail this block
+            _rel = _paren_depths(c)
+            if any(_sql_word_at(c, i, 'or') and _rel[i] == 0
+                   for i in range(len(c) - 1)):
+                bail = True
+                break
+            aliases = {am.group(1).lower() for am in re.finditer(
+                r'([a-zA-Z_]\w*)\s*\.\s*[a-zA-Z_][\w$]*\s*\(\+\)', c)}
+            if len(aliases) != 1:
+                bail = True
+                break
+            al = next(iter(aliases))
+            opt_alias_conds.setdefault(al, []).append(
+                re.sub(r'\(\+\)', '', c).strip())
+        if bail or not opt_alias_conds:
+            continue
+        f = -1
+        j = w
+        while j >= 4:
+            if depths[j] == d and _sql_word_at(sql, j, 'from'):
+                f = j
+                break
+            j -= 1
+        if f < 0:
+            continue
+        from_body = sql[f + 4:w]
+        # split FROM items on depth-0 commas (quote/paren aware)
+        items, d2, s2, i2 = [], 0, 0, 0
+        fb = len(from_body)
+        while i2 < fb:
+            ch = from_body[i2]
+            if ch == "'":
+                jj = i2 + 1
+                while jj < fb:
+                    if from_body[jj] == "'":
+                        if jj + 1 < fb and from_body[jj + 1] == "'":
+                            jj += 2
+                            continue
+                        break
+                    jj += 1
+                i2 = jj + 1
+                continue
+            if ch == '(':
+                d2 += 1
+            elif ch == ')':
+                d2 -= 1
+            elif ch == ',' and d2 == 0:
+                items.append(from_body[s2:i2])
+                s2 = i2 + 1
+            i2 += 1
+        items.append(from_body[s2:])
+        items = [it.strip() for it in items if it.strip()]
+
+        def _item_alias(it: str) -> str:
+            mm = re.search(r'(?:\bas\s+)?([a-zA-Z_]\w*)\s*$', it, re.IGNORECASE)
+            return mm.group(1).lower() if mm else ''
+
+        alias_idx: dict = {}
+        for idx_it, it in enumerate(items):
+            alias_idx.setdefault(_item_alias(it), idx_it)
+        removed = set()
+        joins = []  # (item_index, item_text, on_conds)
+        for al, conds in opt_alias_conds.items():
+            ai = alias_idx.get(al)
+            if ai is None or ai == 0:
+                bail = True
+                break
+            removed.add(ai)
+            joins.append((ai, items[ai], ' AND '.join(conds)))
+        if bail:
+            continue
+        # attach each LEFT JOIN after the nearest surviving predecessor item
+        pending: dict = {}
+        for ai, jit, on in joins:
+            pred = ai - 1
+            while pred >= 0 and pred in removed:
+                pred -= 1
+            if pred < 0:
+                bail = True
+                break
+            pending.setdefault(pred, []).append((jit, on))
+        if bail:
+            continue
+        final_items = []
+        for idx_it, it in enumerate(items):
+            if idx_it in removed:
+                continue
+            seg = it
+            for jit, on in pending.get(idx_it, []):
+                seg += ' LEFT JOIN ' + jit + ' ON ' + on
+            final_items.append(seg)
+        new_where = (' WHERE ' + ' AND '.join(c.strip() for c in keep_conds
+                                             if c.strip()))
+        edits.append((f, e, 'from ' + ', '.join(final_items) + new_where + ' '))
+    if not edits:
+        return sql
+    for st, en, txt_new in sorted(edits, key=lambda x: -x[0]):
+        sql = sql[:st] + txt_new + sql[en:]
+    return sql
+
+
+def _rewrite_intervaltonum(sql: str) -> str:
+    """openGauss lacks Oracle ``INTERVALTONUM``; ``d1 - d2`` yields an interval,
+    so express days as ``extract(epoch)/86400`` (#144 batch8)."""
+    out = []
+    pos = 0
+    for m in re.finditer(r'\bINTERVALTONUM\s*\(', sql, re.IGNORECASE):
+        lp = sql.index('(', m.start())
+        content, end = _extract_balanced(sql, lp)
+        out.append(sql[pos:m.start()])
+        out.append("(extract(epoch from (" + content.strip() + ")) / 86400)")
+        pos = end
+    if pos == 0:
+        return sql
+    out.append(sql[pos:])
+    return ''.join(out)
+
+
+def _mybatis_xml_type(java_type: str) -> str:
+    """Convert a Java type to a MyBatis XML attribute-safe type name.
+
+    Generic types like ``Map<String, Object>`` contain raw ``<``/``>`` which
+    are illegal inside XML attribute values; strip generics and resolve the
+    base type to its fully-qualified name so ``parameterType``/``resultType``
+    remain valid MyBatis type references.
+    """
+    if "<" not in java_type:
+        return java_type.lower() if is_simple_java_type(java_type) else java_type
+    base = java_type.split("<", 1)[0]
+    fq = _KNOWN_IMPORTS.get(base)
+    if fq:
+        return fq
+    if "." in base:
+        return base
+    return base.lower() if is_simple_java_type(base) else base
+
+
 # ── Naming Helpers ─────────────────────────────────────────────
 
 def _java_safe_identifier(s: str) -> str:
@@ -1090,6 +1581,7 @@ class ProcedureInfo:
     _dot_access_roots: dict = field(default_factory=dict)  # placeholder -> 记录变量名（s）
     _loop_vars: set = field(default_factory=set)           # 游标 FOR 循环变量名
     _active_loop_vars: list = field(default_factory=list)  # 活跃嵌套循环变量栈
+    _inline_unquote_next: bool = False                     # concat 内联后下一字面量去前引号
 
 
 @dataclass
@@ -3071,12 +3563,26 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
         line = _strip_get_for_cross_pkg_out_args(line, var_java, proc, all_packages)
     if string_inner:
         _vget = f'{var_java}.get()'
-        line = line.replace(f'((Number) ({_vget})).doubleValue()', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = line.replace(f'((Number) {_vget}).doubleValue()', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = line.replace(f'((Number) ({_vget}))', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = line.replace(f'((Number) {_vget})', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = re.sub(rf'(?<![\w.)]){re.escape(_vget)}\s*([*/+\-])', rf'Double.parseDouble(String.valueOf({_vget})) \1', line)
-        line = re.sub(rf'([*/+\-])\s*{re.escape(_vget)}', rf'\1 Double.parseDouble(String.valueOf({_vget}))', line)
+        line = line.replace(f'((Number) ({_vget})).doubleValue()', f'_toDouble({_vget})')
+        line = line.replace(f'((Number) {_vget}).doubleValue()', f'_toDouble({_vget})')
+        line = line.replace(f'((Number) ({_vget}))', f'_toDouble({_vget})')
+        line = line.replace(f'((Number) {_vget})', f'_toDouble({_vget})')
+        # `+` 可能是字符串拼接而非算术 —— 行内含字符串字面量时跳过，
+        # 否则 "err:" + var.get() 会被错包成 _toDouble（语义+helper 缺失双杀）。
+        _has_str_lit = '"' in line
+
+        def _wrap_pre(m):
+            if m.group(1) == '+' and _has_str_lit:
+                return m.group(0)
+            return f'_toDouble({_vget}) {m.group(1)}'
+
+        def _wrap_post(m):
+            if m.group(1) == '+' and _has_str_lit:
+                return m.group(0)
+            return f'{m.group(1)} _toDouble({_vget})'
+
+        line = re.sub(rf'(?<![\w.)]){re.escape(_vget)}\s*([*/+\-])', _wrap_pre, line)
+        line = re.sub(rf'([*/+\-])\s*{re.escape(_vget)}', _wrap_post, line)
     return [_indent + l for l in _pre_lines] + [line] + [_indent + l for l in _post_lines]
 
 
@@ -4953,6 +5459,11 @@ def _dml_method_name(dml_type: str, proc_name: str, counter: dict, semantic_key:
     # Issue #35: Use semantic key (target table + operation) for naming.
     # This produces names like "selectOrderByStatus" instead of "selectProcX_2".
     if semantic_key:
+        # #144 batch8: Oracle 非引号标识符大小写不敏感 —— `swh_all_kind` 与
+        # `SWH_ALL_KIND` 是同一表，语义键必须归一，否则两套计数器产出同名
+        # method_id（BigfundMapper.selectSwhAllKind ×2 → MyBatis XML 重复
+        # statement id，ApplicationContext 起不来，353 IT 全挂）。
+        semantic_key = semantic_key.lower()
         # Use (dml_type, semantic_key) as counter key for deduplication
         composite_key = f"{dml_type}_{semantic_key}"
         n = counter.get(composite_key, 0)
@@ -5872,7 +6383,12 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
     elif target in refcursor_out_names:
         proc.java_logic_lines.append(f"{target}Result = {expr};")
     elif target in out_param_names:
-        if target in out_string_names and not _is_string_expr(expr):
+        # Bare-null exprs (unconvertible RHS) must stay null — wrapping them
+        # in ((Number) null).longValue() NPEs at runtime (#144 batch8).
+        _bn = re.match(r'((?:/\*[^*]*\*/\s*)*)null\s*$', expr.strip())
+        if _bn:
+            expr = (_bn.group(1) + 'null').strip()
+        elif target in out_string_names and not _is_string_expr(expr):
             expr = f"String.valueOf({expr})"
         elif target in out_long_names and _is_string_expr(expr) and not _is_long_expr(expr):
             expr = f"Long.valueOf({expr})"
@@ -6598,6 +7114,30 @@ def _process_perform(perform_data: dict, proc: ProcedureInfo, all_packages: dict
                 else:
                     proc.java_logic_lines.append(_comment_perform(f"PERFORM {query}"))
                     return
+                if func.lower() == "pg_advisory_unlock":
+                    # GAUSS 適応済みソースのネイティブ呼出（dbms_lock.release 相当）。
+                    # コメントアウトするとセッションレベルの advisory lock が
+                    # プール接続に残留し、fncTryAdvisoryLock が 60s リトライして
+                    # IT がタイムアウトする（#144 batch8l: ZlManageSb/InOutMgmt）。
+                    _owner_pkg = None
+                    if all_packages and proc.package:
+                        _owner_pkg = all_packages.get(proc.package)
+                        if _owner_pkg is None:
+                            for _k, _v in all_packages.items():
+                                if _k.lower() == proc.package.lower():
+                                    _owner_pkg = _v
+                                    break
+                    if _owner_pkg is not None:
+                        _arg_j = (_expr_to_java(v.get("args", [])[0], proc, as_read=True)
+                                  if v.get("args") else "0L")
+                        proc.java_logic_lines.append(f"mapper.pgAdvisoryUnlock({_arg_j});")
+                        if not any(e[0] == "pgAdvisoryUnlock"
+                                   for e in getattr(_owner_pkg, '_extra_mapper_methods', [])):
+                            _owner_pkg._extra_mapper_methods.append((
+                                "pgAdvisoryUnlock",
+                                "SELECT pg_advisory_unlock(#{pa, jdbcType=BIGINT}) AS val",
+                                "Boolean", '@Param("pa") Long pa'))
+                        return
                 matched_pkg = _find_registered_pkg(pkg, all_packages)
                 if matched_pkg:
                     svc_name = f"{package_to_classname(matched_pkg).lower()}Service"
@@ -7482,6 +8022,579 @@ def _qualify_ambiguous_group_order(sql: str) -> str:
     return sql
 
 
+_FROM_STOP_KW = frozenset({
+    'where', 'group', 'order', 'limit', 'offset', 'fetch', 'union',
+    'intersect', 'except', 'on', 'using', 'inner', 'left', 'right',
+    'full', 'cross', 'natural', 'join', 'and', 'or', 'having', 'for',
+    'window', 'qualify', 'start', 'connect', 'returning', 'values',
+    'set', 'select', 'with', 'when', 'then', 'else', 'end', 'case',
+})
+
+
+def _from_clause_aliases(sql: str) -> set:
+    """Collect table aliases from every FROM/JOIN clause, including
+    comma-separated table lists and derived tables (#144 batch8)."""
+    aliases = set()
+    n = len(sql)
+    pos = 0
+    while True:
+        m = re.search(r'\b(?:from|join)\b', sql[pos:], re.IGNORECASE)
+        if not m:
+            break
+        j = pos + m.end()
+        while j < n:
+            while j < n and sql[j].isspace():
+                j += 1
+            if j >= n:
+                break
+            if sql[j] == '(':
+                depth = 0
+                k = j
+                while k < n:
+                    if sql[k] == '(':
+                        depth += 1
+                    elif sql[k] == ')':
+                        depth -= 1
+                        if depth == 0:
+                            k += 1
+                            break
+                    k += 1
+                j = k
+                am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', sql[j:])
+                if am and am.group(1).lower() not in _FROM_STOP_KW:
+                    aliases.add(am.group(1).lower())
+                    j += am.end()
+                break
+            tm = re.match(r'[a-zA-Z_][\w.]*', sql[j:])
+            if not tm:
+                break
+            j += tm.end()
+            am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', sql[j:])
+            if am and am.group(1).lower() not in _FROM_STOP_KW:
+                aliases.add(am.group(1).lower())
+                j += am.end()
+            while j < n and sql[j].isspace():
+                j += 1
+            if j < n and sql[j] == ',':
+                j += 1
+                continue
+            break
+        pos = max(j, pos + m.end())
+    return aliases
+
+
+def _from_clause_alias_tables(seg: str) -> dict:
+    """FROM/JOIN 段的 别名->底层表名 映射（派生表/表函数为 ''）。
+
+    与 _from_clause_aliases 同策略，但记录每个项的底层表名，供列归属
+    目录（TYPE_OVERRIDES）查询；括号内的 from/join 属于子查询作用域，
+    不计入本段。无显式别名的表以表名自身为键。
+    """
+    pairs = {}
+    n = len(seg)
+    pos = 0
+    depth = 0
+    scan = 0
+    while True:
+        m = re.search(r'\b(?:from|join)\b', seg[pos:], re.IGNORECASE)
+        if not m:
+            break
+        ks = pos + m.start()
+        while scan < ks:
+            if seg[scan] == '(':
+                depth += 1
+            elif seg[scan] == ')':
+                depth -= 1
+            scan += 1
+        j = pos + m.end()
+        if depth == 0:
+            while j < n:
+                while j < n and seg[j].isspace():
+                    j += 1
+                if j >= n:
+                    break
+                if seg[j] == '(':
+                    d = 0
+                    k = j
+                    while k < n:
+                        if seg[k] == '(':
+                            d += 1
+                        elif seg[k] == ')':
+                            d -= 1
+                            if d == 0:
+                                k += 1
+                                break
+                        k += 1
+                    j = k
+                    am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', seg[j:])
+                    if am and am.group(1).lower() not in _FROM_STOP_KW:
+                        pairs[am.group(1).lower()] = ''
+                        j += am.end()
+                    while j < n and seg[j].isspace():
+                        j += 1
+                    if j < n and seg[j] == ',':
+                        j += 1
+                        continue
+                    break
+                tm = re.match(r'[a-zA-Z_][\w.]*', seg[j:])
+                if not tm:
+                    break
+                tbl = tm.group(0).rstrip('.').split('.')[-1].lower()
+                j += tm.end()
+                # 表函数/ORDINALITY 列表后的括号组（from f(x) g）
+                _jj = j
+                while _jj < n and seg[_jj].isspace():
+                    _jj += 1
+                if _jj < n and seg[_jj] == '(':
+                    d = 0
+                    k = _jj
+                    while k < n:
+                        if seg[k] == '(':
+                            d += 1
+                        elif seg[k] == ')':
+                            d -= 1
+                            if d == 0:
+                                k += 1
+                                break
+                        k += 1
+                    j = k
+                    am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', seg[j:])
+                    if am and am.group(1).lower() not in _FROM_STOP_KW:
+                        pairs[am.group(1).lower()] = ''
+                        j += am.end()
+                    while j < n and seg[j].isspace():
+                        j += 1
+                    if j < n and seg[j] == ',':
+                        j += 1
+                        continue
+                    break
+                am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', seg[j:])
+                if am and am.group(1).lower() not in _FROM_STOP_KW:
+                    pairs[am.group(1).lower()] = tbl
+                    j += am.end()
+                elif tbl:
+                    pairs[tbl] = tbl
+                while j < n and seg[j].isspace():
+                    j += 1
+                if j < n and seg[j] == ',':
+                    j += 1
+                    continue
+                break
+        pos = max(j, pos + m.end())
+    return pairs
+
+
+_TABLE_COLS_CACHE: dict = {}
+_TABLE_COLS_CACHE_LEN = -1
+
+
+def _catalog_table_cols() -> dict:
+    """TYPE_OVERRIDES -> {table_lower: {col_lower}}，随目录增长惰性重建。"""
+    global _TABLE_COLS_CACHE, _TABLE_COLS_CACHE_LEN
+    if len(TYPE_OVERRIDES) != _TABLE_COLS_CACHE_LEN:
+        _TABLE_COLS_CACHE = {}
+        for (_t, _c) in TYPE_OVERRIDES:
+            _TABLE_COLS_CACHE.setdefault(str(_t).lower(), set()).add(str(_c).lower())
+        _TABLE_COLS_CACHE_LEN = len(TYPE_OVERRIDES)
+    return _TABLE_COLS_CACHE
+
+
+def _qualify_bare_pred_cols(sql: str) -> str:
+    """Qualify bare predicate columns whose alias is uniquely determined.
+
+    Source SQL often leaves WHERE-predicate columns unqualified
+    (``AND gddm IN (...)``). When the statement joins tables that share the
+    column name the result is "column reference is ambiguous". If exactly one
+    FROM alias already qualifies that column elsewhere in the statement, the
+    bare reference almost certainly means that alias (#144 batch8).
+    """
+    aliases = _from_clause_aliases(sql)
+    if len(aliases) < 2:
+        return sql
+    col_quals: dict = {}
+    for _qm in re.finditer(r'\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)', sql):
+        _q, _c = _qm.group(1).lower(), _qm.group(2).lower()
+        if _q in aliases:
+            col_quals.setdefault(_c, set()).add(_q)
+    if not col_quals:
+        return sql
+    _pred_re = re.compile(
+        r'\b(?:and|or|where|on|having)\s+([a-zA-Z_]\w*)\s+'
+        r'(?:not\s+in\s*\(|in\s*\(|=|<>|!=|\x3c=|\x3e=|\x3c|\x3e|like\b|between\b)',
+        re.IGNORECASE)
+    # 括号内自带 FROM 的子查询/派生表有独立别名作用域 —— 其中的裸列
+    # 不能用外层别名限定（#144 batch8s：pp.sub_partner_code 自引用）。
+    _lit_spans = [m.span() for m in re.finditer(r"'(?:[^'\\]|\\.|'')*'", sql)]
+    _cmt_spans = [m.span() for m in re.finditer(r'--[^\n]*|/\*.*?\*/', sql, re.DOTALL)]
+    _spans_sorted = sorted(_lit_spans + _cmt_spans)
+    _depth = [0] * len(sql)
+    _d = 0
+    _si = 0
+    _stack = []
+    _subq_spans = []
+    for _i, _ch in enumerate(sql):
+        while _si < len(_spans_sorted) and _i >= _spans_sorted[_si][1]:
+            _si += 1
+        if _si < len(_spans_sorted) and _spans_sorted[_si][0] <= _i < _spans_sorted[_si][1]:
+            _depth[_i] = _d
+            continue
+        _depth[_i] = _d
+        if _ch == '(':
+            _stack.append(_i)
+            _d += 1
+        elif _ch == ')':
+            if _stack:
+                _open = _stack.pop()
+                if re.search(r'\bfrom\b', sql[_open:_i + 1], re.IGNORECASE):
+                    _subq_spans.append((_open, _i + 1))
+            _d -= 1
+
+    def _in_subquery(p: int) -> bool:
+        for _s, _e in _subq_spans:
+            if _s < p < _e:
+                return True
+        return False
+
+    def _in_lit_cmt(p: int) -> bool:
+        for _s, _e in _lit_spans:
+            if _s <= p < _e:
+                return True
+        for _s, _e in _cmt_spans:
+            if _s <= p < _e:
+                return True
+        return False
+
+    _branch_kw_re = re.compile(
+        r'(?<![\w])(?:where|group|having|order|union|intersect|except|'
+        r'limit|offset|fetch|for|window|qualify)\b', re.IGNORECASE)
+
+    def _pred_fallback_alias(pos: int, col: str) -> str:
+        """谓词裸列的目录+modal 兜底（#144 batch8t：inst_num）。
+
+        无限定证据时，先按 DDL 目录找唯一归属表；归属不明（视图/
+        推断表）时取本分支投影里出现最多的别名（驱动表惯例）。"""
+        _dp = _depth[pos]
+        _sel_end = -1
+        for _sm in re.finditer(r'\bselect\b', sql[:pos], re.IGNORECASE):
+            if _depth[_sm.start()] <= _dp and not _in_lit_cmt(_sm.start()):
+                _sel_end = _sm.end()
+        if _sel_end < 0:
+            return ''
+        _fp = -1
+        for _fm in re.finditer(r'\bfrom\b', sql[_sel_end:pos], re.IGNORECASE):
+            _cand = _sel_end + _fm.start()
+            if _depth[_cand] <= _dp and not _in_lit_cmt(_cand):
+                _fp = _cand
+                break
+        if _fp < 0:
+            return ''
+        _d0 = _depth[_fp]
+        _end = len(sql)
+        _i = _fp + 4
+        while _i < len(sql):
+            if _depth[_i] < _d0:
+                _end = _i
+                break
+            if not _in_lit_cmt(_i):
+                if sql[_i] == ';' or (sql[_i] == ')' and _depth[_i] == _d0):
+                    _end = _i
+                    break
+                if _depth[_i] == _d0 and _branch_kw_re.match(sql, _i):
+                    _end = _i
+                    break
+            _i += 1
+        _br = _from_clause_alias_tables(sql[_fp:_end])
+        if not _br:
+            return ''
+        _cat_cols = _catalog_table_cols()
+        _owners = [a for a, tb in _br.items()
+                   if tb and col in _cat_cols.get(tb, ())]
+        if len(_owners) == 1:
+            return str(_owners[0])
+        _acount: dict = {}
+        _sel_list = sql[_sel_end:_fp]
+        for _am in re.finditer(r'\b([a-zA-Z_]\w*)\.', _sel_list):
+            _a = _am.group(1).lower()
+            if _a in _br:
+                _acount[_a] = _acount.get(_a, 0) + 1
+        if not _acount:
+            return ''
+        _modal, _modal_n = max(_acount.items(), key=lambda kv: kv[1])
+        if _modal_n < 2:
+            return ''
+        if len(_owners) > 1 and _modal not in _owners:
+            return ''
+        return str(_modal)
+
+    out = []
+    pos = 0
+    for _pm in _pred_re.finditer(sql):
+        if _in_subquery(_pm.start(1)):
+            continue
+        _col = _pm.group(1).lower()
+        _quals = col_quals.get(_col)
+        if _quals and len(_quals) != 1:
+            # 多个 UNION 分支/表共用列名时全局限定符不唯一 —— 回退到
+            # 本 SELECT 分支的 SELECT 列表：列名在投影里唯一带前缀的别名
+            # 即裸列归属（#144 batch8o: out_trd_gh_jy 的 `AND gddm IN(...)`，
+            # t.gddm 在投影、t2/t3/pt.gddm 在其它分支）。
+            _bq = _select_list_qualifier(sql, _pm.start(), _col, aliases)
+            if _bq:
+                _quals = {_bq}
+        if not _quals:
+            _fb = _pred_fallback_alias(_pm.start(1), _col)
+            if _fb:
+                _quals = {_fb}
+        if not _quals or len(_quals) != 1:
+            continue
+        if sql[max(0, _pm.start(1) - 1):_pm.start(1)] == '.':
+            continue
+        _al = next(iter(_quals))
+        out.append(sql[pos:_pm.start(1)])
+        out.append(_al + '.' + sql[_pm.start(1):_pm.end(1)])
+        pos = _pm.end(1)
+    if pos:
+        out.append(sql[pos:])
+        return ''.join(out)
+    return sql
+
+
+_SQL_WORDS = frozenset({
+    'select', 'from', 'where', 'and', 'or', 'not', 'in', 'is', 'null', 'like',
+    'between', 'case', 'when', 'then', 'else', 'end', 'as', 'on', 'join',
+    'inner', 'left', 'right', 'full', 'outer', 'cross', 'union', 'all', 'distinct',
+    'by', 'group', 'having', 'order', 'asc', 'desc', 'limit', 'offset', 'fetch',
+    'first', 'next', 'rows', 'only', 'with', 'recursive', 'over', 'partition',
+    'true', 'false', 'exists', 'any', 'some', 'cast', 'extract', 'interval',
+    'insert', 'into', 'values', 'update', 'set', 'delete', 'using', 'returning',
+    'for', 'of', 'at', 'to', 'natural', 'lateral', 'tablesample', 'filter',
+    'within', 'array', 'row', 'collate', 'current_date', 'current_timestamp',
+    'localtimestamp', 'current_time', 'localtime', 'session_user', 'current_user',
+    'user', 'current_role', 'current_catalog', 'current_schema', 'similar',
+    'escape', 'ilike', 'isnull', 'notnull', 'isdistinct', 'table', 'column',
+    'window', 'range', 'unbounded', 'preceding', 'following', 'current', 'row',
+    'year', 'month', 'day', 'hour', 'minute', 'second', 'epoch', 'dow', 'doy',
+    'quarter', 'week', 'decade', 'century', 'millennium', 'timezone',
+    'timezone_hour', 'timezone_minute', 'isodow', 'isoyear',
+})
+
+
+def _qualify_bare_select_cols(sql: str) -> str:
+    """SELECT 列表里的裸列消歧（#144 batch8p：UNION 分支内 `t.gddm, gdxm`
+    混合限定，裸 gdxm/bs/decode(bs,...) 跨表同名列 → ambiguous）。
+
+    每个 SELECT..FROM 段统计投影里出现最多的表别名（modal），裸列仅当该列
+    在语句中被 ≥1 个别名限定过、且 modal 别名也限定过它（或唯一限定者）时
+    才改写 —— 保守策略，无法确定时保持原样。
+    """
+    aliases = _from_clause_aliases(sql)
+    if len(aliases) < 2:
+        return sql
+    col_quals: dict = {}
+    for _qm in re.finditer(r'\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)', sql):
+        _q, _c = _qm.group(1).lower(), _qm.group(2).lower()
+        if _q in aliases:
+            col_quals.setdefault(_c, set()).add(_q)
+    if not col_quals:
+        return sql
+
+    # 字面量/注释区间（在整个 sql 上预计算，select_list 内按偏移判断）
+    _lit_spans = [m.span() for m in re.finditer(r"'(?:[^'\\]|\\.|'')*'", sql)]
+    _cmt_spans = [m.span() for m in re.finditer(r'--[^\n]*|/\*.*?\*/', sql, re.DOTALL)]
+    # #{...}/${...} 占位符内部（jdbcType=/javaType= 等属性不是列名）
+    _ph_spans = [m.span() for m in re.finditer(r'#\{[^}]*\}|\$\{[^}]*\}', sql)]
+
+    def _in_spans(p: int) -> bool:
+        for _s, _e in _lit_spans:
+            if _s <= p < _e:
+                return True
+        for _s, _e in _cmt_spans:
+            if _s <= p < _e:
+                return True
+        for _s, _e in _ph_spans:
+            if _s <= p < _e:
+                return True
+        return False
+
+    # 逐字符括号深度（跳过字面量/注释），用于把每个 select 绑定到
+    # 同层级的 from —— 否则外层 select 列表会吞掉标量子查询内容，
+    # 子查询裸列被误用外层别名限定（gauss_complete_examples 语义回归）。
+    _spans_sorted = sorted(_lit_spans + _cmt_spans + _ph_spans)
+    _depth = [0] * len(sql)
+    _d = 0
+    _si = 0
+    for _i, _ch in enumerate(sql):
+        while _si < len(_spans_sorted) and _i >= _spans_sorted[_si][1]:
+            _si += 1
+        if _si < len(_spans_sorted) and _spans_sorted[_si][0] <= _i < _spans_sorted[_si][1]:
+            _depth[_i] = _d
+            continue
+        _depth[_i] = _d
+        if _ch == '(':
+            _d += 1
+        elif _ch == ')':
+            _d -= 1
+
+    # 每个 select 的投影区间 (sel_end, from_pos)；from 必须与 select 同深度
+    _select_regions: list = []  # (sel_start, sel_end, from_pos)
+    for _sm in re.finditer(r'\bselect\b', sql, re.IGNORECASE):
+        if _in_spans(_sm.start()):
+            continue
+        _d0 = _depth[_sm.start()]
+        _seg_start = _sm.end()
+        _from_pos = -1
+        for _fm in re.finditer(r'\bfrom\b', sql[_seg_start:], re.IGNORECASE):
+            _fp = _seg_start + _fm.start()
+            if _depth[_fp] == _d0 and not _in_spans(_fp):
+                _from_pos = _fp
+                break
+        if _from_pos < 0:
+            continue
+        _select_regions.append((_sm.start(), _seg_start, _from_pos))
+    if not _select_regions:
+        return sql
+
+    _cat_cols = _catalog_table_cols()
+    _branch_end_re = re.compile(
+        r'(?<![\w])(?:where|group|having|order|union|intersect|except|'
+        r'limit|offset|fetch|for|window|qualify)\b', re.IGNORECASE)
+
+    def _branch_alias_tables(from_pos: int) -> dict:
+        """该 SELECT 分支 FROM 子句的 别名->表名 映射。
+
+        分支结束于同层级的 where/group/order/union 等关键字、闭合本层
+        括号的 ')'、';' 或深度回落。"""
+        _d0 = _depth[from_pos]
+        end = len(sql)
+        i = from_pos + 4
+        while i < len(sql):
+            if _depth[i] < _d0:
+                end = i
+                break
+            if not _in_spans(i):
+                if sql[i] == ';' or (sql[i] == ')' and _depth[i] == _d0):
+                    end = i
+                    break
+                if _depth[i] == _d0 and _branch_end_re.match(sql, i):
+                    end = i
+                    break
+            i += 1
+        return _from_clause_alias_tables(sql[from_pos:end])
+
+    edits = []  # (start, end, replacement)
+    for _sel_start, _seg_start, _sel_end in _select_regions:
+        select_list = sql[_seg_start:_sel_end]
+        _br_alias_tbl = None
+        # modal alias：投影里 `alias.` 出现次数最多者
+        _acount: dict = {}
+        for _am in re.finditer(r'\b([a-zA-Z_]\w*)\.', select_list):
+            _ap = _seg_start + _am.start()
+            if any(_js > _sel_start and _je <= _ap < _jf
+                   for _js, _je, _jf in _select_regions):
+                continue
+            _a = _am.group(1).lower()
+            if _a in aliases:
+                _acount[_a] = _acount.get(_a, 0) + 1
+        if not _acount:
+            continue
+        _modal, _modal_n = max(_acount.items(), key=lambda kv: kv[1])
+        if _modal_n < 2:
+            continue
+        # 裸列候选：标识符 token，前面不是 . / 词字符 / #{ / ${ / '，
+        # 后面不是 (（函数名）也不是 .；排除 SQL 关键字、AS 之后的别名、
+        # 字符串字面量内部。
+        _prev_word = ''
+        for _tm in re.finditer(r'[a-zA-Z_]\w*', select_list):
+            _ts = _seg_start + _tm.start()
+            # 嵌套 select 的投影归内层 select 处理，外层跳过
+            if any(_js > _sel_start and _je <= _ts < _jf
+                   for _js, _je, _jf in _select_regions):
+                continue
+            _tok = _tm.group(0)
+            _tl = _tok.lower()
+            _before = select_list[max(0, _tm.start() - 1):_tm.start()]
+            _after = select_list[_tm.end():_tm.end() + 1]
+            if (_before in '.\'"' or _after == '.' or _after == '('
+                    or _tl in _SQL_WORDS or _in_spans(_ts)):
+                _prev_word = _tl
+                continue
+            if _prev_word == 'as':
+                _prev_word = _tl
+                continue
+            if _br_alias_tbl is None:
+                _br_alias_tbl = _branch_alias_tables(_sel_end)
+            _quals = col_quals.get(_tl)
+            # 限定符必须属于本分支 FROM —— 全局 col_quals 会把其它
+            # UNION 分支的别名带进来（#144 batch8t：分支3 的裸 sbsj
+            # 不能落到只在分支2 出现的 t）。
+            _cands = [a for a in (_quals or ()) if a in _br_alias_tbl]
+            if len(_cands) == 1:
+                _al = _cands[0]
+            elif _modal in _cands:
+                _al = _modal
+            elif _cands:
+                _prev_word = _tl
+                continue
+            else:
+                # 无本分支限定证据：用 DDL 目录判定列归属 —— 列只存在于
+                # 一个分支表时直接取该别名（#144 batch8t：stock_quantity
+                # 只在 dat_trd_etfbulletin(g)，modal t 是错的）；目录
+                # 无法确定时退回 modal 主导别名。
+                _owners = [a for a, tb in _br_alias_tbl.items()
+                           if tb and _tl in _cat_cols.get(tb, ())]
+                if len(_owners) == 1:
+                    _al = _owners[0]
+                elif len(_owners) > 1 and _modal in _owners:
+                    _al = _modal
+                elif _owners:
+                    _prev_word = _tl
+                    continue
+                else:
+                    _al = _modal
+            # 前面是运算符/逗号/左括号/SELECT 起始才算裸列位置
+            _prevc = select_list[max(0, _tm.start() - 2):_tm.start()].rstrip()
+            if _prevc and _prevc[-1] not in '(,=<>+-*/%|&^~!:;? \t\n':
+                _prev_word = _tl
+                continue
+            edits.append((_ts, _ts + len(_tok), _al + '.' + _tok))
+            _prev_word = _tl
+    if not edits:
+        return sql
+    out = []
+    pos = 0
+    for _s, _e, _r in sorted(edits):
+        if _s < pos:
+            continue
+        out.append(sql[pos:_s])
+        out.append(_r)
+        pos = _e
+    out.append(sql[pos:])
+    return ''.join(out)
+
+
+def _select_list_qualifier(sql: str, pos: int, col: str, aliases: set) -> str:
+    """裸谓词列的分支内消歧：取 pos 所在 SELECT 分支投影列表里唯一
+    限定该列的别名；无法唯一确定时返回 ''。"""
+    kws = list(re.finditer(r'\b(select|union|from)\b', sql[:pos], re.IGNORECASE))
+    sel_end = None
+    for _km in reversed(kws):
+        if _km.group(1).lower() == 'select':
+            sel_end = _km.end()
+            break
+    if sel_end is None:
+        return ''
+    _frm = re.search(r'\bfrom\b', sql[sel_end:pos], re.IGNORECASE)
+    if not _frm:
+        return ''
+    select_list = sql[sel_end:sel_end + _frm.start()]
+    found = set()
+    for _qm in re.finditer(r'\b([a-zA-Z_]\w*)\.' + re.escape(col) + r'\b', select_list, re.IGNORECASE):
+        _a = _qm.group(1).lower()
+        if _a in aliases:
+            found.add(_a)
+    return next(iter(found)) if len(found) == 1 else ''
+
+
 def _rewrite_select_alias_columns(sql: str) -> str:
     import re as _re
     _ALIASES = {
@@ -8174,7 +9287,18 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                 else:
                     _lines.append(f"{indent}// CALL {'.'.join(sv.get('name', []))}(...)")
             elif sk == "Perform":
-                _lines.append(f"{indent}// log error")
+                if all_packages:
+                    # #144 batch8m: handler 内 PERFORM は従来一律ドロップ
+                    # （`// log error`）—— pg_advisory_unlock 等ネイティブ
+                    # 解放呼出も消え、advisory lock が漏洩して IT タイムアウト
+                    # していた。ProcedureCall と同じく _process_perform に委譲。
+                    _pc_mark = len(proc.java_logic_lines)
+                    _process_perform(sv, proc, all_packages)
+                    for _pl in proc.java_logic_lines[_pc_mark:]:
+                        _lines.append(f"{indent}{_pl}" if _pl.strip() else _pl)
+                    del proc.java_logic_lines[_pc_mark:]
+                else:
+                    _lines.append(f"{indent}// PERFORM {sv.get('query', '')}")
             else:
                 _lines.append(f"{indent}// {sk}")
     return _lines
@@ -9380,8 +10504,25 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
             var_parts = val if isinstance(val, list) else [val]
             var_name = var_parts[-1] if var_parts else ""
             if var_name:
-                if var_name in proc.sql_expr_vars:
-                    inline_sql, inline_params = _inline_sql_expr(proc.sql_expr_vars[var_name], proc)
+                _sexpr = proc.sql_expr_vars.get(var_name)
+                _sexpr_kind = next(iter(_sexpr), "") if isinstance(_sexpr, dict) else ""
+                # #144 batch8o：赋值链别名（v := w / v := r.col）不是 SQL 表达式，
+                # 内联会把 _typed_placeholder 的 #{...} 打进标识符位置
+                # （updateUpdateBaseInfo 的 `UPDATE #{vTableName}`）。
+                # Literal.String 保存的是 SQL 片段文本本身，concat 语义是值原样
+                # 拼接 —— 直接内联内容；此前 _expr_to_sql_fragment 再包一层引号
+                # 产生 `' AND t.usage = 'T''` 非法字面量。
+                _sexpr_is_alias = _sexpr_kind in ("PlVariable", "ColumnRef")
+                if (isinstance(_sexpr, dict) and _sexpr_kind == "Literal"
+                        and isinstance(_sexpr.get("Literal"), dict)
+                        and "String" in _sexpr["Literal"]):
+                    parts.append(_sexpr["Literal"]["String"])
+                    proc.inlined_sql_vars.add(var_name)
+                    proc._inline_unquote_next = True
+                    continue
+                if (var_name in proc.sql_expr_vars and not _sexpr_is_alias
+                        and isinstance(_sexpr, dict)):
+                    inline_sql, inline_params = _inline_sql_expr(_sexpr, proc)
                     if _frag_refs_loop_record(inline_sql, proc):
                         # Issue #144 batch2b：该变量的拼接链在循环体内引用了循环记录
                         # 字段（j.column_name）；模板只需值占位符，展开会把循环变量
@@ -9456,7 +10597,28 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                 func_sql = _function_call_to_sql(func_name, args, proc)
                 parts.append(func_sql)
             else:
-                parts.append(f"/* FunctionCall:{func_name} */")
+                is_identifier = _is_identifier_context(parts)
+                # #144 batch8o：标识符位置的字符串函数（SET t.upper(trim(col)) = :1
+                # 动态列名）无法用 #{} 绑定 —— 落成 ${ph} 原文替换，实参由
+                # _dot_access_exprs 携带等价 Java 表达式。值位置必须保留 SQL
+                # 函数本身（nvl/upper 是逐行求值，不能在 Java 侧算一次）。
+                _fj = (_sql_string_func_to_java(func_name, val.get("args", []), proc)
+                       if is_identifier else None)
+                if _fj is not None:
+                    _ph = f"vFuncExpr{len(param_list)}"
+                    while any(n == _ph for n, _t in param_list):
+                        _ph += "x"
+                    if not hasattr(proc, "_dot_access_exprs"):
+                        proc._dot_access_exprs = {}
+                    proc._dot_access_exprs[_ph] = _fj
+                    _lvkey = "v_func_expr_" + _ph[len("vFuncExpr"):]
+                    if _lvkey not in proc.local_vars:
+                        proc.local_vars[_lvkey] = "String"
+                    param_list.append((_ph, True))
+                    parts.append(f"${{{_ph}}}")
+                else:
+                    _fsql = _sql_func_call_to_sql(func_name, val.get("args", []), proc, param_list)
+                    parts.append(_fsql if _fsql is not None else f"/* FunctionCall:{func_name} */")
         elif key == "SysDate" or (isinstance(val, str) and val == "SysDate"):
             parts.append("CURRENT_TIMESTAMP")
 
@@ -9472,6 +10634,22 @@ def _is_identifier_context(parts: list) -> bool:
         return True
     trailing = parts[-1].rstrip() if parts else ""
     if trailing.endswith("'"):
+        # リテラル片は引用符を保持したまま ('t.' / 'UPDATE ' 等) —— 外側の
+        # 閉じ引用符ではなく内側の末尾で判定する。't.' → 修飾列名、
+        # 'UPDATE ' → テーブル名位置は識別子（#144 batch8m:
+        # selectParInstCheckRule の `t.#{isCheck}` / updateUpdateBaseInfo の
+        # `UPDATE #{vTableName}` 構文エラー族）。
+        _inner = trailing
+        if len(_inner) >= 2 and _inner.startswith("'"):
+            _inner = _inner[1:]
+        if _inner.endswith("'"):
+            _inner = _inner[:-1]
+        _inner_r = _inner.rstrip()
+        if _inner_r.endswith("."):
+            return True
+        _tail_kw = _inner_r.lower().rsplit(None, 1)[-1] if _inner_r.split() else ""
+        if _tail_kw in ("update", "from", "join", "into", "table", "truncate"):
+            return True
         return False
     if trailing.endswith("=") or trailing.endswith("= '") or trailing.endswith("='"):
         return False
@@ -9522,6 +10700,86 @@ def _function_call_to_sql(func_name: str, args: list, proc: ProcedureInfo) -> st
     if lower in ("sysdate", "now", "current_timestamp"):
         return "CURRENT_TIMESTAMP"
     return f"{func_name}()"
+
+
+_DYNAMIC_SQL_FUNC_WHITELIST = frozenset({
+    "upper", "lower", "trim", "initcap", "translate", "substr", "substring",
+    "instr", "position", "length", "lengthb", "lpad", "rpad", "replace",
+    "concat", "nvl", "nvl2", "coalesce", "nullif", "decode", "greatest",
+    "least", "to_char", "to_date", "to_number", "to_timestamp",
+    "add_months", "months_between", "last_day", "next_day", "trunc",
+    "round", "abs", "mod", "power", "sqrt", "sign", "ceil", "floor",
+    "regexp_replace", "regexp_substr", "regexp_like", "regexp_instr",
+    "regexp_count", "json_value", "json_query", "xmlconcat",
+})
+
+
+def _sql_func_call_to_sql(func_name: str, args: list, proc: ProcedureInfo,
+                          param_list: list) -> str | None:
+    """值位置的函数调用 → `fn(#{arg},...)` SQL 文本（白名单内）。
+
+    实参经 `_expr_to_sql_fragment` 转占位符、`_collect_fragment_params` 登记
+    参数；任一实参不可转换（返回 `?`）时整体放弃，回退注释。
+    """
+    fn = (func_name or "").lower()
+    if fn not in _DYNAMIC_SQL_FUNC_WHITELIST:
+        return None
+    arg_sqls = []
+    _tmp_params: list = []
+    for arg in args:
+        s = _expr_to_sql_fragment(arg, proc)
+        if not s or s == "?":
+            return None
+        arg_sqls.append(s)
+        _collect_fragment_params(arg, _tmp_params, proc)
+    param_list.extend(_tmp_params)
+    return f"{fn}({', '.join(arg_sqls)})"
+
+
+def _sql_func_arg_to_java(arg: dict, proc: ProcedureInfo) -> str | None:
+    """单个函数实参 → Java 表达式；无法转换时返回 None。"""
+    if not isinstance(arg, dict):
+        return None
+    for k, v in arg.items():
+        if k == "PlVariable":
+            vp = v if isinstance(v, list) else [v]
+            vn = vp[-1] if vp else ""
+            return snake_to_camel(vn) if vn else None
+        if k == "Literal":
+            if isinstance(v, dict) and "String" in v:
+                return '"' + str(v["String"]).replace("\\", "\\\\").replace('"', '\\"') + '"'
+            if isinstance(v, dict) and ("Integer" in v or "Float" in v):
+                return str(v.get("Integer", v.get("Float")))
+            return None
+        if k == "FunctionCall":
+            fn = v.get("name", [])
+            fname = fn[-1] if isinstance(fn, list) and fn else (fn if isinstance(fn, str) else "")
+            return _sql_string_func_to_java(fname, v.get("args", []), proc)
+        if k == "ColumnRef":
+            return None
+    return None
+
+
+def _sql_string_func_to_java(func_name: str, args: list, proc: ProcedureInfo) -> str | None:
+    """SQL 字符串函数 → 等价 Java 表达式（供 ${} 标识符实参使用）。
+
+    仅覆盖 upper/lower/trim/nvl 单返回值函数；任一实参不可转换时返回 None，
+    由调用方回退为 /* FunctionCall:xxx */ 注释。
+    """
+    fn = (func_name or "").lower()
+    if fn == "nvl" and len(args) >= 2:
+        a = _sql_func_arg_to_java(args[0], proc)
+        b = _sql_func_arg_to_java(args[1], proc)
+        if a is not None and b is not None:
+            return f"({a} != null ? {a} : {b})"
+        return None
+    if fn in ("upper", "lower", "trim") and len(args) == 1:
+        inner = _sql_func_arg_to_java(args[0], proc)
+        if inner is None:
+            return None
+        method = {"upper": "toUpperCase", "lower": "toLowerCase", "trim": "trim"}[fn]
+        return f"({inner}).{method}()"
+    return None
 
 
 def _inline_binaryop_sql(binop: dict, proc: ProcedureInfo) -> str:
@@ -10343,8 +11601,8 @@ def _handle_function(func_name, args_java, proc):
         if len(args_java) >= 2:
             arg0 = args_java[0]
             _scale = args_java[1] if len(args_java) > 1 else "0"
-            _scale_int = f"Integer.parseInt(String.valueOf({_scale}))" if not re.match(r'^-?\d+$', _scale.strip()) else _scale
-            _scale_dbl = _scale if re.match(r'^-?\d+(\.\d+)?[dDfFlL]?$', _scale.strip()) else f"Double.parseDouble(String.valueOf({_scale}))"
+            _scale_int = f"_toInteger({_scale})" if not re.match(r'^-?\d+$', _scale.strip()) else _scale
+            _scale_dbl = _scale if re.match(r'^-?\d+(\.\d+)?[dDfFlL]?$', _scale.strip()) else f"_toDouble({_scale})"
             if _is_bd_arg(arg0):
                 return f"({arg0}).setScale((int)({_scale_int}), java.math.RoundingMode.HALF_UP)"
             # Non-BigDecimal: use Math.round with scale — round(x * 10^n) / 10^n
@@ -11364,16 +12622,20 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
         stripped = expr.strip()
         if stripped == '""' or stripped == "''":
             return "null"
+        # Non-literal exprs route through null/"null"-safe helpers: mapper
+        # misses and String.valueOf(null) otherwise crash with
+        # NumberFormatException. Quoted literals cannot be null.
+        _is_lit = len(stripped) >= 2 and stripped.startswith('"') and stripped.endswith('"')
         if tgt == "Integer":
-            return f"Integer.parseInt({expr})"
+            return f"Integer.parseInt({expr})" if _is_lit else f"_toInteger({expr})"
         if tgt == "Long":
-            return f"Long.parseLong({expr})"
+            return f"Long.parseLong({expr})" if _is_lit else f"_toLong({expr})"
         if tgt == "Double":
-            return f"Double.parseDouble({expr})"
+            return f"Double.parseDouble({expr})" if _is_lit else f"_toDouble({expr})"
         if tgt == "Float":
             return f"Float.parseFloat({expr})"
         if tgt == "java.math.BigDecimal":
-            return f"new java.math.BigDecimal({expr})"
+            return f"new java.math.BigDecimal({expr})" if _is_lit else f"_toBigDecimal({expr})"
 
     # Integer/Long to Boolean
     if src in ("Integer", "Long") and tgt == "Boolean":
@@ -13873,7 +15135,7 @@ def generate_project(output_dir: str, packages: list, changed_packages: set = No
     base_path.mkdir(parents=True, exist_ok=True)
 
     if not (base_path / "pom.xml").exists():
-        _write_pom_xml(base_path)
+        _write_pom_xml(base_path, config)
         _write_application_yml(base_path, config)
         _write_main_application(base_path)
 
@@ -13966,13 +15228,76 @@ def _collect_service_injections(pkg: PackageInfo) -> dict:
     return services
 
 
+def _service_call_target_class(svc_var: str, pkg_name: str) -> str:
+    """Resolve a service-call target to its generated Service class name."""
+    if pkg_name:
+        return f"{package_to_classname(pkg_name)}Service"
+    svc_class_part = svc_var.replace("Service", "")
+    return f"{package_to_classname(svc_class_part)}Service"
+
+
+def _service_dep_graph(all_pkgs: dict) -> dict:
+    """Build caller-class -> callee-class edges across all generated services."""
+    graph = {}
+    for p in all_pkgs.values():
+        caller = f"{package_to_classname(p.package_name)}Service"
+        deps = set()
+        own_svc = f"{package_to_classname(p.package_name).lower()}Service"
+        for proc in p.procedures:
+            for call in proc.service_calls:
+                if call.service_name == own_svc:
+                    continue
+                deps.add(_service_call_target_class(call.service_name, call.package_name))
+        graph[caller] = deps
+    return graph
+
+
+def _class_can_reach(graph: dict, start: str, target: str) -> bool:
+    """True when ``start`` transitively depends on ``target`` via service calls."""
+    seen = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node == target:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(graph.get(node, ()))
+    return False
+
+
 def _pom_source_encoding_property() -> str:
     if _SOURCE_ENCODING.lower() != 'utf-8':
         return f'\n                <project.build.sourceEncoding>{_SOURCE_ENCODING.upper()}</project.build.sourceEncoding>'
     return ""
 
 
-def _write_pom_xml(base_path: Path):
+def _write_pom_xml(base_path: Path, config: Optional[dict] = None):
+    # openGauss/GaussDB 的 SCRAM-SHA-256 认证与原生 pgjdbc 不兼容
+    # （"Invalid or unsupported by client SCRAM mechanisms"）；
+    # opengauss-jdbc 是 pgjdbc 的方言分支（org.postgresql.* 包名、
+    # jdbc:postgresql URL 均兼容），仅 testcontainers(原生 PG) 模式保留 pgjdbc。
+    _itest_mode = ((config or {}).get("integration_test", {}) or {}).get("mode", "")
+    if _itest_mode == "testcontainers":
+        _jdbc_dep = textwrap.dedent("""\
+            <dependency>
+                <groupId>org.postgresql</groupId>
+                <artifactId>postgresql</artifactId>
+                <scope>runtime</scope>
+            </dependency>""")
+    else:
+        _jdbc_dep = textwrap.dedent("""\
+            <dependency>
+                <groupId>org.opengauss</groupId>
+                <artifactId>opengauss-jdbc</artifactId>
+                <version>5.0.0</version>
+                <scope>runtime</scope>
+            </dependency>""")
+    # Injected after the outer textwrap.dedent so its lines don't collapse the
+    # common indent prefix; 8-space base + the token line's surviving indent
+    # yields the final 16-space dependency indent (#144 batch8).
+    _jdbc_dep = textwrap.indent(_jdbc_dep, "        ")
     core_deps = textwrap.dedent(f"""\
         <?xml version="1.0" encoding="{_SOURCE_ENCODING.upper()}"?>
         <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -14007,11 +15332,7 @@ def _write_pom_xml(base_path: Path):
                     <artifactId>mybatis-spring-boot-starter</artifactId>
                     <version>3.0.3</version>
                 </dependency>
-                <dependency>
-                    <groupId>org.postgresql</groupId>
-                    <artifactId>postgresql</artifactId>
-                    <scope>runtime</scope>
-                </dependency>
+                __JDBC_DEP__
                 <dependency>
                     <groupId>org.projectlombok</groupId>
                     <artifactId>lombok</artifactId>
@@ -14104,7 +15425,7 @@ def _write_pom_xml(base_path: Path):
     for dep_xml in logger_cfg.get("pom", []):
         logger_deps += f"\n                {dep_xml}"
 
-    content = core_deps + logger_deps + build_section
+    content = (core_deps + logger_deps + build_section).replace("__JDBC_DEP__", _jdbc_dep)
     _write_source_file(base_path / "pom.xml", content)
 
 
@@ -14240,8 +15561,13 @@ def _write_mapper_interface(base_path: Path, pkg: PackageInfo):
     if not methods:
         methods = [f"// No direct DML operations for {pkg.package_name}"]
 
-    for method_name, sql, return_type in getattr(pkg, '_extra_mapper_methods', []):
-        if return_type == "Long":
+    for _em in getattr(pkg, '_extra_mapper_methods', []):
+        method_name, sql, return_type = _em[0], _em[1], _em[2]
+        _sig_params = _em[3] if len(_em) > 3 else None
+        if _sig_params is not None:
+            methods.append(f"{return_type} {method_name}({_sig_params});")
+            imports.add("import org.apache.ibatis.annotations.Param;")
+        elif return_type == "Long":
             methods.append(f"{return_type} {method_name}(@Param(\"seqName\") String seqName);")
             imports.add("import org.apache.ibatis.annotations.Param;")
         elif return_type == "Integer":
@@ -14539,8 +15865,9 @@ def _write_mapper_xml(base_path: Path, pkg: PackageInfo):
     stmts_xml = "\n\n".join(statements) if statements else f"<!-- No statements for {pkg.package_name} -->"
 
     extra_stmts = []
-    for method_name, sql, return_type in getattr(pkg, '_extra_mapper_methods', []):
-        rt_alias = return_type.lower() if return_type in ("Long", "Integer", "String") else return_type
+    for _em in getattr(pkg, '_extra_mapper_methods', []):
+        method_name, sql, return_type = _em[0], _em[1], _em[2]
+        rt_alias = _mybatis_xml_type(return_type)
         xml_lines = [f'<select id="{method_name}" resultType="{rt_alias}">']
         xml_lines.append(f'        {sql}')
         xml_lines.append('</select>')
@@ -14943,6 +16270,104 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
 
     sql_raw_for_infer = sql
 
+    # openGauss 5.0.x lacks xmlelement(); rewrite to NULL-safe concat() (#144 batch8)
+    if re.search(r'\bxmlelement\s*\(', sql, re.IGNORECASE):
+        sql = _rewrite_xmlelement(sql)
+        sql_raw_for_infer = sql
+
+    if re.search(r'map_object\.map_value|pkg_xmldom\.|extractvalue\s*\(|(?:bigfund|pkg_\w+)\.|dbe_utility\.|dbms_utility\.', sql, re.IGNORECASE):
+        sql = _rewrite_pkg_sql_funcs(sql)
+        sql_raw_for_infer = sql
+
+    if re.search(r'\bINTERVALTONUM\s*\(', sql, re.IGNORECASE):
+        sql = _rewrite_intervaltonum(sql)
+        sql_raw_for_infer = sql
+
+    # openGauss round(numeric, int) rejects bigint scale args — cast non-literal
+    # second args to integer (#144 batch8). Args are fixed recursively so
+    # nested round() calls keep their own spans intact.
+    if re.search(r'\bround\s*\(', sql, re.IGNORECASE):
+        def _fix_rounds(_s: str) -> str:
+            _out = []
+            _pos = 0
+            for _rm in re.finditer(r'\bround\s*\(', _s, re.IGNORECASE):
+                if _rm.start() < _pos:
+                    continue  # nested inside an already-emitted round()
+                _rlp = _s.index('(', _rm.start())
+                _rcontent, _rend = _extract_balanced(_s, _rlp)
+                _fixed = _fix_rounds(_rcontent)
+                _rargs = _split_sql_call_args(_fixed)
+                _head = _s[_rm.start():_rlp]
+                if len(_rargs) == 2 and \
+                        not re.fullmatch(r'\s*-?\d+\s*', _rargs[1]) and \
+                        not re.search(r'::\s*integer\s*$', _rargs[1]):
+                    _rep = _head + '(' + _rargs[0] + ', ' + _rargs[1] + '::integer)'
+                else:
+                    _rep = _head + '(' + _fixed + ')'
+                _out.append(_s[_pos:_rm.start()])
+                _out.append(_rep)
+                _pos = _rend
+            _out.append(_s[_pos:])
+            return ''.join(_out)
+        sql = _fix_rounds(sql)
+        sql_raw_for_infer = sql
+
+    # Oracle XMLCONCAT in SQL requires xml args; bound params are Strings —
+    # concat() is NULL-skipping and returns text (#144 batch8).
+    if re.search(r'\bxmlconcat\s*\(', sql, re.IGNORECASE):
+        sql = re.sub(r'\bxmlconcat\s*\(', 'concat(', sql, flags=re.IGNORECASE)
+        sql_raw_for_infer = sql
+
+    # Bare #{param} inside concat() is untyped — PG cannot infer it when all
+    # sibling args are literals ("could not determine data type of $1")
+    # (#144 batch8).
+    if re.search(r'\bconcat\s*\(', sql, re.IGNORECASE):
+        _cout = []
+        _cpos = 0
+        for _cm_ in re.finditer(r'\bconcat\s*\(', sql, re.IGNORECASE):
+            _clp = sql.index('(', _cm_.start())
+            _ccontent, _cend = _extract_balanced(sql, _clp)
+            _cnew = re.sub(
+                r"#\{([A-Za-z_]\w*(?:\[[^\]]*\])?)\}",
+                r"#{\1, jdbcType=VARCHAR}", _ccontent)
+            if _cnew == _ccontent:
+                continue
+            _cout.append(sql[_cpos:_clp + 1])
+            _cout.append(_cnew)
+            _cout.append(')')
+            _cpos = _cend
+        if _cout:
+            _cout.append(sql[_cpos:])
+            sql = ''.join(_cout)
+            sql_raw_for_infer = sql
+
+    # row_number() ... AS row_num collides with an underlying row_num column
+    # pulled in by t.* — outer qualified refs become ambiguous (#144 batch8).
+    if re.search(r'row_number\s*\(\s*\)\s+over', sql, re.IGNORECASE) and \
+            re.search(r'\bas\s+row_num\b', sql, re.IGNORECASE):
+        sql = re.sub(r'(\bas\s+)row_num\b', r'\1fg_row_num', sql, flags=re.IGNORECASE)
+        sql = re.sub(r'\.row_num\b', '.fg_row_num', sql)
+        sql_raw_for_infer = sql
+
+    # Oracle (+) outer-join markers → LEFT JOIN ... ON (#144 batch8)
+    if '(+)' in sql:
+        sql = _rewrite_oracle_plus_join(sql)
+        sql_raw_for_infer = sql
+
+    # Bare predicate columns that are ambiguous across joined tables get the
+    # unique already-used qualifier (#144 batch8).
+    _qu2 = _qualify_bare_pred_cols(sql)
+    if _qu2 != sql:
+        sql = _qu2
+        sql_raw_for_infer = sql
+
+    # SELECT 列表/projection 内的裸列同样会跨表歧义（UNION 分支混合限定
+    # 形态，#144 batch8p: gdxm/bs/decode(bs,...) 族）。
+    _qu3 = _qualify_bare_select_cols(sql)
+    if _qu3 != sql:
+        sql = _qu3
+        sql_raw_for_infer = sql
+
     sql = sql.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     result_type_attr = ""
@@ -14955,10 +16380,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
             else:
                 result_type_attr = ' resultType="int"'
         elif dml.result_type and dml.result_type != "Map<String, Object>":
-            if is_simple_java_type(dml.result_type):
-                result_type_attr = f' resultType="{dml.result_type.lower()}"'
-            else:
-                result_type_attr = f' resultType="{dml.result_type}"'
+            result_type_attr = f' resultType="{_mybatis_xml_type(dml.result_type)}"'
         else:
             result_type_attr = ' resultType="java.util.LinkedHashMap"'
 
@@ -14972,7 +16394,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
         param_types = set(p.java_type for p in proc.parameters if not (p.mode and p.mode.upper() == "OUT"))
         if len(param_types) == 1:
             pt = list(param_types)[0]
-            params_attrs = f' parameterType="{pt.lower() if is_simple_java_type(pt) else pt}"'
+            params_attrs = f' parameterType="{_mybatis_xml_type(pt)}"'
 
     filter_line = ""
     if dml.optional_filters:
@@ -15213,8 +16635,11 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
 
     composite_pattern = None
     if all_names:
+        # `(?<!\.)`：`t.is_check` のようなエイリアス修飾列参照は変数ではない。
+        # 修飾子が変数でない場合 `t.#{isCheck}` が生成され構文エラーになる
+        # （#144 batch8m: PKG_INST_CHECK_RULE.selectParInstCheckRule）。
         composite_pattern = re.compile(
-            r'(?<![#\$]\{)\b(' + '|'.join(re.escape(n) for n in all_names) + r')\.(\w+)\b',
+            r'(?<![#\$]\{)(?<!\.)\b(' + '|'.join(re.escape(n) for n in all_names) + r')\.(\w+)\b',
             re.IGNORECASE
         )
     def _composite_repl(m):
@@ -15236,7 +16661,7 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
         else:
             placeholder = f'#{{{p.java_name}}}'
         sql = re.sub(
-            rf'(?<![#\$]\{{)\b{re.escape(p.name)}\b',
+            rf'(?<![#\$]\{{)(?<!\.)\b{re.escape(p.name)}\b',
             placeholder,
             sql,
             flags=re.IGNORECASE
@@ -15250,7 +16675,7 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
             else:
                 placeholder = f'#{{{java_name}}}'
             sql = re.sub(
-                rf'(?<![#\$]\{{)\b{re.escape(var_name)}\b',
+                rf'(?<![#\$]\{{)(?<!\.)\b{re.escape(var_name)}\b',
                 placeholder,
                 sql,
                 flags=re.IGNORECASE
@@ -15402,6 +16827,18 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         target_jp = _pkg_java_package(_all_pkgs[pkg_name]) if pkg_name in _all_pkgs else BASE_PACKAGE
         all_imports.add(f"import {target_jp}.service.{svc_class};")
 
+    # Cyclic service dependencies cannot be satisfied by plain constructor
+    # injection; mark back-referencing params @Lazy so Spring injects a proxy.
+    lazy_svc_vars = set()
+    if _all_pkgs:
+        _graph = _service_dep_graph(_all_pkgs)
+        for svc_var, pkg_name in service_injections.items():
+            _target = _service_call_target_class(svc_var, pkg_name)
+            if _target in _graph and _class_can_reach(_graph, _target, class_name):
+                lazy_svc_vars.add(svc_var)
+    if lazy_svc_vars:
+        all_imports.add("import org.springframework.context.annotation.Lazy;")
+
     lines = []
     lines.append(f"package {_pkg_java_package(pkg)}.service;")
     lines.append("")
@@ -15428,7 +16865,8 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         else:
             svc_class_part = svc_var.replace("Service", "")
             svc_class = f"{package_to_classname(svc_class_part)}Service"
-        constructor_params.append(f"{svc_class} {svc_var}")
+        _lazy = "@Lazy " if svc_var in lazy_svc_vars else ""
+        constructor_params.append(f"{_lazy}{svc_class} {svc_var}")
         constructor_assigns.append(f"        this.{svc_var} = {svc_var};")
 
     lines.append(f"    private final {package_to_classname(pkg.package_name)}Mapper {mapper_name};")
@@ -15598,7 +17036,9 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        // （String.valueOf(null)=\"null\" のパースクラッシュを防ぐ）")
         lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
-        lines.append("        return new java.math.BigDecimal(String.valueOf(v));")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return new java.math.BigDecimal(_s);")
         lines.append("    }")
     # #144 batch5f: Object→Long/Integer/Double coercion helpers — Object 形参
     # 让原始值实参自动装箱，helper 内统一 Number/parse 分派。
@@ -15607,21 +17047,27 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private Long _toLong(Object v) {")
         lines.append("        if (v == null) return 0L;")
         lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
-        lines.append("        return Long.parseLong(String.valueOf(v));")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0L;")
+        lines.append("        return Long.parseLong(_s);")
         lines.append("    }")
     if "_toInteger(" in all_body_text:
         lines.append("")
         lines.append("    private Integer _toInteger(Object v) {")
         lines.append("        if (v == null) return 0;")
         lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
-        lines.append("        return Integer.parseInt(String.valueOf(v));")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0;")
+        lines.append("        return Integer.parseInt(_s);")
         lines.append("    }")
     if "_toDouble(" in all_body_text:
         lines.append("")
         lines.append("    private Double _toDouble(Object v) {")
         lines.append("        if (v == null) return 0.0d;")
         lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
-        lines.append("        return Double.parseDouble(String.valueOf(v));")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0.0d;")
+        lines.append("        return Double.parseDouble(_s);")
         lines.append("    }")
     if "_oracleStrReplace(" in all_body_text:
         lines.append("")
@@ -15708,18 +17154,95 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
                 ret = "String"
                 # Coerce all params to String for jsonb_build_object stub
                 sig_str = ", ".join(f"String {pn}" for _, pn in params)
+            if method_name == "pgTryAdvisoryLock" and len(params) == 1:
+                # ネイティブ pg_try_advisory_lock —— TODO stub が null を返すと
+                # fncTryAdvisoryLock が 60s フルリトライして IT タイムアウトする
+                # （#144 batch8l）。実 mapper select に繋ぐ。
+                ret = "Boolean"
             lines.append(f"    // TODO: Auto-generated stub — parser missed this overload")
             lines.append(f"    public {ret} {method_name}({sig_str}) {{")
             lines.append(f"        // TODO: implement {method_name}({sig_str})")
-            if ret == "Integer" or ret == "int":
+            if method_name == "pgTryAdvisoryLock" and len(params) == 1:
+                _pn = params[0][1]
+                lines.append(f"        return {mapper_name}.selectPgTryAdvisoryLock({_pn});")
+                if not any(e[0] == "selectPgTryAdvisoryLock"
+                           for e in getattr(pkg, '_extra_mapper_methods', [])):
+                    pkg._extra_mapper_methods.append((
+                        "selectPgTryAdvisoryLock",
+                        f"SELECT pg_try_advisory_lock(#{{{_pn}, jdbcType=BIGINT}}) AS val",
+                        "Boolean", f'@Param("{_pn}") Long {_pn}'))
+            elif ret == "Integer" or ret == "int":
                 lines.append(f"        return 0;")
             elif ret == "Long" or ret == "long":
                 lines.append(f"        return 0L;")
             elif ret == "java.math.BigDecimal":
                 lines.append(f"        return java.math.BigDecimal.ZERO;")
+            elif ret == "Boolean" or ret == "boolean":
+                lines.append(f"        return false;")
             else:
                 lines.append(f"        return null;")
             lines.append(f"    }}")
+
+    # #144 batch6c: _build_service_method 的 post-pass（exception-handler 重渲染、
+    # promoted-carrier .get() 重写等）在 all_body_text 快照之后才向方法体注入
+    # _toX/_oracleStrReplace 调用 —— 按最终渲染文本补发缺失 helper，否则 javac
+    # 报「找不到符号」（IT batch8k 实测 InstMom/InvestAccountInterfaceService）。
+    _rendered_text = "\n".join(methods)
+
+    def _post_need(tok: str) -> bool:
+        return tok in _rendered_text and tok not in all_body_text
+
+    if _post_need("_unsupportedScalarSublink("):
+        lines.append("")
+        lines.append("    private <T> T _unsupportedScalarSublink(String procId) {")
+        lines.append("        // ScalarSublink 子查询谓词暂不支持 — 显式失败而非静默降级（PR #143 review）")
+        lines.append("        throw new UnsupportedOperationException(\"ScalarSublink subquery predicate not supported at \" + procId);")
+        lines.append("    }")
+    if _post_need("_toBigDecimal("):
+        lines.append("")
+        lines.append("    private java.math.BigDecimal _toBigDecimal(Object v) {")
+        lines.append("        // mapper スカラー結果 → BigDecimal。null は null のまま返す")
+        lines.append("        // （String.valueOf(null)=\"null\" のパースクラッシュを防ぐ）")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return new java.math.BigDecimal(_s);")
+        lines.append("    }")
+    if _post_need("_toLong("):
+        lines.append("")
+        lines.append("    private Long _toLong(Object v) {")
+        lines.append("        if (v == null) return 0L;")
+        lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0L;")
+        lines.append("        return Long.parseLong(_s);")
+        lines.append("    }")
+    if _post_need("_toInteger("):
+        lines.append("")
+        lines.append("    private Integer _toInteger(Object v) {")
+        lines.append("        if (v == null) return 0;")
+        lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0;")
+        lines.append("        return Integer.parseInt(_s);")
+        lines.append("    }")
+    if _post_need("_toDouble("):
+        lines.append("")
+        lines.append("    private Double _toDouble(Object v) {")
+        lines.append("        if (v == null) return 0.0d;")
+        lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0.0d;")
+        lines.append("        return Double.parseDouble(_s);")
+        lines.append("    }")
+    if _post_need("_oracleStrReplace("):
+        lines.append("")
+        lines.append("    private String _oracleStrReplace(Object a0, Object a1, Object a2) {")
+        lines.append("        // Oracle REPLACE：任一实参 NULL → 结果 NULL（String.replace 对 null 抛 NPE）")
+        lines.append("        if (a0 == null || a1 == null || a2 == null) return null;")
+        lines.append("        return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));")
+        lines.append("    }")
 
     for i, method in enumerate(methods):
         if i > 0:
@@ -16377,6 +17900,104 @@ def _java_prune_dead(text: str) -> str:
     return "".join(out)
 
 
+_SV_PARSE_MAP = {
+    "Double.parseDouble": "_toDouble",
+    "Long.parseLong": "_toLong",
+    "Integer.parseInt": "_toInteger",
+}
+
+
+def _rewrite_sv_parse_calls(line: str) -> str:
+    """`X.parseXxx(String.valueOf(e))` → `_toXxx(e)`。
+
+    上流で `String.valueOf(null)`="null" が紛れ込むと parse が
+    NumberFormatException で落ちる（#144 batch8m: fncGetBondYjlx）。
+    `_toXxx` helper は "null"/空文字を 0 に丸める。文字列リテラル内は触らない。
+    """
+    out = []
+    i = 0
+    n = len(line)
+    while i < n:
+        m = None
+        for fn in _SV_PARSE_MAP:
+            j = line.find(fn + "(String.valueOf(", i)
+            if j >= 0 and (m is None or j < m[0]):
+                m = (j, fn)
+        if m is None:
+            out.append(line[i:])
+            break
+        start, fn = m
+        # 文字列リテラル内の出現は触らない（"Double.parseDouble(...)" 等）
+        _in_str = False
+        _esc = False
+        _in_chr = False
+        for _k in range(start):
+            _ch = line[_k]
+            if _in_str:
+                if _esc:
+                    _esc = False
+                elif _ch == "\\":
+                    _esc = True
+                elif _ch == '"':
+                    _in_str = False
+            elif _in_chr:
+                if _esc:
+                    _esc = False
+                elif _ch == "\\":
+                    _esc = True
+                elif _ch == "'":
+                    _in_chr = False
+            elif _ch == '"':
+                _in_str = True
+            elif _ch == "'":
+                _in_chr = True
+        if _in_str:
+            _skip = start + len(fn) + len("(String.valueOf(")
+            out.append(line[i:_skip])
+            i = _skip
+            continue
+        lp = line.index("(", start + len(fn))
+        # 外側呼出の対応閉じ括弧を走査（文字列リテラル考慮）
+        depth = 0
+        j = lp
+        in_str = False
+        esc = False
+        while j < n:
+            ch = line[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if j >= n:
+            out.append(line[i:])
+            break
+        inner = line[lp + 1:j].strip()
+        sv = "String.valueOf("
+        if inner.startswith(sv) and inner.endswith(")") and len(inner) > len(sv):
+            expr = inner[len(sv):-1]
+            # 再帰的にネストも処理（String.valueOf(String.valueOf(x)) 等）
+            expr = _rewrite_sv_parse_calls(expr)
+            out.append(line[i:start])
+            out.append(f"{_SV_PARSE_MAP[fn]}({expr})")
+            i = j + 1
+        else:
+            out.append(line[i:j + 1])
+            i = j + 1
+    return "".join(out)
+
+
 def _format_comment_for_java(comment) -> str:
     """Format a SQL CommentInfo as a Java comment line."""
     text = comment.text
@@ -17011,6 +18632,11 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                             body_lines = body_lines[:i + 1] + _kept
                     _try_start = -1
                     break
+
+    # #144 batch8m: `X.parseXxx(String.valueOf(e))` → `_toXxx(e)` ——
+    # 上流で String.valueOf(null)="null" が紛れ込むと NumberFormatException
+    # で落ちる（fncGetBondYjlx）。helper は "null"/空を 0 に丸める。
+    body_lines = [_rewrite_sv_parse_calls(l) for l in body_lines]
 
     # #144 batch5f: statement-level unreachable cut — the line/brace heuristics
     # above miss nested if/else shapes (e.g. DepositUtil get_section_day_count
@@ -17680,9 +19306,154 @@ def _default_test_value(java_type: str, param_name: str, pkg=None) -> str:
             return "\"20240101\""
         if any(kw in name_lower for kw in ("list", "ids", "task_list", "id_list", "values")):
             return "\"1,2,3\""
-        if any(kw in name_lower for kw in ("flag", "amount", "seqno", "interfaceseq", "operflag", "stepno", "count", "quantity", "qty", "price", "total")):
+        if any(kw in name_lower for kw in ("flag", "amount", "seq", "interfaceseq", "operflag", "stepno", "count", "quantity", "qty", "price", "total", "num", "type", "kind", "status", "freq", "mode")):
             return "\"1\""
     return f"\"test_{param_name}\""
+
+
+def _split_top_commas(s: str) -> list:
+    """Split a SQL fragment on top-level commas (paren/quote aware)."""
+    parts, depth, cur, in_q = [], 0, [], False  # type: ignore[var-annotated]
+    for ch in s:
+        if ch == "'":
+            in_q = not in_q
+        if not in_q:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+            elif ch == ',' and depth == 0:
+                parts.append(''.join(cur).strip())
+                cur = []
+                continue
+        cur.append(ch)
+    if cur:
+        parts.append(''.join(cur).strip())
+    return parts
+
+
+def _param_insert_col_types(proc: ProcedureInfo, schema_map: dict) -> dict:
+    """Map lowercased param name -> SQL column type for params bound
+    positionally in INSERT/UPDATE column lists, so IT arg values can
+    respect the target column's type/width (#144 batch8)."""
+    out: dict = {}
+
+    def _bind(col: str, expr: str, tbl_l: dict):
+        ctype = tbl_l.get(col)
+        if not ctype:
+            return
+        # Bare PL/SQL var in VALUES (e.g. `IN_LEVEL`) — no bind prefix.
+        _bare = re.fullmatch(r'\s*([A-Za-z_]\w*)\s*', expr)
+        if _bare and _bare.group(1).lower() not in ('null', 'true', 'false'):
+            name = _bare.group(1).lower()
+            prev = out.get(name)
+            if prev is None or _sql_type_rank(ctype) > _sql_type_rank(prev):
+                out[name] = ctype
+            return
+        for pm in re.finditer(r'#\{\s*(\w+)|\$\{\s*(\w+)|(?<!:):(\w+)', expr):
+            name = next(g for g in pm.groups() if g).lower()
+            prev = out.get(name)
+            if prev is None or _sql_type_rank(ctype) > _sql_type_rank(prev):
+                out[name] = ctype
+
+    for dml in proc.dml_statements:
+        raw = (getattr(dml, 'raw_sql_for_params', '') or getattr(dml, 'sql_text', '') or '').strip()
+        if not raw:
+            continue
+        m = re.match(r'(?is)insert\s+into\s+(\w+)\s*\(([^)]*)\)\s*values\s*\((.*)\)\s*;?\s*$', raw)
+        if m:
+            tbl = m.group(1).lower()
+            cols = [c.strip().strip('"').lower() for c in m.group(2).split(',')]
+            vals = _split_top_commas(m.group(3))
+            tbl_map = schema_map.get(tbl) or schema_map.get(tbl.upper()) or {}
+            tbl_l = {str(k).lower(): v for k, v in tbl_map.items()}
+            for i, col in enumerate(cols):
+                if i < len(vals):
+                    _bind(col, vals[i], tbl_l)
+            continue
+        # INSERT INTO t (cols) SELECT e1, e2, ... — select list maps positionally
+        m_is = re.match(r'(?is)insert\s+into\s+(\w+)\s*\(([^)]*)\)\s*select\s+(.*)', raw)
+        if m_is:
+            tbl = m_is.group(1).lower()
+            cols = [c.strip().strip('"').lower() for c in m_is.group(2).split(',')]
+            sel = m_is.group(3)
+            depth, cut = 0, len(sel)
+            i2 = 0
+            while i2 < len(sel):
+                ch = sel[i2]
+                if ch == "'":
+                    jj = sel.find("'", i2 + 1)
+                    i2 = len(sel) if jj < 0 else jj + 1
+                    continue
+                if ch == '(':
+                    depth += 1
+                elif ch == ')':
+                    depth -= 1
+                elif depth == 0 and sel[i2:i2 + 5].lower() == ' from':
+                    cut = i2
+                    break
+                i2 += 1
+            svals = _split_top_commas(sel[:cut])
+            tbl_map = schema_map.get(tbl) or schema_map.get(tbl.upper()) or {}
+            tbl_l = {str(k).lower(): v for k, v in tbl_map.items()}
+            for i, col in enumerate(cols):
+                if i < len(svals):
+                    _bind(col, svals[i], tbl_l)
+            continue
+        # UPDATE t SET col = #{p} ... — same width/type constraints apply
+        m_upd = re.match(r'(?is)update\s+(\w+)\s+set\s+(.*?)(?:\s+where\b.*)?$', raw)
+        if m_upd:
+            tbl = m_upd.group(1).lower()
+            tbl_map = schema_map.get(tbl) or schema_map.get(tbl.upper()) or {}
+            tbl_l = {str(k).lower(): v for k, v in tbl_map.items()}
+            for am in re.finditer(
+                    r'([a-zA-Z_]\w*)\s*=\s*(#\{\s*\w+[^}]*\}|\$\{\s*\w+[^}]*\}|:\w+)',
+                    m_upd.group(2)):
+                _bind(am.group(1).lower(), am.group(2), tbl_l)
+    return out
+
+
+def _sql_type_rank(t: str) -> int:
+    """Precedence for a param bound to multiple columns: numeric > temporal >
+    other. A digit literal is safe for every type; 'test_x' is not (#144 batch8)."""
+    tl = (t or "").lower()
+    if re.search(r'\b(bigint|int|integer|numeric|decimal|number|double|float|real|serial)\b', tl):
+        return 2
+    if re.search(r'date|time|interval|timestamp', tl):
+        return 1
+    return 0
+
+
+def _param_compared_col_types(dml_statements, pname: str, col_type_map: dict) -> set:
+    """Collect declared column types that `pname` is compared against in the
+    given DML texts, so String IT args can be coerced to a parseable literal
+    when the target column is numeric/date (#144 batch8)."""
+    _out: set = set()
+    if not pname:
+        return _out
+    _pn = re.escape(pname)
+    # 参数引用有三种形态：#{pX}/${pX}（mybatis）与裸 p_x
+    # （游标/动态 SQL 片段未走参数转换，#144 batch8u）。
+    _pnref = (r'(?:#\{\s*' + _pn + r'\b[^}]*\}?|\$\{' + _pn +
+              r'\b[^}]*\}?|\b' + _pn + r'\b)')
+    for _dml in dml_statements:
+        _st = _dml.sql_text or ''
+        if not _st:
+            continue
+        for _cm in re.finditer(
+                r'([a-zA-Z_]\w*)\s*(?:=|<>|!=|<=|>=|<|>|like)\s*'
+                + _pnref, _st, re.I):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+        for _cm in re.finditer(
+                _pnref + r'\s*(?:=|<>|!=|<=|>=|<|>)\s*([a-zA-Z_]\w*)', _st, re.I):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+        for _cm in re.finditer(
+                r'([a-zA-Z_]\w*)\s+between\s+' + _pnref, _st, re.I | re.S):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+        for _cm in re.finditer(
+                _pnref + r'\s+(?:and|or)\s+([a-zA-Z_]\w*)', _st, re.I | re.S):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+    return _out
 
 
 def _collect_dollar_interpolation_params(proc: ProcedureInfo) -> set:
@@ -19277,7 +21048,9 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
     for seq in sorted(sequences_needed):
         lines.append(f'DROP SEQUENCE IF EXISTS {seq} CASCADE;')
     for seq in sorted(sequences_needed):
-        lines.append(f'CREATE SEQUENCE IF NOT EXISTS {seq} START WITH 1 INCREMENT BY 1;')
+        # openGauss 不支持 CREATE SEQUENCE IF NOT EXISTS（语法错误）；
+        # 前置 DROP SEQUENCE IF EXISTS 已保证幂等。
+        lines.append(f'CREATE SEQUENCE {seq} START WITH 1 INCREMENT BY 1;')
     if sequences_needed:
         lines.append("")
 
@@ -19377,13 +21150,18 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
                     if jt not in dml_tables and re.match(r'^[a-zA-Z_]', jt):
                         dml_tables[jt] = {}
 
-    # Merge DML-inferred tables into schema_map (only tables not already there)
+    # Merge DML-inferred tables into schema_map; for tables already present,
+    # backfill columns referenced by DML but absent from TYPE_OVERRIDES
+    # (#144 batch8: e.g. t.bank_sys_status / t.account_code missing-column errors).
     for tbl in sorted(dml_tables.keys()):
-        if tbl in schema_map:
-            continue
-        if not dml_tables[tbl]:
-            dml_tables[tbl]['id'] = 'BIGSERIAL'
-        schema_map[tbl] = dml_tables[tbl]
+        if tbl not in schema_map:
+            if not dml_tables[tbl]:
+                dml_tables[tbl]['id'] = 'BIGSERIAL'
+            schema_map[tbl] = dml_tables[tbl]
+        else:
+            for col, ctype in dml_tables[tbl].items():
+                if col not in schema_map[tbl]:
+                    schema_map[tbl][col] = ctype
 
     # For tables with only a default 'id' column (from SELECT * FROM tmp_table),
     # try to copy columns from the most-columned table in the same procedure
@@ -19422,6 +21200,140 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
                 for c, t in schema_map[_best_src].items():
                     if c not in schema_map[tbl]:
                         schema_map[tbl][c] = t
+
+    # Scan final mapper SQL for relations the raw-DML regexes miss
+    # (MERGE ... USING (SELECT ...), INSERT..SELECT, EXISTS subqueries,
+    # views like v_*). Missing relations → "relation does not exist";
+    # infer stub columns from alias-qualified refs (#144 batch8).
+    _mapper_blob_parts = []
+    for pkg in packages:
+        for proc in pkg.procedures:
+            for dml in proc.dml_statements:
+                for _t in (getattr(dml, 'sql_text', '') or '',
+                           getattr(dml, 'base_sql', '') or ''):
+                    if _t:
+                        _mapper_blob_parts.append(_t)
+                for _dc in getattr(dml, 'dynamic_conditions', None) or []:
+                    _frag = getattr(_dc, 'sql_fragment', '') or ''
+                    if _frag:
+                        _mapper_blob_parts.append(_frag)
+    if _mapper_blob_parts:
+        _blob = '\n'.join(_mapper_blob_parts)
+        _blob_l = _blob.lower()
+        _kw = {'select', 'values', 'set', 'where', 'on', 'and', 'or', 'not',
+               'using', 'table', 'join', 'inner', 'left', 'right', 'full',
+               'cross', 'union', 'all', 'as', 'when', 'then', 'else', 'end',
+               'exists', 'in', 'between', 'like', 'is', 'null', 'case', 'distinct'}
+        _rel_aliases: dict = {}
+
+        def _add_rel(_rel: str, _al: str, _after: str):
+            if _rel in _kw or '(' in _after[:1]:
+                return
+            _rel_aliases.setdefault(_rel, set()).add(_rel)
+            if _al and _al not in _kw:
+                _rel_aliases[_rel].add(_al)
+
+        for _rm in re.finditer(
+                r'\b(?:from|join|into|update)\s+([a-zA-Z_]\w*)\s*(?:as\s+)?([a-zA-Z_]\w*)?',
+                _blob_l):
+            _add_rel(_rm.group(1), _rm.group(2) or '',
+                     _blob_l[_rm.end():_rm.end() + 1])
+        # Comma-joins: ``from a t, b s`` — the relation regex only sees the
+        # first entry; scan each FROM list up to the next clause keyword.
+        for _part in _mapper_blob_parts:
+            _pl = _part.lower()
+            for _fm in re.finditer(r'\bfrom\b', _pl):
+                _i = _fm.end()
+                _depth = 0
+                while _i < len(_pl):
+                    _ch = _pl[_i]
+                    if _ch == "'":
+                        _j = _pl.find("'", _i + 1)
+                        _i = len(_pl) if _j < 0 else _j + 1
+                        continue
+                    if _ch == '(':
+                        _depth += 1
+                    elif _ch == ')':
+                        _depth -= 1
+                    if _depth == 0 and re.match(
+                            r'\s*(?:where|group\s+by|order\s+by|having|limit'
+                            r'|union|except|intersect)\b', _pl[_i:]):
+                        break
+                    _i += 1
+                _seg = _pl[_fm.end():_i]
+                # Collapse parenthesised subqueries so commas inside them
+                # are not mistaken for comma-join separators.
+                _prev_seg = None
+                while _prev_seg != _seg:
+                    _prev_seg = _seg
+                    _seg = re.sub(r'\([^()]*\)', '()', _seg)
+                for _cm in re.finditer(
+                        r'(?:^|,)\s*([a-zA-Z_]\w*)\s*(?:as\s+)?([a-zA-Z_]\w*)?',
+                        _seg):
+                    _add_rel(_cm.group(1), _cm.group(2) or '',
+                             _seg[_cm.end():_cm.end() + 1])
+        _als_re = {r: '|'.join(re.escape(a) for a in als)
+                   for r, als in _rel_aliases.items()}
+        # INSERT-target / UPDATE-set column lists are attributable to their
+        # relation even when unqualified (INSERT..SELECT has no alias refs).
+        _dml_cols: dict = {}
+        for _im in re.finditer(
+                r'\binsert\s+into\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)', _blob_l):
+            _r = _im.group(1)
+            for _c in _im.group(2).split(','):
+                _c = _c.strip().strip('"')
+                if re.match(r'^[a-zA-Z_]\w*$', _c) and _c not in _kw:
+                    _dml_cols.setdefault(_r, set()).add(_c)
+        for _um in re.finditer(
+                r'\bupdate\s+([a-zA-Z_]\w*)\b(?:\s+(?:as\s+)?[a-zA-Z_]\w*)?'
+                r'\s+set\s+(.*?)(?=\bwhere\b|\breturning\b|$)', _blob_l, re.S):
+            _r = _um.group(1)
+            _seg = _um.group(2)
+            _prev = None
+            while _prev != _seg:
+                _prev = _seg
+                _seg = re.sub(r'\([^()]*\)', '()', _seg)
+            for _am in re.finditer(r'([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)?)\s*(?<![<>=!])=(?![=>])', _seg):
+                _c = _am.group(1).split('.')[-1]
+                if _c not in _kw:
+                    _dml_cols.setdefault(_r, set()).add(_c)
+        for _rel, _als in _rel_aliases.items():
+            _cols: dict = {}
+            for _dc in _dml_cols.get(_rel, ()):
+                _cols.setdefault(_dc, 0)
+            for _al in _als:
+                for _cm in re.finditer(r'\b' + re.escape(_al) + r'\.([a-zA-Z_]\w*)', _blob_l):
+                    _cn = _cm.group(1)
+                    if _cn not in _kw:
+                        _cols.setdefault(_cn, 0)
+                        # numeric context: col compared/arithmetic'd with digits
+                        _ctx = _blob_l[max(0, _cm.start() - 2):_cm.end() + 25]
+                        if re.search(r'(?:>=|<=|<>|=|<|>|\+|-|\*|/)\s*-?\d', _ctx) or \
+                           re.search(r'\bbetween\s+-?\d', _ctx) or \
+                           re.search(r'\d\s*(?:between|in)\b', _ctx):
+                            _cols[_cn] += 1
+            if _rel in schema_map:
+                # backfill columns referenced via alias but absent from DDL
+                for _cn, _num_hits in _cols.items():
+                    if _cn not in schema_map[_rel]:
+                        schema_map[_rel][_cn] = 'NUMERIC' if _num_hits else 'TEXT'
+                continue
+            if not _cols:
+                _cols['id'] = 'BIGSERIAL'
+            _new = {}
+            for _cn, _num_hits in _cols.items():
+                if _num_hits and _cn != 'id':
+                    # numeric only if never compared to a quoted literal
+                    _q = re.search(r"'[^']*'\s*(?:=|<>|<|>|like)\s*(?:" +
+                                   _als_re[_rel] +
+                                   r')\.' + re.escape(_cn) + r'\b|' +
+                                   r'\b(?:' + _als_re[_rel] +
+                                   r')\.' + re.escape(_cn) + r'\s*(?:=|<>|<|>|like)\s*\'',
+                                   _blob_l)
+                    _new[_cn] = 'TEXT' if _q else 'NUMERIC'
+                else:
+                    _new[_cn] = 'TEXT'
+            schema_map[_rel] = _new
 
     _SYSTEM_OBJECTS = {'sys_dummy', 'dual', 'pg_class', 'pg_namespace', 'pg_attribute', 'pg_type',
                         'pg_proc', 'pg_views', 'pg_tables', 'pg_sequences', 'pg_database',
@@ -19488,7 +21400,9 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
         for col, sql_type in sorted(columns.items()):
             sql_stripped = sql_type.strip()
             col_lower = col.lower()
-            if col_lower.startswith("constraint") or col_lower.startswith("check") or col_lower.startswith("primary") or col_lower.startswith("foreign") or col_lower.startswith("unique") or col_lower.startswith("index") or col_lower == "like":
+            # Exact keyword match only: startswith() dropped legit columns
+            # like index_id / check_state / checker_aas / primary_key (#144).
+            if col_lower in ("constraint", "check", "primary", "foreign", "unique", "index", "like"):
                 continue
             if "GENERATED ALWAYS" in sql_stripped.upper():
                 continue
@@ -19499,6 +21413,7 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
                 effective_type = "BIGSERIAL"
             effective_type = re.sub(r'\bvarchar2\b', 'varchar', effective_type, flags=re.IGNORECASE)
             effective_type = re.sub(r'\bNUMBER\b', 'NUMERIC', effective_type, flags=re.IGNORECASE)
+            effective_type = re.sub(r'\bxmltype\b', 'xml', effective_type, flags=re.IGNORECASE)
             m_width = re.match(r'varchar\((\d+)\)', effective_type, re.IGNORECASE)
             if m_width and int(m_width.group(1)) > 8000:
                 effective_type = "TEXT"
@@ -19643,6 +21558,93 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
         for func_sql in standalone_funcs:
             func_lines.append(func_sql)
             func_lines.append("//")
+    # Oracle XML helpers have no openGauss counterpart; provide text shims
+    # when mapper SQL uses them (#144 batch8).
+    _need_shims = set()
+    for _pkg in packages:
+        for _proc in getattr(_pkg, 'procedures', []) or []:
+            for _dml in getattr(_proc, 'dml_statements', []) or []:
+                _parts = [_dml.sql_text or '', getattr(_dml, 'base_sql', '') or '']
+                _parts += [getattr(_dc, 'sql_fragment', '') or ''
+                           for _dc in (getattr(_dml, 'dynamic_conditions', None) or [])]
+                _st = '\n'.join(_parts)
+                for _fn in ('extractvalue', 'xmltype', 'extractxml',
+                            'getstringval', 'get_secu_factor', 'unnest_table'):
+                    if re.search(_fn + r'\s*\(', _st, re.IGNORECASE):
+                        _need_shims.add(_fn)
+    # Package functions invoked unqualified inside mapper SQL have no DB
+    # counterpart — emit minimal stubs (#144 batch8).
+    if 'getstringval' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION getstringval(p_xml text)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        # @Sql(separator="//") は文単位で分割する —— overload 間にも `//` が
+        # 必要。無いと 2 文が 1 prepared statement になり「cannot insert
+        # multiple commands」で shim 全体が適用されない（#144 batch8m）。
+        func_lines.append("//")
+        # xml-typed arguments do not implicitly cast to text (#144 batch8).
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION getstringval(p_xml xml)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml::text;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'unnest_table' in _need_shims:
+        # Oracle nested-table unnest over a Map-bound hstore: element values
+        # live under numeric-string keys plus a 'count' bookkeeping key
+        # (#144 batch8).
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION unnest_table(p_map hstore)\n"
+            "RETURNS SETOF text AS $$\n"
+            "  SELECT e.value FROM each(p_map) AS e\n"
+            "  WHERE e.key <> 'count';\n"
+            "$$ LANGUAGE sql STABLE;")
+        func_lines.append("//")
+    if 'get_secu_factor' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION get_secu_factor(p_security_id text, p_date text)\n"
+            "RETURNS numeric AS $$\n"
+            "BEGIN\n"
+            "  RETURN 1;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'extractvalue' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION extractvalue(p_xml text, p_path text)\n"
+            "RETURNS text AS $$\n"
+            "DECLARE v_res text;\n"
+            "BEGIN\n"
+            "  SELECT (xpath('string(/' || p_path || ')', p_xml::xml))[1] INTO v_res;\n"
+            "  RETURN v_res;\n"
+            "EXCEPTION WHEN OTHERS THEN RETURN NULL;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'xmltype' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION xmltype(p_xml text)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'extractxml' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION extractxml(p_xml text, p_path text)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
     if func_lines:
         _write_source_file(res_dir / "itest-functions.sql", "\n".join(func_lines))
     else:
@@ -19780,42 +21782,139 @@ def _convert_oracle_func_to_pg(func_sql: str) -> str:
     return inner
 
 
+def _oracle_stub_pg_type(t: str) -> str:
+    tl = (t or "").strip().lower()
+    if tl.startswith(("varchar", "nvarchar", "char", "nchar", "clob", "nclob", "long")):
+        return "text"
+    if tl.startswith(("number", "numeric", "decimal", "dec", "int", "smallint",
+                      "bigint", "float", "double", "real", "binary_")):
+        return "numeric"
+    # dates/timestamps/unknown → text (call sites overwhelmingly pass strings)
+    return "text"
+
+
+def _oracle_func_stub_sql(raw: str):
+    """Signature-preserving stub for an Oracle FUNCTION that the body converter
+    cannot translate. Returns None for non-scalar (TABLE/record) returns."""
+    hdr = re.match(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([^\s(]+)(\s*\()?',
+        raw, re.IGNORECASE | re.DOTALL)
+    if not hdr:
+        return None
+    name = hdr.group(1).split('.')[-1]
+    rest = raw[hdr.end():]
+    params = []
+    if hdr.group(2):
+        depth, idx = 1, 0
+        while idx < len(rest) and depth > 0:
+            if rest[idx] == '(':
+                depth += 1
+            elif rest[idx] == ')':
+                depth -= 1
+            idx += 1
+        params_str = rest[:idx].rstrip(')')
+        rest = rest[idx:]
+    else:
+        params_str = ""
+    for a in _split_sql_call_args(params_str):
+        a = a.strip()
+        if not a:
+            continue
+        a = re.sub(r'^(?:IN\s+OUT|IN|OUT)\s+', '', a, flags=re.IGNORECASE)
+        pm = re.match(r'([A-Za-z_]\w*)\s+(.+)$', a, re.DOTALL)
+        if not pm:
+            continue
+        pname, spec = pm.group(1), pm.group(2)
+        has_def = bool(re.search(r'\bDEFAULT\b', spec, re.IGNORECASE))
+        spec = re.sub(r'\bDEFAULT\b.*$', '', spec, flags=re.IGNORECASE | re.DOTALL)
+        spec = re.sub(r'%\w+', '', spec).strip()
+        first_tok = spec.split()[0] if spec.split() else "text"
+        ptype = _oracle_stub_pg_type(first_tok)
+        params.append(f"{pname} {ptype}" + (" DEFAULT NULL" if has_def else ""))
+    rm = re.search(r'\bRETURN\s+(.+?)\s+(?:IS|AS)\b', rest, re.IGNORECASE | re.DOTALL)
+    if not rm:
+        return None
+    ret = rm.group(1).strip()
+    if re.match(r'(?i)^TABLE\b', ret):
+        return None
+    ret_pg = _oracle_stub_pg_type(ret.split()[0] if ret.split() else "text")
+    plist = ", ".join(params)
+    return (f"CREATE OR REPLACE FUNCTION {name}({plist})\n"
+            f"RETURNS {ret_pg} AS $$\n"
+            "BEGIN\n"
+            "  RETURN NULL;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+
+
+def _pg_func_needs_stub(pg: str) -> bool:
+    """Heuristic: the shallow Oracle→plpgsql conversion left constructs that are
+    invalid in openGauss, so a signature stub is safer than a broken body."""
+    if not pg or pg.startswith("--"):
+        return False
+    up = pg.upper()
+    if "%TYPE" in up or "%ROWTYPE" in up:
+        return True
+    if re.search(r'\bVARCHAR2\b|\bNUMBER\s*\(|\bINTERVALTONUM\b|\bCONNECT\s+BY\b',
+                 pg, re.IGNORECASE):
+        return True
+    hdr = pg[:pg.find("AS $$")] if "AS $$" in pg else pg[:800]
+    if re.search(r'\b(?:IN|OUT|IN\s+OUT)\s+(?:VARCHAR2?|NVARCHAR2?|NUMBER|NUMERIC|'
+                 r'CHAR|NCHAR|DATE|TIMESTAMP|INTEGER|INT|CLOB|LONG)\b',
+                 hdr, re.IGNORECASE):
+        return True
+    return pg.count("(") != pg.count(")")
+
+
 def _extract_standalone_functions_sql(packages: list) -> list:
     source_files_seen = set()
     func_blocks = []
 
+    # Collect every procedure source path first: multiple FUNCTION files can
+    # merge into one package (e.g. schema-qualified BIGFUND.* functions), so
+    # scanning only procedures[0] would miss the rest (#144 batch8).
+    all_source_paths = []
     for pkg in packages:
-        full_path = ''
-        if pkg.procedures:
-            full_path = getattr(pkg.procedures[0], '_source_path', '')
-        if not full_path:
-            continue
-        if full_path in source_files_seen:
-            continue
-        source_files_seen.add(full_path)
+        for proc in getattr(pkg, 'procedures', []) or []:
+            full_path = getattr(proc, '_source_path', '')
+            if full_path and full_path not in source_files_seen:
+                source_files_seen.add(full_path)
+                all_source_paths.append(full_path)
 
+    for full_path in all_source_paths:
         if not os.path.isfile(full_path):
             continue
 
         with open(full_path, 'r', encoding='utf-8', errors='replace') as f:
             content = f.read()
 
-        for m in re.finditer(
-            r'(CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+.*?END\s*;\s*/)',
-            content, re.IGNORECASE | re.DOTALL
-        ):
-            raw = m.group(1)
+        # Some extracted FUNCTION files omit the trailing '/' statement
+        # terminator, so anchor each block on the next CREATE or EOF and take
+        # the last `END ;` inside the chunk (#144 batch8).
+        _starts = [m.start() for m in re.finditer(
+            r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+', content, re.IGNORECASE)]
+        for _si, _st in enumerate(_starts):
+            _en = _starts[_si + 1] if _si + 1 < len(_starts) else len(content)
+            _chunk = content[_st:_en]
+            _tail = re.search(r'END\s*;\s*(?:/\s*)?$', _chunk, re.IGNORECASE)
+            if not _tail:
+                continue
+            raw = _chunk[:_tail.end()].strip()
             upper = raw.upper()
             if any(t in upper for t in ['VARCHAR2_ARRAY', 'VARCHAR_ARRAY', 'VARRAY', 'TABLE OF']):
                 continue
             if re.search(r'\bCOMMIT\s*;', upper):
                 continue
             pg_func = _convert_oracle_func_to_pg(raw)
-            if pg_func and not pg_func.startswith('--'):
-                pg_upper = pg_func.upper()
-                if 'TYPE ' in pg_upper and 'IS RECORD' in pg_upper:
-                    continue
-                func_blocks.append(pg_func)
+            _rectype = bool(pg_func and not pg_func.startswith("--") and
+                            'TYPE ' in pg_func.upper() and 'IS RECORD' in pg_func.upper())
+            if (not pg_func or pg_func.startswith("--") or _rectype or
+                    _pg_func_needs_stub(pg_func)):
+                stub = _oracle_func_stub_sql(raw)
+                if stub:
+                    func_blocks.append(stub)
+                continue
+            func_blocks.append(_rewrite_pkg_sql_funcs(pg_func))
 
     return func_blocks
 
@@ -19874,8 +21973,14 @@ def _itest_extract_table_from_insert(sql: str) -> str:
 
 
 def _itest_extract_table_from_update_delete(sql: str) -> str:
-    m = re.search(r'\b(?:update|delete\s+from?)\s+(?:\w+\.)?(\w+)', sql, re.IGNORECASE)
-    return m.group(1).lower() if m else ""
+    # UPDATE needs the SET keyword after the table name — otherwise MERGE's
+    # "when matched then update set ..." yields the bogus table "set".
+    m = re.search(r'\bupdate\s+(?:\w+\.)?(\w+)\s+set\b', sql, re.IGNORECASE) or \
+        re.search(r'\bdelete\s+from\s+(?:\w+\.)?(\w+)', sql, re.IGNORECASE)
+    if not m:
+        return ""
+    tbl = m.group(1).lower()
+    return "" if tbl in ('set', 'where', 'into', 'values', 'select') else tbl
 
 
 def _itest_extract_join_tables(sql: str) -> list:
@@ -19894,22 +21999,66 @@ def _param_java_type(proc, param_name: str) -> str:
     return "String"
 
 
-def _itest_sql_value(java_value: str, sql_type: str) -> str:
-    """Convert a Java test expression to a SQL literal for fixture INSERT."""
+def _itest_sql_value(java_value: str, sql_type: str):
+    """Convert a Java test expression to a SQL literal for fixture INSERT.
+
+    Returns None when the Java expression has no faithful SQL literal
+    (record-type constructor dumps, ``new X(...)``, field-init blocks), so the
+    caller can fall back to a type-driven generated value (#144 batch8).
+    """
     v = java_value.strip()
     m = re.match(r'^"(.*)"$', v)
     if m:
-        return f"'{m.group(1)}'"
-    m = re.match(r'java\.sql\.Date\.valueOf\("([^"]*)"\)', v)
-    if m:
-        return f"'{m.group(1)}'"
-    m = re.match(r'java\.sql\.Timestamp\.valueOf\("([^"]*)"\)', v)
-    if m:
-        return f"'{m.group(1)}'"
-    m = re.match(r'new java\.math\.BigDecimal\("([^"]*)"\)', v)
-    if m:
-        return m.group(1)
-    return v
+        cand = f"'{m.group(1)}'"
+    else:
+        m = re.match(r'java\.sql\.Date\.valueOf\("([^"]*)"\)', v)
+        if m:
+            cand = f"'{m.group(1)}'"
+        else:
+            m = re.match(r'java\.sql\.Timestamp\.valueOf\("([^"]*)"\)', v)
+            if m:
+                cand = f"'{m.group(1)}'"
+            else:
+                m = re.match(r'new java\.math\.BigDecimal\("([^"]*)"\)', v)
+                if m:
+                    cand = m.group(1)
+                else:
+                    cand = v
+    # Java constructor / anonymous-class / field-init expressions are not SQL.
+    if re.search(r'\bnew\s+[\w.]+\s*\(', cand) or '{' in cand or re.search(r'\w\s*=\s*"', cand):
+        return None
+    lt = (sql_type or "").lower()
+    # Java Long literal suffix (100L) is not valid SQL.
+    _lm_l = re.match(r'^(-?\d+)[lL]$', cand)
+    if _lm_l:
+        cand = _lm_l.group(1)
+    _is_num_ctx = any(t in lt for t in ("numeric", "decimal", "number", "float", "double", "real")) or re.search(r'\bint\d*\b|bigint|smallint', lt)
+    # Bare numeric literal into a string column needs quotes (no implicit
+    # int->varchar assignment cast in openGauss).
+    if not _is_num_ctx and re.match(r'^-?\d+(\.\d+)?$', cand):
+        cand = f"'{cand}'"
+    if _is_num_ctx:
+        if not re.match(r'^-?\d+(\.\d+)?$', cand):
+            return None
+        # numeric(p[,s]) precision: reject literals that overflow so the
+        # caller falls back to a precision-filling generated value.
+        _nm = re.match(r'(?:numeric|decimal|number)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)', lt)
+        if _nm and '.' not in cand:
+            _p, _s = int(_nm.group(1)), int(_nm.group(2) or "0")
+            _intd = len(cand.lstrip('-').lstrip('0') or '0')
+            if _intd > max(_p - _s, 0):
+                return None
+    if "date" in lt or "time" in lt or "interval" in lt:
+        if not re.match(r"^'\d{4}-\d{2}-\d{2}", cand):
+            return None
+    # Respect varchar(N)/char(N) width: param-derived literals like
+    # 'test_pIFundCode' overflow narrow stub columns (#144 batch8).
+    _lm = re.match(r'(?:varchar2?|character\s+varying|char|character)\s*\(\s*(\d+)\s*\)', lt)
+    if _lm and len(cand) >= 2 and cand.startswith("'") and cand.endswith("'"):
+        _ml = int(_lm.group(1))
+        if len(cand) - 2 > _ml:
+            cand = "'" + cand[1:-1][:_ml] + "'"
+    return cand
 
 
 def _itest_generate_test_value(col_name: str, sql_type: str) -> str:
@@ -19929,10 +22078,11 @@ def _itest_generate_test_value(col_name: str, sql_type: str) -> str:
         if _m:
             _precision = int(_m.group(1))
             _scale = int(_m.group(2) or "0")
-            _int_digits = _precision - _scale
-            if _int_digits <= 1:
-                # e.g., numeric(5,4) → max 9.9999
-                return f"{'9.' + '9' * _scale}" if _scale > 0 else "9"
+            _int_digits = max(_precision - _scale, 0)
+            # Fill every allowed digit: numeric(2,0) -> 99, numeric(5,4) -> 9.9999
+            _int_part = '9' * _int_digits if _int_digits else '0'
+            _frac = ('.' + '9' * _scale) if _scale else ''
+            return _int_part + _frac
         return "99.99"
     if "timestamp" in lower_type:
         return "'2024-01-01 00:00:00'"
@@ -20205,10 +22355,14 @@ def _itest_write_fixtures(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo
     fk_parents = _collect_fk_parents()
     topo = _topo_order_tables(list(test_data.keys()), fk_parents)
     for table in reversed(topo):
+        if table.lower() == "sys_dummy":
+            continue  # Oracle dummy view — not a fixture table (#144 batch8)
         lines.append(f"DELETE FROM {table};")
     _skip_prefixes = ("constraint", "check", "primary", "foreign", "unique", "index", "like")
     bindings = bindings or {}
     for table in topo:
+        if table.lower() == "sys_dummy":
+            continue
         columns = test_data.get(table)
         if not columns:
             continue
@@ -20230,9 +22384,16 @@ def _itest_write_fixtures(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo
             if bound_param and proc is not None:
                 _pt = _param_java_type(proc, bound_param)
                 _pv = _default_test_value(_pt, bound_param, pkg=pkg)
-                values.append(_itest_sql_value(str(_pv), sql_type))
+                _sv = _itest_sql_value(str(_pv), sql_type)
+                values.append(_sv if _sv is not None else _itest_generate_test_value(col, sql_type))
             elif _lit is not None:
-                values.append(_lit)
+                _lt = (sql_type or "").lower()
+                _lit_ok = True
+                if any(t in _lt for t in ("numeric", "decimal", "number", "float", "double", "real")) or re.search(r'\bint\d*\b|bigint|smallint', _lt):
+                    _lit_ok = bool(re.match(r"^-?\d+(\.\d+)?$", _lit.strip().strip("'")))
+                elif "date" in _lt or "time" in _lt or "interval" in _lt:
+                    _lit_ok = bool(re.match(r"^'\d{4}-\d{2}-\d{2}", _lit.strip()))
+                values.append(_lit if _lit_ok else _itest_generate_test_value(col, sql_type))
             else:
                 values.append(_itest_generate_test_value(col, sql_type))
         cols_str = ", ".join(col_names)
@@ -20251,6 +22412,8 @@ def _itest_write_fixtures(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo
 def _itest_write_dml_cleanup(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo, dml_tables: set) -> str:
     lines = []
     for t in sorted(dml_tables):
+        if t.lower() == "sys_dummy":
+            continue  # Oracle dummy view — DELETE is not allowed (#144 batch8)
         lines.append(f"DELETE FROM {t};")
     if not lines:
         return ""
@@ -20327,8 +22490,56 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         target_jp = _pkg_java_package(_all_pkgs[pkg_name]) if pkg_name in _all_pkgs else BASE_PACKAGE
         imports.add(f"import {target_jp}.service.{svc_class_inj};")
 
+    # 全 schema 最小 varchar/char 宽度：参数值经跨包调用流入未知 INSERT
+    # 目标列时（ServiceCall 不记录实参），test_* 兜底字面量截到
+    # max(该宽度, 8)（下限保证 substr(x,1,len-2) 类长度运算不崩，#144
+    # batch8u AasNominal pIOperator→varchar(9) / batch8w substr 回归）。
+    _min_varchar: Optional[int] = None
+    for _tbl_cols in (schema_map or {}).values():
+        for _ct in _tbl_cols.values():
+            _vm = re.match(r'(?:varchar2?|character\s+varying|char|character)\s*\(\s*(\d+)\s*\)',
+                           str(_ct).lower())
+            if _vm:
+                _w = int(_vm.group(1))
+                _min_varchar = _w if _min_varchar is None else min(_min_varchar, _w)
+
     test_methods = []
     seen_method_names: dict = {}
+    # Merge INSERT/UPDATE-bound param→column types across ALL procs in the
+    # package once: a proc's IN param often flows into a sibling proc's DML
+    # under the same name (e.g. logging procs), so width limits apply
+    # transitively (#144 batch8).
+    _pkg_param_col_types: dict = {}
+    for _sp in pkg.procedures:
+        for _pn, _pt in _param_insert_col_types(_sp, schema_map).items():
+            _prev = _pkg_param_col_types.get(_pn)
+            if _prev is None or _sql_type_rank(str(_pt)) > _sql_type_rank(str(_prev)):
+                _pkg_param_col_types[_pn] = _pt
+    # Column → declared SQL types across the IT schema, for detecting
+    # String params bound into numeric/date comparisons (#144 batch8).
+    _col_type_map: dict = {}
+    for _tt, _cc in (schema_map or {}).items():
+        for _cn, _ct in _cc.items():
+            _col_type_map.setdefault(str(_cn).lower(), set()).add(str(_ct).lower())
+    # 跨 proc 合并比较列类型：调用方 IN 参数常透传给同包兄弟过程的同名
+    # 参数（proc_in_out_update_bank_status.p_i_step_code →
+    # proc_after_approval 的 invest_step_code numeric 比较，#144 batch8u）。
+    _pkg_cmp_col_types: dict = {}
+    _proc_cmp_col_types: dict = {}
+    for _sp in pkg.procedures:
+        _own: dict = {}
+        for _pp in _sp.parameters:
+            if _pp.is_out:
+                continue
+            _cts = _param_compared_col_types(
+                _sp.dml_statements, _pp.java_name or "", _col_type_map)
+            _cts |= _param_compared_col_types(
+                _sp.dml_statements, _pp.name or "", _col_type_map)
+            for _key in ((_pp.java_name or "").lower(), (_pp.name or "").lower()):
+                if _key:
+                    _own[_key] = _own.get(_key, set()) | _cts
+                    _pkg_cmp_col_types[_key] = _pkg_cmp_col_types.get(_key, set()) | _cts
+        _proc_cmp_col_types[id(_sp)] = _own
     for proc in pkg.procedures:
         method_name = java_method_name(proc.proc_name)
         in_params = [p for p in proc.parameters if not p.is_out]
@@ -20341,6 +22552,7 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
                 _numeric_string_params.add(ref.lower())
 
         _dollar_params = _collect_dollar_interpolation_params(proc)
+        _param_col_types = _pkg_param_col_types
 
         param_values = []
         param_args = []
@@ -20348,6 +22560,79 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
             val = _default_test_value(p.java_type, p.java_name, pkg=pkg)
             if p.java_type == "String" and (p.name.lower() in _numeric_string_params or p.java_name.lower() in _numeric_string_params):
                 val = '"1"'
+            _pc_type = _param_col_types.get(p.java_name.lower()) or _param_col_types.get(p.name.lower())
+            _width_cap: Optional[int] = None
+            def _note_width(_ty) -> None:
+                nonlocal _width_cap
+                _wm = re.search(r'(?:varchar2?|character\s+varying|char|character)\s*\(\s*(\d+)\s*\)', str(_ty).lower())
+                if _wm:
+                    _w = int(_wm.group(1))
+                    _width_cap = _w if _width_cap is None else min(_width_cap, _w)
+            if _pc_type:
+                _note_width(_pc_type)
+            if p.java_type == "String" and _pc_type:
+                _lt = str(_pc_type).lower()
+                if re.search(r'\b(bigint|int|integer|numeric|decimal|number|double|float|real|serial)\b', _lt):
+                    val = '"1"'
+                elif re.search(r'date|time|interval|timestamp', _lt):
+                    val = '"20240101"'
+                elif val.startswith('"') and val.endswith('"'):
+                    _mlen = re.search(r'\(\s*(\d+)\s*\)', _lt)
+                    # Date-shaped literals are exempt: truncating "20240101"
+                    # yields an invalid date that crashes LocalDate.parse
+                    # before any SQL runs (#144 batch8w Bigfund
+                    # fncGetBondYjlx).
+                    if _mlen and not re.fullmatch(r'\d{8}|\d{4}-\d{2}-\d{2}', val[1:-1]):
+                        _inner = val[1:-1]
+                        if len(_inner) > int(_mlen.group(1)):
+                            val = '"' + _inner[:int(_mlen.group(1))] + '"'
+            elif _pc_type:
+                # numeric(p[,s]) columns reject literals with more integer
+                # digits than p-s allows (send_receive numeric(1,0) ← 100L
+                # family, #144 batch8).
+                _nm = re.match(r'(?i)(?:numeric|decimal|number)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)', str(_pc_type))
+                if _nm:
+                    _int_digits = int(_nm.group(1)) - int(_nm.group(2) or 0)
+                    _mv = re.fullmatch(r'(-?\d+)(L|l)?', val.strip())
+                    if _mv and _int_digits >= 0 and len(_mv.group(1).lstrip('-')) > _int_digits:
+                        val = ('-1' if _mv.group(1).startswith('-') else '1') + (_mv.group(2) or '')
+            if p.java_type == "String":
+                # "20240101" parses as numeric AND date AND text — safe for
+                # any non-string column comparison context (#144 batch8).
+                # Width caps use only THIS proc's compared types: a sibling
+                # proc comparing the same-named param to a narrow column
+                # (yyyymm varchar(6)) must not truncate this proc's date
+                # literal ("20240101"→"202401" broke LocalDate.parse,
+                # #144 batch8w Bigfund fncGetBondYjlx).
+                _cmp_own = (_proc_cmp_col_types.get(id(proc), {}).get(p.java_name.lower(), set()) |
+                            _proc_cmp_col_types.get(id(proc), {}).get((p.name or "").lower(), set()))
+                _cmp_types = (_pkg_cmp_col_types.get(p.java_name.lower(), set()) |
+                              _pkg_cmp_col_types.get((p.name or "").lower(), set()))
+                for _ty in _cmp_own:
+                    _note_width(_ty)
+                if any(not re.search(r'varchar|char|text|json|uuid|xml|bool|name|code|id\b', _ty)
+                       for _ty in _cmp_types):
+                    val = '"20240101"'
+            # Hard width cap wins over every heuristic above: an over-long
+            # literal always errors, a short one may merely miss rows.
+            # Date-shaped literals are exempt: truncating "20240101" yields
+            # an invalid date that crashes LocalDate.parse before any SQL
+            # runs (#144 batch8w Bigfund fncGetBondYjlx).
+            if p.java_type == "String" and _width_cap is not None and \
+                    val.startswith('"') and val.endswith('"') and \
+                    not re.fullmatch(r'\d{8}|\d{4}-\d{2}-\d{2}', val[1:-1]) and \
+                    len(val) - 2 > _width_cap:
+                val = '"' + val[1:-1][:_width_cap] + '"'
+            # Clamp to max(schema-min varchar, 8): the floor keeps values
+            # long enough for proc-side length arithmetic (substr(x,1,len-2)
+            # crashed on "t", #144 batch8w RptAddedFuncStandstill), while 8
+            # still fits the narrowest observed cross-package target
+            # (varchar(9)). Evidence-based caps above already handle known
+            # narrow bindings; this covers unknown cross-package flows.
+            if p.java_type == "String" and _min_varchar is not None and \
+                    val.startswith('"test') and val.endswith('"') and \
+                    len(val) - 2 > max(_min_varchar, 8):
+                val = '"' + val[1:-1][:max(_min_varchar, 8)] + '"'
             if p.java_type == "String" and (p.java_name.lower() in _dollar_params or p.name.lower() in _dollar_params):
                 val = _itest_dollar_param_value(p.java_name)
             decl_type = p.java_type

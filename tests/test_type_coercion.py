@@ -160,16 +160,21 @@ class TestCoerceTypeString:
         assert fg._coerce_type("rateVar", "Double", "String") == "String.valueOf(rateVar)"
 
     def test_string_to_integer(self):
-        assert fg._coerce_type("sVar", "String", "Integer") == "Integer.parseInt(sVar)"
+        # Non-literal exprs route through the null/"null"-safe helper (#144).
+        assert fg._coerce_type("sVar", "String", "Integer") == "_toInteger(sVar)"
+        assert fg._coerce_type('"100"', "String", "Integer") == 'Integer.parseInt("100")'
 
     def test_string_to_long(self):
-        assert fg._coerce_type("sVar", "String", "Long") == "Long.parseLong(sVar)"
+        assert fg._coerce_type("sVar", "String", "Long") == "_toLong(sVar)"
+        assert fg._coerce_type('"100"', "String", "Long") == 'Long.parseLong("100")'
 
     def test_string_to_bigdecimal(self):
-        assert fg._coerce_type("sVar", "String", "java.math.BigDecimal") == "new java.math.BigDecimal(sVar)"
+        assert fg._coerce_type("sVar", "String", "java.math.BigDecimal") == "_toBigDecimal(sVar)"
+        assert fg._coerce_type('"1.5"', "String", "java.math.BigDecimal") == 'new java.math.BigDecimal("1.5")'
 
     def test_string_to_double(self):
-        assert fg._coerce_type("sVar", "String", "Double") == "Double.parseDouble(sVar)"
+        assert fg._coerce_type("sVar", "String", "Double") == "_toDouble(sVar)"
+        assert fg._coerce_type('"1.5"', "String", "Double") == 'Double.parseDouble("1.5")'
 
 
 class TestCoerceTypeBoolean:
@@ -257,15 +262,15 @@ class TestAssignmentTypeCoercion:
             f"Expected String.valueOf() coercion, got: {proc.java_logic_lines}"
 
     def test_assign_string_to_integer_var(self):
-        """v_int := v_str -> v_int = Integer.parseInt(vStr)"""
+        """v_int := v_str -> v_int = _toInteger(vStr) (null-safe helper, #144)"""
         proc = self._make_proc(local_vars={"v_str": "String", "v_int": "Integer"})
         assign_data = {
             "target": {"PlVariable": ["v_int"]},
             "expression": {"PlVariable": ["v_str"]},
         }
         fg._process_assignment(assign_data, proc, {})
-        assert any("Integer.parseInt(" in line for line in proc.java_logic_lines), \
-            f"Expected Integer.parseInt() coercion, got: {proc.java_logic_lines}"
+        assert any("_toInteger(" in line for line in proc.java_logic_lines), \
+            f"Expected _toInteger() coercion, got: {proc.java_logic_lines}"
 
     def test_assign_long_to_integer_var(self):
         """v_int := v_long -> v_int = vLong.intValue()"""

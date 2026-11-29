@@ -16,6 +16,24 @@ public class Issue144ComparetoNumService {
     public Issue144ComparetoNumService(Issue144ComparetoNumMapper issue144ComparetoNumMapper) {
         this.issue144ComparetoNumMapper = issue144ComparetoNumMapper;
     }
+
+    private java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
+
+    private Long _toLong(Object v) {
+        if (v == null) return 0L;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        return Long.parseLong(_s);
+    }
     // Source: issue_144_compareto_num.prc_compareto_num (PROCEDURE) — issue_144_compareto_num.sql:12-58
     public void prcComparetoNum() {
         java.math.BigDecimal vBd = java.math.BigDecimal.ZERO;
@@ -31,19 +49,19 @@ public class Issue144ComparetoNumService {
         if (new java.math.BigDecimal("0.5").compareTo(vBd) < 0) {
             vFlag = true;
         }
-        if (vBd.compareTo(new java.math.BigDecimal(vTxt)) >= 0) {
+        if (vBd.compareTo(_toBigDecimal(vTxt)) >= 0) {
             vFlag = true;
         }
-        if (Long.parseLong(vTxt) > vNum) {
+        if (_toLong(vTxt) > vNum) {
             vFlag = true;
         }
-        if (vNum < Long.parseLong(vTxt)) {
+        if (vNum < _toLong(vTxt)) {
             vFlag = true;
         }
-        if (Long.parseLong(vTxt) == vNum) {
+        if (_toLong(vTxt) == vNum) {
             vFlag = true;
         }
-        if (vNum != Long.parseLong(vTxt)) {
+        if (vNum != _toLong(vTxt)) {
             vFlag = true;
         }
         if (new java.math.BigDecimal(vTxt).compareTo(new java.math.BigDecimal("3")) >= 0) {

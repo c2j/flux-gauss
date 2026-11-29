@@ -23,6 +23,14 @@ public class GaussCompleteExamplesService {
     public GaussCompleteExamplesService(GaussCompleteExamplesMapper gaussCompleteExamplesMapper) {
         this.gaussCompleteExamplesMapper = gaussCompleteExamplesMapper;
     }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        return Integer.parseInt(_s);
+    }
     // Source: string_split (FUNCTION) — gauss_complete_examples.sql:5-31
     public List<String> stringSplit(String pString, String pDelimiter) {
         Integer vStart = Integer.valueOf(1);
@@ -79,11 +87,11 @@ public class GaussCompleteExamplesService {
             _row = gaussCompleteExamplesMapper.insertBatchLog(vLogId);
             if (_row == null) _row = java.util.Collections.emptyMap();
             _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
-            vLogId = (_row.get("batch_id") != null ? (_row.get("batch_id") instanceof Number ? ((Number) _row.get("batch_id")).intValue() : Integer.parseInt(String.valueOf(_row.get("batch_id")))) : 0);
+            vLogId = (_row.get("batch_id") != null ? (_row.get("batch_id") instanceof Number ? ((Number) _row.get("batch_id")).intValue() : _toInteger(_row.get("batch_id"))) : 0);
             List<Map<String, Object>> vEmpList = gaussCompleteExamplesMapper.selectProcSyncEmployeeBonus();
             for (Map<String, Object> vEmp : vEmpList) {
                 try {
-                    vBonusRate = new java.math.BigDecimal(String.valueOf(this.funcGetBonusRate((vEmp.get("department_id") == null ? null : Integer.parseInt(String.valueOf(vEmp.get("department_id"))))) != null ? this.funcGetBonusRate((vEmp.get("department_id") == null ? null : Integer.parseInt(String.valueOf(vEmp.get("department_id"))))) : 0));
+                    vBonusRate = new java.math.BigDecimal(String.valueOf(this.funcGetBonusRate((vEmp.get("department_id") == null ? null : _toInteger(vEmp.get("department_id")))) != null ? this.funcGetBonusRate((vEmp.get("department_id") == null ? null : _toInteger(vEmp.get("department_id")))) : 0));
                     vBonusAmt = (java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()).multiply(vBonusRate)).setScale((int)(2), java.math.RoundingMode.HALF_UP);
                     vMaxBonus = java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()).multiply(java.math.BigDecimal.valueOf(12)).multiply(java.math.BigDecimal.valueOf(0.20d));
                     if (java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()).add(vBonusAmt).compareTo(vMaxBonus) > 0) {
@@ -94,7 +102,7 @@ public class GaussCompleteExamplesService {
                         _row = gaussCompleteExamplesMapper.insertEmployeeBonus(vEmp, vBonusAmt, vInsertId);
                         if (_row == null) _row = java.util.Collections.emptyMap();
                         _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
-                        vInsertId = (_row.get("bonus_id") != null ? (_row.get("bonus_id") instanceof Number ? ((Number) _row.get("bonus_id")).intValue() : Integer.parseInt(String.valueOf(_row.get("bonus_id")))) : 0);
+                        vInsertId = (_row.get("bonus_id") != null ? (_row.get("bonus_id") instanceof Number ? ((Number) _row.get("bonus_id")).intValue() : _toInteger(_row.get("bonus_id"))) : 0);
                         vTotalBonus = vTotalBonus.add(vBonusAmt);
                         vProcessed = vProcessed + 1;
                         if (java.util.Objects.equals(((vProcessed) % (100)), 0)) {
@@ -161,7 +169,7 @@ public class GaussCompleteExamplesService {
                 if (found) {
                     _row = vCursorResult.get(vCursorIdx);
                     vCursorIdx++;
-                    vRecId = (_row.get("v_rec_id") != null ? (_row.get("v_rec_id") instanceof Number ? ((Number) _row.get("v_rec_id")).intValue() : Integer.parseInt(String.valueOf(_row.get("v_rec_id")))) : 0);
+                    vRecId = (_row.get("v_rec_id") != null ? (_row.get("v_rec_id") instanceof Number ? ((Number) _row.get("v_rec_id")).intValue() : _toInteger(_row.get("v_rec_id"))) : 0);
                     vRecName = (_row.get("v_rec_name") != null ? String.valueOf(_row.get("v_rec_name")) : "");
                     vRecValue = (_row.get("v_rec_value") != null ? (_row.get("v_rec_value") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("v_rec_value") : new java.math.BigDecimal(String.valueOf(_row.get("v_rec_value")))) : java.math.BigDecimal.ZERO);
                     vRecStatus = (_row.get("v_rec_status") != null ? String.valueOf(_row.get("v_rec_status")) : "");
@@ -232,16 +240,17 @@ public class GaussCompleteExamplesService {
         String vStatus = null;
         java.math.BigDecimal vAmount = java.math.BigDecimal.ZERO;
         String vName = null;
+        String vFuncExpr0 = null;
         int _sqlRowCount = 0;
         java.sql.Timestamp vStartTime = null;
         java.sql.Timestamp vCreateTime = null;
         try {
             vStartTime = new java.sql.Timestamp(System.currentTimeMillis());
             _sqlRowCount = gaussCompleteExamplesMapper.insertAuditLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vSql);
-            List<Map<String, Object>> vRecList = gaussCompleteExamplesMapper.selectProcDynamicForProcessing_5(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType);
+            List<Map<String, Object>> vRecList = gaussCompleteExamplesMapper.selectProcDynamicForProcessing_5(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, (pSelectColumns != null ? pSelectColumns : "*"));
             for (Map<String, Object> vRec : vRecList) {
                 vRowCount = vRowCount + 1;
-                vPkId = ((Number) ((vRec.get("id") != null ? (vRec.get("id") instanceof Number ? ((Number) vRec.get("id")).intValue() : Integer.parseInt(String.valueOf(vRec.get("id")))) : 0))).intValue();
+                vPkId = ((Number) ((vRec.get("id") != null ? (vRec.get("id") instanceof Number ? ((Number) vRec.get("id")).intValue() : _toInteger(vRec.get("id"))) : 0))).intValue();
                 vStatus = String.valueOf(vRec.get("status"));
                 vAmount = new java.math.BigDecimal(String.valueOf(vRec.get("amount") != null ? vRec.get("amount") : 0));
                 vName = String.valueOf(vRec.get("name"));
@@ -389,10 +398,10 @@ public class GaussCompleteExamplesService {
             if (found) {
                 _row = pInCursorResult.get(pInCursorIdx);
                 pInCursorIdx++;
-                vId = (_row.get("v_id") != null ? (_row.get("v_id") instanceof Number ? ((Number) _row.get("v_id")).intValue() : Integer.parseInt(String.valueOf(_row.get("v_id")))) : 0);
+                vId = (_row.get("v_id") != null ? (_row.get("v_id") instanceof Number ? ((Number) _row.get("v_id")).intValue() : _toInteger(_row.get("v_id"))) : 0);
                 vName = (_row.get("v_name") != null ? String.valueOf(_row.get("v_name")) : "");
                 vSalary = (_row.get("v_salary") != null ? (_row.get("v_salary") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("v_salary") : new java.math.BigDecimal(String.valueOf(_row.get("v_salary")))) : java.math.BigDecimal.ZERO);
-                vDeptId = (_row.get("v_dept_id") != null ? (_row.get("v_dept_id") instanceof Number ? ((Number) _row.get("v_dept_id")).intValue() : Integer.parseInt(String.valueOf(_row.get("v_dept_id")))) : 0);
+                vDeptId = (_row.get("v_dept_id") != null ? (_row.get("v_dept_id") instanceof Number ? ((Number) _row.get("v_dept_id")).intValue() : _toInteger(_row.get("v_dept_id"))) : 0);
                 vHireDate = (_row.get("v_hire_date") instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) _row.get("v_hire_date")).getTime()) : (java.sql.Date) _row.get("v_hire_date"));
             }
             if (!(pInCursorIdx < pInCursorResult.size())) { break; }
@@ -430,11 +439,11 @@ public class GaussCompleteExamplesService {
             if (found) {
                 _row = pCursorResult.get(pCursorIdx);
                 pCursorIdx++;
-                vId = (_row.get("v_id") != null ? (_row.get("v_id") instanceof Number ? ((Number) _row.get("v_id")).intValue() : Integer.parseInt(String.valueOf(_row.get("v_id")))) : 0);
+                vId = (_row.get("v_id") != null ? (_row.get("v_id") instanceof Number ? ((Number) _row.get("v_id")).intValue() : _toInteger(_row.get("v_id"))) : 0);
                 vName = (_row.get("v_name") != null ? String.valueOf(_row.get("v_name")) : "");
                 vSalary = (_row.get("v_salary") != null ? (_row.get("v_salary") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("v_salary") : new java.math.BigDecimal(String.valueOf(_row.get("v_salary")))) : java.math.BigDecimal.ZERO);
                 vLevel = (_row.get("v_level") != null ? String.valueOf(_row.get("v_level")) : "");
-                vEligible = (_row.get("v_eligible") != null ? (_row.get("v_eligible") instanceof Number ? ((Number) _row.get("v_eligible")).intValue() : Integer.parseInt(String.valueOf(_row.get("v_eligible")))) : 0);
+                vEligible = (_row.get("v_eligible") != null ? (_row.get("v_eligible") instanceof Number ? ((Number) _row.get("v_eligible")).intValue() : _toInteger(_row.get("v_eligible"))) : 0);
             }
             if (!(pCursorIdx < pCursorResult.size())) { break; }
             vCount = vCount + 1;

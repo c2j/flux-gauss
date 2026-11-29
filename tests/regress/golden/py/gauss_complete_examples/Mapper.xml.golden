@@ -166,8 +166,8 @@
     </insert>
 
     <!-- Source: gauss_complete_examples.sql:435-435 — pkg_dynamic_for_loop.proc_dynamic_for_processing.selectProcDynamicForProcessing_5 -->
-    <select id="selectProcDynamicForProcessing_5" parameterType="string" resultType="java.util.LinkedHashMap">
-        SELECT /* FunctionCall:nvl */ FROM ${pTableName}
+    <select id="selectProcDynamicForProcessing_5" resultType="java.util.LinkedHashMap">
+        SELECT ${vFuncExpr0} FROM ${pTableName}
         <where>
             <if test="pWhereClause != null">AND ${pWhereClause}</if>
         </where>
