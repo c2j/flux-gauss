@@ -805,10 +805,23 @@ _JAVA_TO_JDBC = {
     "Map<String, Object>": None,        # composite, cannot determine
 }
 
+def _carrier_inner_java_type(java_type: str) -> str:
+    """Strip an `AtomicReference<X>` promotion carrier down to `X`.
+
+    Mapper call sites bind `var.get()` — the inner value — so jdbcType /
+    javaType hints must describe X, not the carrier. Without this, promoted
+    locals emit bare `#{v}` and a NULL bind fails on PG with
+    "could not determine data type of parameter $N" (R3: null propagation
+    from `_toX` helpers made these params actually nullable)."""
+    m = re.match(r'^AtomicReference<(.+)>$', (java_type or "").strip())
+    return m.group(1) if m else (java_type or "")
+
+
 def java_type_to_jdbc(java_type: str) -> Optional[str]:
     """Convert Java type name to MyBatis JdbcType. Returns None for unmappable types."""
     if not java_type:
         return None
+    java_type = _carrier_inner_java_type(java_type)
     # Direct lookup
     result = _JAVA_TO_JDBC.get(java_type)
     if result is not None or java_type in _JAVA_TO_JDBC:
@@ -3575,6 +3588,110 @@ def _rewrite_carrier_elem_get(line: str, var_java: str, inner: str | None = None
     return line
 
 
+def _collapse_tox_unbox_line(line: str) -> str:
+    """行内の `_toX` 冗長 unbox 包みを畳む:
+    - `((Number) (_toX(...))).longValue()` 等の `(Number)` cast + `.xxxValue()`
+    - `_toX(...).longValue()` 等の直接 unbox
+    `_toX` は既に boxed —— これらは冗長で、helper の null 返却をそのまま
+    拆箱して NPE になる（R3）。accessor と helper kind が一致する場合のみ
+    畳む（`_tox_canonical` と同規約）。平衡括弧走査で文字列リテラルを跨がない。"""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    _tox_prefixes = ("_toLong(", "_toInteger(", "_toDouble(")
+
+    def _scan_close(pos: int) -> int:
+        """pos 文字目が '(' の括弧対の閉じ位置（見つからなければ -1）。"""
+        depth = 0
+        k = pos
+        in_str = False
+        while k < n:
+            ch = line[k]
+            if in_str:
+                if ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0:
+                    return k
+            k += 1
+        return -1
+
+    while True:
+        # 次の候補位置: `((Number)` または `_toX(` の早い方
+        j_num = line.find("((Number)", i)
+        j_tox = -1
+        for _p in _tox_prefixes:
+            _q = line.find(_p, i)
+            if _q >= 0 and (j_tox < 0 or _q < j_tox):
+                j_tox = _q
+        if j_num < 0 and j_tox < 0:
+            out.append(line[i:])
+            break
+        if j_tox >= 0 and (j_num < 0 or j_tox < j_num):
+            # `_toX(...)` 直接 unbox: 呼出の閉じ括弧の直後に `.YValue()`
+            if (j_tox > 0 and (line[j_tox - 1].isalnum() or line[j_tox - 1] in "_.")):
+                # `my_toLong(` 等の識別子内部 —— prefix 誤合を避けて進める
+                out.append(line[i:j_tox + 1])
+                i = j_tox + 1
+                continue
+            open_pos = line.find("(", j_tox)
+            k = _scan_close(open_pos)
+            if k < 0:
+                out.append(line[i:])
+                break
+            call = line[j_tox:k + 1]
+            macc = re.match(r'\s*\.\s*(long|int|double)Value\(\)', line[k + 1:])
+            # `(_toX(...)).YValue()` —— 呼出を包む外側括弧ごと畳む
+            macc_paren = (re.match(r'\s*\)\s*\.\s*(long|int|double)Value\(\)',
+                                   line[k + 1:])
+                          if j_tox > 0 and line[j_tox - 1] == '(' else None)
+            if (macc is not None
+                    and _tox_call_kind(call) == _TOX_ACC_KIND[macc.group(1)]):
+                out.append(line[i:j_tox])
+                out.append(call)
+                i = k + 1 + macc.end()
+            elif (macc_paren is not None
+                    and _tox_call_kind(call) == _TOX_ACC_KIND[macc_paren.group(1)]):
+                out.append(line[i:j_tox - 1])
+                out.append(call)
+                i = k + 1 + macc_paren.end()
+            else:
+                out.append(line[i:k + 1])
+                i = k + 1
+            continue
+        j = j_num
+        # `((Number)` の最初の '(' は j —— 外側ペアの閉じは深さ走査で取得
+        k = _scan_close(j)
+        if k < 0:
+            out.append(line[i:])
+            break
+        wrapper = line[j:k + 1]
+        macc = re.match(r'\s*\.\s*(long|int|double)Value\(\)', line[k + 1:])
+        inner = wrapper[len("((Number)"):-1].strip()
+        if (macc is not None
+                and _tox_call_kind(inner) == _TOX_ACC_KIND[macc.group(1)]):
+            out.append(line[i:j])
+            out.append(inner)
+            i = k + 1 + macc.end()
+        else:
+            # `((Number) (_toX(...)).YValue())` —— unbox が cast の内側にある
+            # 形。内側を _tox_canonical で畳んで wrapper を再構成する
+            # （`((Number) null)` は null-safe で NPE しない）。
+            inner_c = _tox_canonical(inner)
+            if inner_c != inner:
+                out.append(line[i:j])
+                out.append(f"((Number) {inner_c})")
+            else:
+                out.append(line[i:k + 1])
+            i = k + 1
+    return "".join(out)
+
+
 def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = False,
                               proc: ProcedureInfo = None, all_packages: dict = None) -> list:
     """Return the rewritten line(s): ``[pre..., line, post...]``. Pre/post
@@ -3605,6 +3722,22 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
             _guarded = f"({_vget} == null ? null : ((Number) ({_vget})).{_accessor}())"
             line = line.replace(f"((Number) ({_vget})).{_accessor}()", _guarded)
             line = line.replace(f"((Number) {_vget}).{_accessor}()", _guarded)
+    # R3: 裸 `var.longValue()/.intValue()/.doubleValue()` —— 分析期
+    # `_coerce_type` 裸標識子分岐が `.longValue()` を発射し、後段の `.get()`
+    # 補丁で载体解包 `var.get().longValue()` になる。null → NPE なので
+    # `_toX` helper へ（null→null で boxed 伝播）。`.get()` を明示して
+    # おくことで後段補題の二重適用を防ぎ、skip 行（呼出実引数）でも
+    # IN 読みとして正しい。`var.get().XValue()` 形（_fix_call_arg_carriers
+    # 等で .get() が先行付与済み）も同じく処理する。
+    for _vn_, _hlp in (("longValue", "_toLong"),
+                       ("intValue", "_toInteger"),
+                       ("doubleValue", "_toDouble")):
+        line = line.replace(f"{_vget}.{_vn_}()", f"{_hlp}({_vget})")
+        line = re.sub(rf'(?<![\w$.]){re.escape(var_java)}\.{_vn_}\(\)',
+                      f'{_hlp}({var_java}.get())', line)
+    # 上記置換で `((Number) _toX(var.get())).longValue()` の冗長包みが残る
+    # —— `.set()` 等の boxed 受け皿では null 伝播させたいので畳む。
+    line = _collapse_tox_unbox_line(line)
     # R2-P1: 带参元素读 `var.get(key)` 重写必须在 patterns_to_skip 早退之前——
     # 调用行（this./Service./Mapper. 实参内的 String.valueOf(var.get(k)) 读）
     # 会命中 skip 而跳过解包，AR.get(arg) 无此重载 → 编译错误。AR.get()
@@ -3652,10 +3785,15 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
             # negate(|compareTo(` —— 分析期按 BigDecimal 局部类型发射方法链，
             # OUT 提升后 `.get()` 得 Long 无这些方法；经 String 回箱成
             # BigDecimal 再续链（#144 batch5：DepositSave/RptAddedFunc）。
+            # R3: `String.valueOf(null)`→"null"→NFE。算術/compareTo 消費点は
+            # null→0 を明示（兄弟 `: 0L` 規約と同じ）。`_toBigDecimal` は
+            # helper 未出力でも body 走査で自動補完される。
+            _bd_rebox = (f'java.util.Objects.requireNonNullElse(_toBigDecimal({_vg}), '
+                         f'java.math.BigDecimal.ZERO)')
             line = re.sub(
                 rf'\b{re.escape(_vg)}\s*\.(add|subtract|multiply|divide|setScale'
                 rf'|negate|remainder|compareTo|abs|movePointLeft|movePointRight)\(',
-                lambda m: f'new java.math.BigDecimal(String.valueOf({_vg})).{m.group(1)}(',
+                lambda m: f'{_bd_rebox}.{m.group(1)}(',
                 line,
             )
             # 括号包裹形态 `(var.get()).setScale(` —— 分析期发射的
@@ -3665,13 +3803,13 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
                 rf'\(\s*{re.escape(_vg)}\s*\)\s*\.(add|subtract|multiply|divide'
                 rf'|setScale|negate|remainder|compareTo|abs'
                 rf'|movePointLeft|movePointRight)\(',
-                lambda m: f'new java.math.BigDecimal(String.valueOf({_vg})).{m.group(1)}(',
+                lambda m: f'{_bd_rebox}.{m.group(1)}(',
                 line,
             )
             line = re.sub(
                 rf'\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*'
                 + re.escape(_vg) + r'\s*\)',
-                lambda m: f'.{m.group(1)}(new java.math.BigDecimal(String.valueOf({_vg})))',
+                lambda m: f'.{m.group(1)}({_bd_rebox})',
                 line,
             )
     if proc is not None and all_packages:
@@ -6447,6 +6585,18 @@ def _safe_map_cast(var_type: str, expr: str) -> str:
     # A bare `.get()` result (AtomicReference/Map) may be null — guard before
     # dereferencing so cross-service OUT refs left unset by mocks don't NPE.
     _bare_get = re.match(r'^[\w.]+\.get\(\)$', expr.strip())
+    # R3: `_toX(...)` results are boxed-nullable — pass through (or re-wrap
+    # via the target-kind helper) instead of emitting `((Number) _toX(...)).Y()`
+    # which NPEs on null. Single evaluation, null propagates.
+    # `((Number)(_toX(...))).Y()` 冗長包みも先に畳む（同じ NPE 族）。
+    expr = _tox_canonical(expr)
+    _tk = _tox_call_kind(expr)
+    if _tk is not None:
+        _want = {"Long": "Long", "Integer": "Integer", "int": "Integer",
+                 "long": "Long", "Double": "Double", "double": "Double",
+                 "java.math.BigDecimal": "BigDecimal"}.get(var_type)
+        if _want is not None:
+            return expr if _tk == _want else f"_to{_want}({expr})"
     if _is_primitive_producing(expr):
         if var_type == "Long":
             if _bare_get:
@@ -6553,6 +6703,7 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
     elif target in out_param_names:
         # Bare-null exprs (unconvertible RHS) must stay null — wrapping them
         # in ((Number) null).longValue() NPEs at runtime (#144 batch8).
+        expr = _tox_canonical(expr)
         _bn = re.match(r'((?:/\*[^*]*\*/\s*)*)null\s*$', expr.strip())
         if _bn:
             expr = (_bn.group(1) + 'null').strip()
@@ -6569,11 +6720,20 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
                 expr = f"Long.valueOf({expr})"
             elif re.match(r'^[\w.]+\.get\(\)$', expr.strip()):
                 expr = f"({expr} == null ? null : ((Number) {_paren_cast_operand(expr)}).longValue())"
+            elif _tox_call_kind(expr) is not None:
+                # R3: `_toX` 结果已是装箱可空值 —— `.set(Long)` 直接收，
+                # null 即 SQL NULL 传播；异类经 `_toLong` 重包（单次求值）。
+                if _tox_call_kind(expr) != "Long":
+                    expr = f"_toLong({expr})"
             else:
                 expr = f"((Number) {_paren_cast_operand(expr)}).longValue()"
         elif target in out_integer_names:
             if _is_bare_int_literal(expr):
                 expr = f"Integer.valueOf({expr})"
+            elif _tox_call_kind(expr) is not None:
+                # R3: 同上 —— Integer OUT 参数收装箱可空值，null 传播。
+                if _tox_call_kind(expr) != "Integer":
+                    expr = f"_toInteger({expr})"
             elif ".intValue()" not in expr and "_row.get(" in expr:
                 expr = f"({expr} != null ? ((Number) {_paren_cast_operand(expr)}).intValue() : 0)"
             elif ".get(" in expr or "mapper." in expr:
@@ -6620,15 +6780,36 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
                 and ("LocalDate" in expr or "localDate" in expr)
                 and "java.sql.Date" not in expr and "java.util.Date" not in expr):
             expr = _localdate_to_sql_date(expr)
+        # R3: `((Number)(_toX(...))).Y()` 冗長包みを畳む —— 下流の unbox/代入
+        # 分岐がそのまま NPE するため、boxed `_toX` 形に正規化しておく。
+        expr = _tox_canonical(expr)
         _m_numlong = re.match(r'^\(\(Number\)\s*\((.*)\)\)\.longValue\(\)$', expr.strip())
         if target_var_type in ("Long", "long") and _m_numlong and _is_primitive_producing(_m_numlong.group(1)):
-            expr = f"(long) ({_m_numlong.group(1)})"
+            _inner_nl = _tox_canonical(_m_numlong.group(1))
+            _tk_nl = _tox_call_kind(_inner_nl)
+            if _tk_nl is not None:
+                # R3: `_toX` 装箱可空 —— Long 目标は null 传播、long 目标は
+                # null→0 で明示決定（`(long)(_toLong(x))` は NPE）。
+                _src_nl = _inner_nl if _tk_nl == "Long" else f"_toLong({_inner_nl})"
+                expr = (_src_nl if target_var_type == "Long"
+                        else f"java.util.Objects.requireNonNullElse({_src_nl}, 0L).longValue()")
+            else:
+                expr = f"(long) ({_inner_nl})"
         elif target_var_type in ("Long", "long") and _looks_string_java(expr):
             # #144 batch5: String 拼接产出不能 `(long)` 强转 —— 走 parse
             # （Oracle 侧本是 to_number/隐式转换语义）。
             expr = f"Long.parseLong(String.valueOf({expr}))"
         elif target_var_type in ("Long", "long") and _is_primitive_producing(expr) and "longValue" not in expr:
-            expr = f"(long) ({expr})"
+            _tk_a = _tox_call_kind(expr)
+            if _tk_a is not None:
+                # R3: 同上 —— `_is_primitive_producing` は実引数内の
+                # currentTimeMillis/Math. 等で誤爆し得るが、トップレベル
+                # `_toX` は装箱可空なので `(long)` 強转は NPE。
+                _src_a = expr if _tk_a == "Long" else f"_toLong({expr})"
+                expr = (_src_a if target_var_type == "Long"
+                        else f"java.util.Objects.requireNonNullElse({_src_a}, 0L).longValue()")
+            else:
+                expr = f"(long) ({expr})"
         elif target_var_type in ("Long", "long") and expr.strip().startswith("this.") and "longValue" not in expr and ".get()" not in expr:
             expr = _coerce_type(expr, "Object", "Long")
         if target_var_type == "Long" and _is_bare_int_literal(expr):
@@ -7829,7 +8010,7 @@ def _apply_using_args_to_sql(sql_text: str, using_arg_names: list, proc: Procedu
                 java = p.java_type
                 break
         if not jdbc and arg_name in proc.local_vars:
-            java = proc.local_vars[arg_name]
+            java = _carrier_inner_java_type(proc.local_vars[arg_name])
             jdbc = java_type_to_jdbc(java)
         if jdbc and java:
             placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -9322,6 +9503,7 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                               if p.is_out and p.is_refcursor}:
                     _lines.append(f"{indent}{target}Result = {expr};")
                 elif target in out_java_names:
+                    expr = _tox_canonical(expr)
                     if target in out_string_names and not _is_string_expr(expr):
                         expr = f"String.valueOf({expr})"
                     elif target in out_long_names and _is_string_expr(expr) and not _is_long_expr(expr):
@@ -9333,6 +9515,10 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                         # 不合法（InOutManagement catch 块 cFailResult）。
                         if _bare_var_decl_type(expr, proc) == "String":
                             expr = f"Long.valueOf({expr})"
+                        elif _tox_call_kind(expr) is not None:
+                            # R3: `_toX` 装箱可空值直接进 `.set()`，null 传播。
+                            if _tox_call_kind(expr) != "Long":
+                                expr = f"_toLong({expr})"
                         else:
                             expr = f"((Number) {_paren_cast_operand(expr)}).longValue()"
                     elif target in out_bigdecimal_names:
@@ -9907,7 +10093,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                 java = p.java_type
                                 break
                         if not jdbc and arg_name in proc.local_vars:
-                            java = proc.local_vars[arg_name]
+                            java = _carrier_inner_java_type(proc.local_vars[arg_name])
                             jdbc = java_type_to_jdbc(java)
                         if jdbc and java:
                             placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -9939,7 +10125,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                 java = p.java_type
                                 break
                         if not jdbc and arg_name in proc.local_vars:
-                            java = proc.local_vars[arg_name]
+                            java = _carrier_inner_java_type(proc.local_vars[arg_name])
                             jdbc = java_type_to_jdbc(java)
                         if jdbc and java:
                             placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -10069,7 +10255,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                     java = p.java_type
                                     break
                             if not jdbc and arg_name in proc.local_vars:
-                                java = proc.local_vars[arg_name]
+                                java = _carrier_inner_java_type(proc.local_vars[arg_name])
                                 jdbc = java_type_to_jdbc(java)
                             if jdbc and java:
                                 placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -10215,7 +10401,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                             java = p.java_type
                             break
                     if not jdbc and arg_name in proc.local_vars:
-                        java = proc.local_vars[arg_name]
+                        java = _carrier_inner_java_type(proc.local_vars[arg_name])
                         jdbc = java_type_to_jdbc(java)
                     if jdbc and java:
                         placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -10294,7 +10480,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                         _uja = _p.java_type
                         break
                 if not _ujdbc and _uan in proc.local_vars:
-                    _uja = proc.local_vars[_uan]
+                    _uja = _carrier_inner_java_type(proc.local_vars[_uan])
                     _ujdbc = java_type_to_jdbc(_uja)
                 return (f'#{{{_ujn}, jdbcType={_ujdbc}, javaType={_uja}}}'
                         if _ujdbc and _uja else f'#{{{_ujn}}}')
@@ -10841,12 +11027,12 @@ def _typed_placeholder(var_name: str, proc: ProcedureInfo) -> str:
     var_type = None
     for vn, vt in proc.local_vars.items():
         if snake_to_camel(vn) == java_name:
-            var_type = vt
+            var_type = _carrier_inner_java_type(vt)
             break
     if not var_type:
         for p in proc.parameters:
             if p.java_name == java_name:
-                var_type = p.java_type
+                var_type = _carrier_inner_java_type(p.java_type)
                 break
     jdbc = java_type_to_jdbc(var_type) if var_type else None
     if jdbc and var_type:
@@ -11409,6 +11595,16 @@ SQL_FUNCTION_MAP = {
 
 SQL_EXPR_FUNCTIONS = {k for k, v in SQL_FUNCTION_MAP.items() if v.startswith("__EXPR__")}
 
+# R3: これらの関数テンプレートは実引数を数値剥離（Math.floor/%/signum/
+# Math.pow 等）するため、`_toX` の null 返却で NPE になる。null→0 の
+# 非 null 保証形に置き換える対象。NVL/COALESCE/NULLIF 等の null 伝播系や
+# String コンテキストの関数は含めない。
+_TOX_ARG_SAFE_FUNCS = {
+    "greatest", "least", "floor", "trunc", "mod", "power", "sign", "chr",
+    "max", "min", "sqrt", "log", "exp", "sin", "cos", "tan", "asin",
+    "acos", "atan", "atan2", "radians", "degrees",
+}
+
 
 # SpecialFunction handler: converts ogsql SpecialFunction AST nodes to Java expressions.
 # ogsql uses SpecialFunction for SQL built-ins that employ special keyword syntax
@@ -11735,6 +11931,9 @@ def _handle_function(func_name, args_java, proc):
             arg = args_java[0]
             if _is_bigdecimal_expr(arg, proc):
                 return f"({arg}).abs()"
+            _tox_d = _tox_nullsafe_double(arg)
+            if _tox_d is not None:
+                return f"Math.abs({_tox_d})"
             if ".get(" in arg:
                 arg = f"((Number)({arg} != null ? {arg} : 0)).doubleValue()"
             return f"Math.abs({arg})"
@@ -11745,6 +11944,9 @@ def _handle_function(func_name, args_java, proc):
             arg = args_java[0]
             if _is_bigdecimal_expr(arg, proc):
                 return f"({arg}).setScale(0, java.math.RoundingMode.CEILING)"
+            _tox_d = _tox_nullsafe_double(arg)
+            if _tox_d is not None:
+                return f"Math.ceil({_tox_d})"
         return f"Math.ceil({args_java[0]})"
 
     elif func_name == "decode":
@@ -11781,8 +11983,20 @@ def _handle_function(func_name, args_java, proc):
         if len(args_java) >= 2:
             arg0 = args_java[0]
             _scale = args_java[1] if len(args_java) > 1 else "0"
-            _scale_int = f"_toInteger({_scale})" if not re.match(r'^-?\d+$', _scale.strip()) else _scale
-            _scale_dbl = _scale if re.match(r'^-?\d+(\.\d+)?[dDfFlL]?$', _scale.strip()) else f"_toDouble({_scale})"
+            # R3: 非リテラル scale の `_toX` は null を返し得る —— Math.pow /
+            # (int) キャストで NPE になるため null→0 に倒す。
+            _scale_int = (f"java.util.Objects.requireNonNullElse(_toInteger({_scale}), 0)"
+                          if not re.match(r'^-?\d+$', _scale.strip()) else _scale)
+            _scale_dbl = (_scale if re.match(r'^-?\d+(\.\d+)?[dDfFlL]?$', _scale.strip())
+                          else f"java.util.Objects.requireNonNullElse(_toDouble({_scale}), 0.0d)")
+            # R3: `_toX` 实参/scale は null を返し得る —— 算術で NPE になるため
+            # null→0 の primitive 形に置き換える（BigDecimal は setScale 経路で
+            # requireNonNullElse 経由にして null 安全化）。
+            if _tox_call_kind(arg0) == "BigDecimal":
+                arg0 = f"java.util.Objects.requireNonNullElse({arg0}, java.math.BigDecimal.ZERO)"
+            _arg0_d = _tox_nullsafe_double(arg0)
+            if _arg0_d is not None:
+                return f"(double) Math.round(({_arg0_d}) * Math.pow(10, {_scale_dbl})) / Math.pow(10, {_scale_dbl})"
             if _is_bd_arg(arg0):
                 return f"({arg0}).setScale((int)({_scale_int}), java.math.RoundingMode.HALF_UP)"
             # Non-BigDecimal: use Math.round with scale — round(x * 10^n) / 10^n
@@ -11792,6 +12006,11 @@ def _handle_function(func_name, args_java, proc):
             return f"(double) Math.round(Double.parseDouble(String.valueOf({arg0})) * Math.pow(10, {_scale_dbl})) / Math.pow(10, {_scale_dbl})"
         elif len(args_java) == 1:
             arg0 = args_java[0]
+            if _tox_call_kind(arg0) == "BigDecimal":
+                arg0 = f"java.util.Objects.requireNonNullElse({arg0}, java.math.BigDecimal.ZERO)"
+            _arg0_d = _tox_nullsafe_double(arg0)
+            if _arg0_d is not None:
+                return f"Math.round({_arg0_d})"
             if _is_bd_arg(arg0):
                 return f"({arg0}).setScale(0, java.math.RoundingMode.HALF_UP)"
             return f"Math.round({arg0})"
@@ -12657,6 +12876,100 @@ def _top_call_is_value_method(expr: str) -> bool:
     return bool(m)
 
 
+_TOX_KINDS = ("Long", "Integer", "Double", "BigDecimal")
+
+
+def _tox_call_kind(expr: str) -> str | None:
+    """Kind ("Long"/"Integer"/"Double"/"BigDecimal") when `expr` is exactly a
+    top-level `_toX(...)` helper call, else None. The helpers return BOXED
+    nullable values (R1-P5: null on NULL input) — unboxing consumers must
+    not emit `((Number) _toX(...)).xxxValue()` or arithmetic on the result
+    without a null decision (R3: NPE regression)."""
+    s = expr.strip()
+    # 剥一层整体外层括号：`(_toLong(x))` 与 `_toLong(x)` 同义。
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        _whole = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i != len(s) - 1:
+                    _whole = False
+                    break
+        if not _whole:
+            break
+        s = s[1:-1].strip()
+    m = re.match(r'^_to(Long|Integer|Double|BigDecimal)\(', s)
+    if not m:
+        return None
+    depth = 0
+    for i, ch in enumerate(s):
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                return m.group(1) if s[i + 1:].strip() == "" else None
+    return None
+
+
+_TOX_UNBOX_RE = re.compile(
+    r'^\(\(Number\)\s*(.*?)\s*\)?\s*\.\s*(long|int|double)Value\(\)\s*$', re.S)
+_TOX_ACC_KIND = {"long": "Long", "int": "Integer", "double": "Double"}
+
+
+def _tox_canonical(expr: str) -> str:
+    """`_toX` 呼び出しの冗長 unbox 包みを畳み、boxed `_toX(...)` を返す:
+    - `((Number) (_toX(...))).longValue()` 等の `(Number)` cast + `.xxxValue()`
+    - `_toX(...).longValue()` 等の直接 unbox
+    `_toX` は既に boxed —— これらは冗長で、helper の null 返却をそのまま
+    拆箱して NPE になる（R3）。accessor と helper kind が一致する場合のみ
+    畳む（`_toLong` を `.doubleValue()` で受ける等の型変換は潰さない）。"""
+    s = expr.strip()
+    m = _TOX_UNBOX_RE.match(s)
+    if m:
+        inner, acc = m.group(1), m.group(2)
+        if _tox_call_kind(inner) == _TOX_ACC_KIND[acc]:
+            return inner.strip()
+        return expr
+    m2 = re.match(r'^(.*?)\s*\.\s*(long|int|double)Value\(\)\s*$', s)
+    if m2:
+        head = m2.group(1).strip()
+        if _tox_call_kind(head) == _TOX_ACC_KIND[m2.group(2)]:
+            return head
+    return expr
+
+
+def _tox_nullsafe_boxed(expr: str) -> str | None:
+    """`expr` がトップレベル `_toX(...)` 呼び出しなら、算術/剥離コンテキスト用に
+    `requireNonNullElse` で null→0 に倒した「非 null 保証の同種 boxed」形を返す。
+    BigDecimal は double コンテキストで使えないため `.doubleValue()` を付ける。
+    そうでなければ None。（R3: `_toX` は null を返し得る。）"""
+    expr = _tox_canonical(expr)
+    k = _tox_call_kind(expr)
+    if k is None:
+        return None
+    d = {"Long": "0L", "Integer": "0", "Double": "0.0d",
+         "BigDecimal": "java.math.BigDecimal.ZERO"}[k]
+    out = f"java.util.Objects.requireNonNullElse({expr}, {d})"
+    return f"{out}.doubleValue()" if k == "BigDecimal" else out
+
+
+def _tox_nullsafe_double(expr: str) -> str | None:
+    """`expr` がトップレベル `_toX(...)` 呼び出しなら、算術コンテキスト用に
+    null→0 の primitive double 形を返す。そうでなければ None。
+    （R3: `_toX` は null を返し得るため `* Math.pow` 等で NPE になる。
+    算術の NULL 既定はこのコードベースの数値読み取り規約どおり 0。）"""
+    expr = _tox_canonical(expr)
+    k = _tox_call_kind(expr)
+    if k is None or k == "BigDecimal":
+        return None
+    d = {"Long": "0L", "Integer": "0", "Double": "0.0d"}[k]
+    return f"((Number) java.util.Objects.requireNonNullElse({expr}, {d})).doubleValue()"
+
+
 def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     """Coerce a Java expression from source_type to target_type.
 
@@ -12673,6 +12986,7 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     if not _needs_coercion(source_type, target_type):
         src0 = _normalize_type(source_type)
         tgt0 = _normalize_type(target_type)
+        expr = _tox_canonical(expr)
         _e0 = expr.strip()
         if _is_primitive_producing(_e0) and _top_call_is_value_method(_e0):
             # 顶层是 .xxxValue() 值方法 —— 真 primitive，无需强转。
@@ -12690,6 +13004,15 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
             return f"String.valueOf({expr})"
         if src0 == "Object" and "Timestamp" in tgt0 and _e0 != "null":
             return f"java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({expr}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())"
+        # R3: `_toX(...)` 结果已是装箱可空值 —— 直接透传或按目标 kind 重包，
+        # 避免 `_toLong(_toLong(x))` 双层噪音（单次求值、null 传播不变）。
+        _tk0 = _tox_call_kind(_e0)
+        if _tk0 is not None:
+            _w0 = {"Long": "Long", "Integer": "Integer", "int": "Integer",
+                   "Double": "Double", "double": "Double",
+                   "java.math.BigDecimal": "BigDecimal"}.get(tgt0)
+            if _w0 is not None:
+                return _e0 if _tk0 == _w0 else f"_to{_w0}({expr})"
         # #144 batch5f: Object→数值统一走 _toXxx(Object) helper —— 实参可能是
         # 原始值（Long+Long→long），`expr != null`/`instanceof Number` 内联
         # 三元对 primitive 不合法；装箱进 Object 形参后 helper 内统一处理。
@@ -12723,6 +13046,17 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     if _is_numeric_type(src) and _is_numeric_type(tgt):
         # Detect bare numeric literals (e.g. "42", "3.14") — avoid generating invalid "42.longValue()"
         _is_bare_lit = re.match(r'^-?\d+(\.\d+)?([dDfFlL])?$', expr.strip())
+        # R3: `_toX(...)` results are boxed-nullable — never emit
+        # `((Number) _toX(...)).xxxValue()` (NPE on null). Re-route through
+        # the target-kind helper (`_toLong(_toInteger(x))` etc.): single
+        # evaluation, null propagates, boxed target type preserved.
+        expr = _tox_canonical(expr)
+        _tk = _tox_call_kind(expr)
+        if _tk is not None:
+            _want = {"Long": "_toLong", "Integer": "_toInteger",
+                     "Double": "_toDouble", "java.math.BigDecimal": "_toBigDecimal"}.get(tgt)
+            if _want is not None:
+                return expr if _tk == _want[4:] else f"{_want}({expr})"
         # BigDecimal source -> numeric target
         if src == "java.math.BigDecimal":
             # #144 batch5: 三元/混合 lub（Object : BigDecimal → Object）不能
@@ -13580,7 +13914,11 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                                 if snake_to_camel(_vn) == _mg.group(1):
                                     _ci = _carrier_inner(str(_vt))
                                     if _ci is not None and "BigDecimal" not in _ci:
-                                        return f"new java.math.BigDecimal(String.valueOf({_mg.group(1)}.get()))"
+                                        # R3: null→0（算術既定）。`String.valueOf(null)`
+                                        # は "null" パースで NFE になるため _toBigDecimal 経由。
+                                        return (f"java.util.Objects.requireNonNullElse("
+                                                f"_toBigDecimal({_mg.group(1)}.get()), "
+                                                f"java.math.BigDecimal.ZERO)")
                                     break
                         # 文本含 "BigDecimal" 不等于整体产出 BigDecimal ——
                         # Math.pow()/parseXxx()/.doubleValue() 等原始类型
@@ -13598,12 +13936,15 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             # 需要 BigDecimal 实参 —— 经 String.valueOf 回箱。
                             if (".doubleValue()" in x and "BigDecimal.valueOf" not in x
                                     and "new java.math.BigDecimal" not in x):
-                                return f"new java.math.BigDecimal(String.valueOf({x}))"
+                                return (f"java.util.Objects.requireNonNullElse("
+                                        f"_toBigDecimal({x}), java.math.BigDecimal.ZERO)")
                             return x
                         if _is_numeric_literal_expr(x):
                             return f"java.math.BigDecimal.valueOf({x})"
                         if x_type == "String" or "_substr(" in x or ".get(" in x:
-                            return f"new java.math.BigDecimal(String.valueOf({x}))"
+                            # R3: null→0（算術既定）。String.valueOf(null)→"null" NFE 回避。
+                            return (f"java.util.Objects.requireNonNullElse("
+                                    f"_toBigDecimal({x}), java.math.BigDecimal.ZERO)")
                         if "?" in x and "null" in x:
                             return _wrap_ternary_nullsafe_bd(x)
                         return f"java.math.BigDecimal.valueOf({x})"
@@ -13641,6 +13982,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             _right_str = right_type == "String" or right.strip().startswith("_substr(") or _is_string_get(right)
 
             def _num_operand(x, x_str):
+                x = _tox_canonical(x)
                 if x_str:
                     return f"({x} != null ? Double.parseDouble(String.valueOf({x})) : 0.0d)"
                 if ".get(" in x and not _is_primitive_producing(x):
@@ -13649,6 +13991,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     return f"({x})"
                 if "_substr(" in x and "parseDouble" not in x and ".doubleValue()" not in x and ".longValue()" not in x:
                     return f"({x} != null ? Double.parseDouble(String.valueOf({x})) : 0.0d)"
+                if _tox_call_kind(x) is not None:
+                    # R3: `_toX` 可空 —— 算术上下文 null→0（与兄弟分支
+                    # `: 0.0d` 兜底一致），requireNonNullElse 单次求值。
+                    return f"java.util.Objects.requireNonNullElse({x}, 0.0d)"
                 return f"((Number) ({x})).doubleValue()"
 
             _is_ts_left = "Timestamp" in left_type or "Timestamp" in left or "java.sql.Date" in left or left_type in ("java.sql.Date", "java.util.Date")
@@ -13679,12 +14025,15 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 # Timestamp minus a non-timestamp (interval/days value) → epoch arithmetic
                 _ts_side, _other = (left, right) if _is_ts_left else (right, left)
                 _other_type = right_type if _is_ts_left else left_type
+                _other = _tox_canonical(_other)
                 # #144 batch4e: VARCHAR2 天数操作数走数值解析（Oracle 隐式转换）；
                 # ((Number)(String)) 强转在 Java 不成立。
                 if _other_type == "String":
                     _other_d = f"({_other} != null ? Long.parseLong(String.valueOf({_other})) : 0L)"
                 elif ".get(" in _other:
                     _other_d = f"((Number) ({_other} != null ? {_other} : 0L)).longValue()"
+                elif _tox_call_kind(_other) is not None:
+                    _other_d = f"java.util.Objects.requireNonNullElse({_other}, 0L)"
                 else:
                     _other_d = f"((Number) ({_other})).longValue()"
                 # M1-minor (#114 review #1): `number - timestamp` was flipped to `+`
@@ -13693,12 +14042,20 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             _TS_DAY_TYPES = ("Long", "long", "Integer", "int", "Double", "double",
                              "Float", "float", "java.math.BigDecimal", "BigDecimal", "String")
             if op == "+" and _is_ts_left and right_type in _TS_DAY_TYPES:
-                _rd = (f"({right} != null ? Long.parseLong(String.valueOf({right})) : 0L)"
-                       if right_type == "String" else f"((Number) ({right})).longValue()")
+                _rc = _tox_canonical(right)
+                if _tox_call_kind(_rc) is not None:
+                    _rd = f"java.util.Objects.requireNonNullElse({_rc}, 0L)"
+                else:
+                    _rd = (f"({right} != null ? Long.parseLong(String.valueOf({right})) : 0L)"
+                           if right_type == "String" else f"((Number) ({right})).longValue()")
                 return f"new java.sql.Date({left}.getTime() + {_rd} * 86400000L)"
             if op == "+" and _is_ts_right and left_type in _TS_DAY_TYPES:
-                _ld = (f"({left} != null ? Long.parseLong(String.valueOf({left})) : 0L)"
-                       if left_type == "String" else f"((Number) ({left})).longValue()")
+                _lc = _tox_canonical(left)
+                if _tox_call_kind(_lc) is not None:
+                    _ld = f"java.util.Objects.requireNonNullElse({_lc}, 0L)"
+                else:
+                    _ld = (f"({left} != null ? Long.parseLong(String.valueOf({left})) : 0L)"
+                           if left_type == "String" else f"((Number) ({left})).longValue()")
                 return f"new java.sql.Date({right}.getTime() + {_ld} * 86400000L)"
             if op == "=" and _is_string_comparison(val, proc):
                 # Ensure the non-.get() operand is the caller to avoid NPE on null Map.get()
@@ -13909,7 +14266,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     coerced = []
                     for i, a_java in enumerate(args_java):
                         a_type = _infer_expr_type(val.get("args", [{}])[i], proc) if i < len(val.get("args", [])) else "Object"
-                        if "BigDecimal" in a_type:
+                        _tox_d = _tox_nullsafe_double(a_java)
+                        if _tox_d is not None:
+                            coerced.append(_tox_d)
+                        elif "BigDecimal" in a_type:
                             coerced.append(f"({a_java}).doubleValue()")
                         elif ".get(" in a_java:
                             coerced.append(f"((Number) {_paren_cast_operand(a_java)}).doubleValue()")
@@ -13922,8 +14282,15 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 if func_name_lower in _NUMERIC_FUNC_NEEDS_INT_ARGS:
                     coerced = []
                     for i, a_java in enumerate(args_java):
+                        a_java = _tox_canonical(a_java)
                         a_type = _infer_expr_type(val.get("args", [{}])[i], proc) if i < len(val.get("args", [])) else "Object"
-                        if ".get(" in a_java:
+                        _tox_i = _tox_call_kind(a_java)
+                        if _tox_i is not None:
+                            # R3: `_toX` 可空 —— int 引数は null→0（算術既定）。
+                            _idef = {"Long": "0L", "Integer": "0", "Double": "0.0d",
+                                     "BigDecimal": "java.math.BigDecimal.ZERO"}[_tox_i]
+                            coerced.append(f"((Number) java.util.Objects.requireNonNullElse({a_java}, {_idef})).intValue()")
+                        elif ".get(" in a_java:
                             coerced.append(f"((Number) {_paren_cast_operand(a_java)}).intValue()")
                         elif a_type == "Object" and not _is_numeric_literal_expr(a_java):
                             coerced.append(f"((Number) {_paren_cast_operand(a_java)}).intValue()")
@@ -13966,6 +14333,12 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     if _new_args != args_java:
                         args_java = _new_args
                         args_str = ", ".join(args_java)
+                # R3: 算術テンプレート関数の `_toX` 実引数は null を返し得る
+                # —— Math.floor/%/signum 等の剥離で NPE。null→0 の非 null 保証
+                # boxed 形に置き換える（NVL/COALESCE 等の null 伝播系は除外）。
+                if func_name_lower in _TOX_ARG_SAFE_FUNCS:
+                    args_java = [(_tox_nullsafe_boxed(a) or a) for a in args_java]
+                    args_str = ", ".join(args_java)
                 tpl_args = {
                     "args": args_str,
                     "args0": args_java[0] if len(args_java) > 0 else "",
@@ -14337,7 +14710,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 try:
                     float(_low_str)
                     float(_high_str)
-                    _bd_expr = f"new java.math.BigDecimal(String.valueOf({expr_java}))"
+                    # R3: `.get()` 载体读可为 null —— String.valueOf(null)→"null"
+                    # は BigDecimal パースで NFE。null→0（範囲比較の既定）。
+                    _bd_expr = (f"java.util.Objects.requireNonNullElse("
+                                f"_toBigDecimal({expr_java}), java.math.BigDecimal.ZERO)")
                     cmp = (f"({_bd_expr}.compareTo(new java.math.BigDecimal({low_java})) >= 0"
                            f" && {_bd_expr}.compareTo(new java.math.BigDecimal({high_java})) <= 0)")
                 except (ValueError, TypeError):
@@ -14810,7 +15186,12 @@ def _widen_long_nullsafe(expr: str) -> str:
     dereferencing a possibly-null boxed value: primitive-producing exprs
     cannot be null (plain Number-unbox); boxed exprs get a null-guarded
     ternary so `Objects.isNull(...)`/`Objects.equals(...)` never NPE."""
-    e = expr.strip()
+    e = _tox_canonical(expr.strip())
+    # R3: `_toX(...)` 已是装箱可空 Long/Integer —— 经 `_toLong` 重包做
+    # 单次求值 widen（`(e == null ? null : ...)` 形态会对 mapper 调用
+    # 双重求值）。
+    if _tox_call_kind(e) is not None:
+        return f"_toLong({e})"
     if _is_primitive_producing(e):
         return f"((Number) ({e})).longValue()"
     return f"({e} == null ? null : ((Number) ({e})).longValue())"
@@ -16950,6 +17331,7 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
     if local_vars:
         for var_name, var_java_type in local_vars.items():
             java_name = snake_to_camel(var_name)
+            var_java_type = _carrier_inner_java_type(var_java_type)
             jdbc = java_type_to_jdbc(var_java_type)
             if jdbc and var_java_type:
                 placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={var_java_type}}}'
@@ -18271,7 +18653,13 @@ def _rewrite_sv_parse_calls(line: str) -> str:
             # 再帰的にネストも処理（String.valueOf(String.valueOf(x)) 等）
             expr = _rewrite_sv_parse_calls(expr)
             out.append(line[i:start])
-            out.append(f"{_SV_PARSE_MAP[fn]}({expr})")
+            # R3: `_toX` は R1-P5 以降 null を返し得る。この rewrite の対象は
+            # 数値 coercion（算術・比較・代入）で、NULL→0 が本来の意味論
+            # （helper が 0 を返していた時代と同じ）。requireNonNullElse で
+            # null→0 に固定し、算術コンテキストの NPE を防ぐ。
+            _helper = _SV_PARSE_MAP[fn]
+            _zero = {"_toDouble": "0.0d", "_toLong": "0L", "_toInteger": "0"}[_helper]
+            out.append(f"java.util.Objects.requireNonNullElse({_helper}({expr}), {_zero})")
             i = j + 1
         else:
             out.append(line[i:j + 1])

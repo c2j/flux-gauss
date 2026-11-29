@@ -127,7 +127,7 @@ public class WarpdriverStressTestService {
                 switch (currentState) {
                     case FetchLoop:
                     /* TODO: gSessionCounter() */ null = /* TODO: gSessionCounter() */ null + 1;
-                    pLogId.set(((Number) _toLong(this.nextval("seq_log_master"))).longValue());
+                    pLogId.set(_toLong(this.nextval("seq_log_master")));
                     // CALL sp_autonomous_audit(...)
                     if (java.util.Objects.equals(pMode, "FAST")) {
                         vCurOrdersResult = warpdriverStressTestMapper.selectSpMainOrchestrator_2(pBizDate, pMode, vDate);
@@ -391,7 +391,7 @@ public class WarpdriverStressTestService {
             java.util.List<String> vTasks = new java.util.ArrayList<>();
             vTasks = (java.util.List<String>) this.stringToArray(pTaskList, ",");
             for (int i = 1; i <= (vTasks).size(); i++) {
-                vTaskId = _toLong(Long.valueOf(String.valueOf(((java.util.List)(vTasks)).get((int)(i) - 1))));
+                vTaskId = java.util.Objects.requireNonNullElse(_toLong(Long.valueOf(String.valueOf(((java.util.List)(vTasks)).get((int)(i) - 1)))), 0L);
                 vJobName = String.valueOf(pJobPrefix + vTaskId + "_" + new java.text.SimpleDateFormat("HHmSSSs").format(new java.sql.Timestamp(System.currentTimeMillis())));
                 // Originally: DBE_SCHEDULER job for spGotoCleanupMaster
                 this.spGotoCleanupMaster(vTaskId, new java.util.concurrent.atomic.AtomicReference<>());
@@ -427,7 +427,7 @@ public class WarpdriverStressTestService {
             if (found) {
                 _row = vCurResult.get(vCurIdx);
                 vCurIdx++;
-                vChildId = (_row.get("v_child_id") != null ? (_row.get("v_child_id") instanceof Number ? ((Number) (_row.get("v_child_id"))).longValue() : _toLong(_row.get("v_child_id"))) : 0L);
+                vChildId = (_row.get("v_child_id") != null ? (_row.get("v_child_id") instanceof Number ? ((Number) (_row.get("v_child_id"))).longValue() : java.util.Objects.requireNonNullElse(_toLong(_row.get("v_child_id")), 0L)) : 0L);
             }
             if (!found) { break; }
             vCount = vCount + this.fnRecursiveTreeCleanup(((Number) (vChildId)).longValue(), pDepth + 1);
