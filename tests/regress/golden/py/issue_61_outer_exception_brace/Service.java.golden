@@ -24,7 +24,9 @@ public class Issue61OuterExceptionBraceService {
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
-        return new java.math.BigDecimal(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
     }
     // Source: pkg_issue61_exc.prc_get_zs_price (PROCEDURE) — issue_61_outer_exception_brace.sql:26-80
     public void prcGetZsPrice(String pISecurityId, String pIMarketType, AtomicReference<java.math.BigDecimal> pOMarketPrice, AtomicReference<String> pOPassFlag, AtomicReference<String> pOSucceed) {

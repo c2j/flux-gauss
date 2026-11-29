@@ -26,7 +26,9 @@ public class Issue41TypeSystemService {
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
-        return new java.math.BigDecimal(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
     }
     // Source: pkg_issue41_types.proc_transfer (PROCEDURE) — issue_41_type_system.sql:64-112
     @Transactional

@@ -31,19 +31,25 @@ public class WarpdriverStressTestService {
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
-        return new java.math.BigDecimal(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
     }
 
     private Long _toLong(Object v) {
         if (v == null) return 0L;
         if (v instanceof Number) return ((Number) v).longValue();
-        return Long.parseLong(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        return Long.parseLong(_s);
     }
 
     private Integer _toInteger(Object v) {
         if (v == null) return 0;
         if (v instanceof Number) return ((Number) v).intValue();
-        return Integer.parseInt(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        return Integer.parseInt(_s);
     }
 
     public Long nextval(String seqName) {
@@ -385,7 +391,7 @@ public class WarpdriverStressTestService {
             java.util.List<String> vTasks = new java.util.ArrayList<>();
             vTasks = (java.util.List<String>) this.stringToArray(pTaskList, ",");
             for (int i = 1; i <= (vTasks).size(); i++) {
-                vTaskId = Long.parseLong(String.valueOf(Long.valueOf(String.valueOf(((java.util.List)(vTasks)).get((int)(i) - 1)))));
+                vTaskId = _toLong(Long.valueOf(String.valueOf(((java.util.List)(vTasks)).get((int)(i) - 1))));
                 vJobName = String.valueOf(pJobPrefix + vTaskId + "_" + new java.text.SimpleDateFormat("HHmSSSs").format(new java.sql.Timestamp(System.currentTimeMillis())));
                 // Originally: DBE_SCHEDULER job for spGotoCleanupMaster
                 this.spGotoCleanupMaster(vTaskId, new java.util.concurrent.atomic.AtomicReference<>());
@@ -421,7 +427,7 @@ public class WarpdriverStressTestService {
             if (found) {
                 _row = vCurResult.get(vCurIdx);
                 vCurIdx++;
-                vChildId = (_row.get("v_child_id") != null ? (_row.get("v_child_id") instanceof Number ? ((Number) (_row.get("v_child_id"))).longValue() : Long.parseLong(String.valueOf(_row.get("v_child_id")))) : 0L);
+                vChildId = (_row.get("v_child_id") != null ? (_row.get("v_child_id") instanceof Number ? ((Number) (_row.get("v_child_id"))).longValue() : _toLong(_row.get("v_child_id"))) : 0L);
             }
             if (!found) { break; }
             vCount = vCount + this.fnRecursiveTreeCleanup(((Number) (vChildId)).longValue(), pDepth + 1);

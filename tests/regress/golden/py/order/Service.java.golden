@@ -17,6 +17,22 @@ public class OrderService {
     public OrderService(OrderMapper orderMapper) {
         this.orderMapper = orderMapper;
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return 0L;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        return Long.parseLong(_s);
+    }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        return Integer.parseInt(_s);
+    }
     // Source: pkg_order.create_order (PROCEDURE) — pkg_order.sql:1-12
     @Transactional
     public void createOrder(Long pUserId, Long pProductId, Integer pQty) {
@@ -36,8 +52,8 @@ public class OrderService {
         _row = orderMapper.selectTOrders(pOrderId);
         if (_row == null) _row = java.util.Collections.emptyMap();
         _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
-        vProductId = (_row.get("product_id") != null ? (_row.get("product_id") instanceof Number ? ((Number) (_row.get("product_id"))).longValue() : Long.parseLong(String.valueOf(_row.get("product_id")))) : 0L);
-        vQty = (_row.get("qty") != null ? (_row.get("qty") instanceof Number ? ((Number) _row.get("qty")).intValue() : Integer.parseInt(String.valueOf(_row.get("qty")))) : 0);
+        vProductId = (_row.get("product_id") != null ? (_row.get("product_id") instanceof Number ? ((Number) (_row.get("product_id"))).longValue() : _toLong(_row.get("product_id"))) : 0L);
+        vQty = (_row.get("qty") != null ? (_row.get("qty") instanceof Number ? ((Number) _row.get("qty")).intValue() : _toInteger(_row.get("qty"))) : 0);
         // CALL pkg_inventory.release_stock(...)
         _sqlRowCount = orderMapper.updateTOrders(pOrderId);
         // PERFORM pkg_common . log_operation ( 'ORDER' , 'CANCEL' , p_order_id )

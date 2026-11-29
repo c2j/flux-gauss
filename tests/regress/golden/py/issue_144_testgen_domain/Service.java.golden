@@ -39,6 +39,14 @@ public class Issue144TestgenDomainService {
         if (a0 == null || a1 == null || a2 == null) return null;
         return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return 0L;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        return Long.parseLong(_s);
+    }
     // Source: issue_144_testgen_domain.fnc_pick_day (FUNCTION) — issue_144_testgen_domain.sql:22-43
     public String fncPickDay(String pMode, String pStartDate, String pEndDate) {
         String vDay = null;
@@ -50,7 +58,7 @@ public class Issue144TestgenDomainService {
         } else {
             vDay = "00000000";
         }
-        vCnt = Long.parseLong(String.valueOf(Long.valueOf(_substr(String.valueOf(pStartDate), (5), (2)))));
+        vCnt = _toLong(Long.valueOf(_substr(String.valueOf(pStartDate), (5), (2))));
         return new java.text.DecimalFormat("#000000000").format(vCnt) + "|" + _oracleStrReplace(vDay, ":x", vDay);
     }
 

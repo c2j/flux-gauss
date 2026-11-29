@@ -18,6 +18,22 @@ public class Issue144CmpLiteralService {
     public Issue144CmpLiteralService(Issue144CmpLiteralMapper issue144CmpLiteralMapper) {
         this.issue144CmpLiteralMapper = issue144CmpLiteralMapper;
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return 0L;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0L;
+        return Long.parseLong(_s);
+    }
+
+    private Integer _toInteger(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        return Integer.parseInt(_s);
+    }
     // Source: pkg_issue144cmp.prc_cmp_literal (PROCEDURE) — issue_144_cmp_literal.sql:20-47
     public void prcCmpLiteral() {
         String vSuccResult = null;
@@ -36,10 +52,10 @@ public class Issue144CmpLiteralService {
             if (((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue() == Integer.parseInt("42")) {
                 vCnt = vCnt + 8;
             }
-            if (Long.parseLong(vSuccResult) == ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()) {
+            if (_toLong(vSuccResult) == ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()) {
                 vCnt = vCnt + 16;
             }
-            if (Integer.parseInt(vSuccResult) != ((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()) {
+            if (_toInteger(vSuccResult) != ((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()) {
                 vCnt = vCnt + 32;
             }
         }

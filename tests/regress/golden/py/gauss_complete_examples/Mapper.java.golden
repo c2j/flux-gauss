@@ -52,7 +52,7 @@ import java.util.Map;
         // gauss_complete_examples.sql:403 — pkg_dynamic_for_loop.proc_dynamic_for_processing
         int insertAuditLog_1(@Param("pTableName") String pTableName, @Param("pSelectColumns") String pSelectColumns, @Param("pWhereClause") String pWhereClause, @Param("pOrderBy") String pOrderBy, @Param("pProcessType") String pProcessType, @Param("vSql") String vSql);
         // gauss_complete_examples.sql:403 — pkg_dynamic_for_loop.proc_dynamic_for_processing
-        List<Map<String, Object>> selectProcDynamicForProcessing_5(@Param("pTableName") String pTableName, @Param("pSelectColumns") String pSelectColumns, @Param("pWhereClause") String pWhereClause, @Param("pOrderBy") String pOrderBy, @Param("pProcessType") String pProcessType);
+        List<Map<String, Object>> selectProcDynamicForProcessing_5(@Param("pTableName") String pTableName, @Param("pSelectColumns") String pSelectColumns, @Param("pWhereClause") String pWhereClause, @Param("pOrderBy") String pOrderBy, @Param("pProcessType") String pProcessType, @Param("vFuncExpr0") String vFuncExpr0);
         // gauss_complete_examples.sql:403 — pkg_dynamic_for_loop.proc_dynamic_for_processing
         int insertProcDynamicForProcessing(@Param("pTableName") String pTableName, @Param("vPkId") Integer vPkId);
         // gauss_complete_examples.sql:403 — pkg_dynamic_for_loop.proc_dynamic_for_processing

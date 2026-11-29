@@ -20,7 +20,9 @@ public class Issue44IfElsifGoto2Service {
     private Integer _toInteger(Object v) {
         if (v == null) return 0;
         if (v instanceof Number) return ((Number) v).intValue();
-        return Integer.parseInt(String.valueOf(v));
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        return Integer.parseInt(_s);
     }
     // Source: pkg_issue44_nested_exc.proc_nested_exception_blocks (PROCEDURE) — issue_44_if_elsif_goto_2.sql:30-87
     public void procNestedExceptionBlocks() {
