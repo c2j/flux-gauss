@@ -1020,7 +1020,8 @@ class TestIssue48_LongCompareToString:
 
         # proc_check_count should have Long or == comparisons, not string
         has_long_compare = bool(re.search(
-            r'compareTo\s*\(\s*Long\.valueOf|compareTo\s*\(\s*\d+L?\s*\)|==\s*\d+L?\b',
+            r'compareTo\s*\(\s*Long\.valueOf|compareTo\s*\(\s*\d+L?\s*\)|==\s*\d+L?\b'
+            r'|Objects\.equals\([^,]+,\s*(?:Long\.parseLong|\d+L?\b)',
             svc
         ))
         assert has_long_compare, (
@@ -1578,6 +1579,56 @@ class TestIssue144R1_ExprOutWriteback:
         assert "pSeed = " not in fnc_body[ret_idx:], (
             f"no write-back may follow a return statement, got:\n{fnc_body[:800]}"
         )
+
+
+class TestIssue144R1_BoxedNumCompare:
+    """R1-P5 (gh_comment 4731279911): boxed Long/Integer operands must use
+    value comparison, not Java reference `==`/`!=`; SQL NULL three-valued
+    logic must be preserved (`NULL <> 1` → false, not true); `_toLong`/
+    `_toInteger`/`_toDouble` must return null on NULL input, not 0."""
+
+    SQL_FILE = "issue_144_boxed_num_compare.sql"
+
+    def test_boxed_equality_is_value_compare_with_null_guards(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # Long = Long must be Objects.equals-based, never `vA == vB`.
+        assert "java.util.Objects.equals(vA, vB)" in svc, (
+            f"boxed Long equality must be value comparison, got:\n{svc[:1500]}"
+        )
+        assert not re.search(r'\bvA\s*==\s*vB\b', svc), (
+            f"reference == on boxed Longs must not be emitted, got:\n{svc[:1500]}"
+        )
+        # 1000 literal case: type-matched suffix (1000L for Long).
+        assert "java.util.Objects.equals(vA, 1000L)" in svc, (
+            f"Long vs int literal must be type-matched, got:\n{svc[:1500]}"
+        )
+
+    def test_null_three_valued_logic_preserved(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # `v_a <> 1` with v_a possibly NULL must be guarded: isNull check
+        # before the negated equals, so UNKNOWN stays false.
+        assert re.search(
+            r'Objects\.isNull\(vA\).*Objects\.isNull\(1L\).*!java\.util\.Objects\.equals\(vA, 1L\)',
+            svc,
+        ), f"NULL <> literal must keep three-valued false path, got:\n{svc[:1500]}"
+        # CASE operand form: no bare `==` between boxed vars.
+        assert "vA == vB" not in svc and "vA == 1000" not in svc, (
+            f"CASE comparisons must not use reference ==, got:\n{svc[:1500]}"
+        )
+
+    def test_to_x_helpers_return_null_not_zero(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        for helper in ("_toLong", "_toInteger", "_toDouble"):
+            m = re.search(rf'private [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
+            assert m, f"{helper} helper missing from generated service"
+            body = m.group(1)
+            assert "return 0" not in body and "return 0L" not in body and "return 0.0d" not in body, (
+                f"{helper} must return null on NULL input (SQL UNKNOWN), got:\n{body}"
+            )
+            assert "return null" in body
 
 
 # ── Meta: Verify all issue fixtures parse correctly ──────────────

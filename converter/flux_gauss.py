@@ -9587,12 +9587,24 @@ def _process_case_stmt(case_data: dict, proc: ProcedureInfo, all_packages: dict,
     else_stmts = case_data.get("else_stmts", [])
 
     operand_type = _infer_expr_type(case_data.get("expression", {}), proc)
-    is_primitive = operand_type in ("int", "Integer", "long", "Long", "short", "Short", "byte", "Byte", "double", "Double", "float", "Float", "boolean", "Boolean")
+    # R1-P5: boxed integral types are not primitive — `==` is reference
+    # equality; route them through strict SQL 3VL value comparison.
+    is_primitive = operand_type in ("int", "long", "short", "byte", "double", "float", "boolean")
+    operand_num_kind = _boxed_num_kind(operand_type) if not is_primitive else None
     first = True
     for when in whens:
         cond = _expr_to_java(when.get("condition", {}), proc, all_packages=all_packages)
         keyword = "if" if first else "} else if"
-        cmp = f"{operand} == {cond}" if is_primitive else f"java.util.Objects.equals({operand}, {cond})"
+        if operand_num_kind:
+            _cond_type = _infer_expr_type(when.get("condition", {}), proc)
+            _cond_kind = _boxed_num_kind(_cond_type)
+            if _cond_kind and _cond_kind != operand_num_kind:
+                cond = _coerce_type(cond, _cond_type, operand_num_kind)
+            cmp = _num_eq3vl(operand, cond, operand_num_kind, negated=False) or f"{operand} == {cond}"
+        elif is_primitive:
+            cmp = f"{operand} == {cond}"
+        else:
+            cmp = f"java.util.Objects.equals({operand}, {cond})"
         proc.java_logic_lines.append(f"{keyword} ({cmp}) {{")
         first = False
         for s in _iter_statements(when.get("stmts", [])):
@@ -13422,6 +13434,19 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         right = f"Long.parseLong({right})"
                     elif left_type == "String" and not _is_numeric_literal(val.get("left")):
                         left = f"Long.parseLong({left})"
+                    if op in ("=", "<>", "!="):
+                        # R1-P5: mixed boxed kinds (Long vs Integer) cannot
+                        # compareTo (compile error) and `==` would be a
+                        # reference compare — coerce Integer side to Long and
+                        # emit strict SQL 3VL value comparison.
+                        _l_kind = _boxed_num_kind(left_type)
+                        _r_kind = _boxed_num_kind(right_type)
+                        if _l_kind or _r_kind:
+                            if _l_kind == "Integer":
+                                left = _widen_long_nullsafe(left)
+                            if _r_kind == "Integer":
+                                right = _widen_long_nullsafe(right)
+                            return _num_eq3vl(left, right, "Long", negated=op in ("<>", "!=")) or f"{left} == {right}"
                     return f"{left}.compareTo({right}) {cmp_map[op]} 0"
 
                 # ── General type alignment for mixed-type numeric comparisons ──
@@ -13451,20 +13476,32 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
                         elif _common_type == "Double":
                             return f"Double.compare({left}, {right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, _common_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
-                    
+
                     # String vs Numeric comparison (non-Map.get)
                     if (_l_pri >= 0 and left_type != "Object") and right_type == "String" and ".get(" not in right:
                         cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
                         right = _coerce_type(right, "String", left_type)
                         if left_type == "java.math.BigDecimal":
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, left_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
                     if (_r_pri >= 0 and right_type != "Object") and left_type == "String" and ".get(" not in left:
                         cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
                         left = _coerce_type(left, "String", right_type)
                         if right_type == "java.math.BigDecimal":
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, right_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
 
                 if is_bd and op in ("+", "-", "*", "/") and not (left_type.startswith("java.sql.") or right_type.startswith("java.sql.")):
@@ -14119,7 +14156,11 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             operand_expr = val.get("operand") or val.get("expression")
             operand = _expr_to_java(operand_expr, proc, all_packages=all_packages) if operand_expr else None
             operand_type = _infer_expr_type(operand_expr, proc) if operand_expr and proc else "Object"
-            is_primitive = operand_type in ("int", "Integer", "long", "Long", "short", "Short", "byte", "Byte", "double", "Double", "float", "Float", "boolean", "Boolean")
+            # R1-P5: boxed integral types (Long/Integer) are NOT primitive —
+            # `==` on them is reference equality. Route them through strict
+            # SQL 3VL value comparison; true primitives keep `==`.
+            is_primitive = operand_type in ("int", "long", "short", "byte", "double", "float", "boolean")
+            operand_num_kind = _boxed_num_kind(operand_type) if not is_primitive else None
             cmp_op = "==" if is_primitive else ".equals"
             whens = val.get("whens", [])
             else_expr = val.get("else_expr") or val.get("else_result")
@@ -14137,7 +14178,16 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     result = results_java[i]
                     if has_bd and result_types[i] not in ("java.math.BigDecimal", "Object", ""):
                         result = f"java.math.BigDecimal.valueOf({result})"
-                    if is_primitive:
+                    if operand_num_kind:
+                        # Boxed integral operand: strict 3VL value comparison;
+                        # coerce a differently-boxed WHEN value to the
+                        # operand's kind so Objects.equals sees one Java type.
+                        _cond_type = _infer_expr_type(w.get("condition", {}), proc) if proc else "Object"
+                        _cond_kind = _boxed_num_kind(_cond_type)
+                        if _cond_kind and _cond_kind != operand_num_kind:
+                            cond = _coerce_type(cond, _cond_type, operand_num_kind)
+                        cmp_expr = _num_eq3vl(operand, cond, operand_num_kind, negated=False) or f"{operand} == {cond}"
+                    elif is_primitive:
                         # Parenthesize operand to prevent operator precedence issues
                         # e.g. "indexOf(x) + 1 == 0" must be "(indexOf(x) + 1) == 0"
                         operand_needs_parens = any(op in operand for op in (" + ", " - ", " * ", " / ", " % "))
@@ -14663,9 +14713,68 @@ def _str_expr_num_compare(left: str, right: str, left_type: str, right_type: str
              "float": "Float"}.get(num_type, num_type)
     str_num = _coerce_type(str_expr, "String", boxed)
     l2, r2 = (str_num, num_expr) if str_side == "left" else (num_expr, str_num)
+    if op in ("=", "<>", "!="):
+        _st = _num_eq3vl(l2, r2, boxed, negated=op in ("<>", "!="))
+        if _st is not None:
+            return _st
     cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==",
                "<>": "!=", "!=": "!="}
     return f"{l2} {cmp_map[op]} {r2}"
+
+
+_IMPURE_EXPR_RE = re.compile(
+    r'\b(?:this|svc\w*|[\w$]*Mapper|[\w$]*Service|jdbcTemplate|entityManager|session)\s*\.'
+)
+
+
+def _sql_eq3vl(left: str, right: str, *, negated: bool) -> str | None:
+    """Strict SQL three-valued `=`/`<>` for possibly-null operands (R1-P5,
+    gh_comment 4731279911): NULL on either side → UNKNOWN → false in boolean
+    context. `Objects.equals` alone gives value comparison but inverts
+    `NULL <> x` to true and `NULL = NULL` to true; the isNull guards keep
+    both sides honest. Returns None when an operand may have side effects —
+    the guards would evaluate a service/mapper call three times; the caller
+    then keeps the legacy form."""
+    if _IMPURE_EXPR_RE.search(left) or _IMPURE_EXPR_RE.search(right):
+        return None
+    eq = f"java.util.Objects.equals({left}, {right})"
+    body = f"!{eq}" if negated else eq
+    return (f"(!java.util.Objects.isNull({left}) && !java.util.Objects.isNull({right})"
+            f" && {body})")
+
+
+_INT_EQ_KINDS = {"Long", "Integer", "long", "int"}
+
+
+def _widen_long_nullsafe(expr: str) -> str:
+    """Widen an integral expr to `long` for strict-equality emission without
+    dereferencing a possibly-null boxed value: primitive-producing exprs
+    cannot be null (plain Number-unbox); boxed exprs get a null-guarded
+    ternary so `Objects.isNull(...)`/`Objects.equals(...)` never NPE."""
+    e = expr.strip()
+    if _is_primitive_producing(e):
+        return f"((Number) ({e})).longValue()"
+    return f"({e} == null ? null : ((Number) ({e})).longValue())"
+
+
+def _num_eq3vl(left: str, right: str, kind: str | None, *, negated: bool) -> str | None:
+    """`=`/`<>` emission for integral numeric operands already coerced to a
+    common `kind` (R1-P5): strict SQL 3VL value comparison via `_sql_eq3vl`,
+    with `_boxed_literal` suffix-matching so `Objects.equals(Long, 5L)`
+    compares equal Java types. Returns None for non-integral kinds
+    (Double/Float/BigDecimal keep their compareTo/`==` paths — Objects.equals
+    would break -0.0 == 0.0 and BigDecimal scale semantics) and for operands
+    with possible side effects (see `_sql_eq3vl`)."""
+    if kind is None or kind not in _INT_EQ_KINDS:
+        return None
+    bk = {"int": "Integer", "long": "Long"}.get(kind, kind)
+    l2 = _boxed_literal(left, bk) or left if bk in ("Long", "Integer") else left
+    r2 = _boxed_literal(right, bk) or right if bk in ("Long", "Integer") else right
+    strict = _sql_eq3vl(l2, r2, negated=negated)
+    if strict is not None:
+        return strict
+    eq = f"java.util.Objects.equals({l2}, {r2})"
+    return f"!{eq}" if negated else eq
 
 
 def _boxed_num_compare(left: str, right: str, left_type: str, right_type: str, *, negated: bool) -> str | None:
@@ -14677,18 +14786,22 @@ def _boxed_num_compare(left: str, right: str, left_type: str, right_type: str, *
     `=`/`!=` branches (Rust additionally covers Double/Float)."""
     lk = _boxed_num_kind(left_type)
     rk = _boxed_num_kind(right_type)
+    pairs = []
     if lk is not None:
         lit = _boxed_literal(right, lk)
         if lit is not None:
-            eq = f"java.util.Objects.equals({left}, {lit})"
-            return f"!{eq}" if negated else eq
+            pairs.append((left, lit))
     if rk is not None:
         lit = _boxed_literal(left, rk)
         if lit is not None:
-            eq = f"java.util.Objects.equals({lit}, {right})"
-            return f"!{eq}" if negated else eq
-    if lk is not None and lk == rk:
-        eq = f"java.util.Objects.equals({left}, {right})"
+            pairs.append((lit, right))
+    if not pairs and lk is not None and lk == rk:
+        pairs.append((left, right))
+    for l2, r2 in pairs:
+        strict = _sql_eq3vl(l2, r2, negated=negated)
+        if strict is not None:
+            return strict
+        eq = f"java.util.Objects.equals({l2}, {r2})"
         return f"!{eq}" if negated else eq
     return None
 
@@ -17154,28 +17267,28 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if "_toLong(" in all_body_text:
         lines.append("")
         lines.append("    private Long _toLong(Object v) {")
-        lines.append("        if (v == null) return 0L;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0L;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Long.parseLong(_s);")
         lines.append("    }")
     if "_toInteger(" in all_body_text:
         lines.append("")
         lines.append("    private Integer _toInteger(Object v) {")
-        lines.append("        if (v == null) return 0;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Integer.parseInt(_s);")
         lines.append("    }")
     if "_toDouble(" in all_body_text:
         lines.append("")
         lines.append("    private Double _toDouble(Object v) {")
-        lines.append("        if (v == null) return 0.0d;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0.0d;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Double.parseDouble(_s);")
         lines.append("    }")
     if "_oracleStrReplace(" in all_body_text:
@@ -17321,28 +17434,28 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if _post_need("_toLong("):
         lines.append("")
         lines.append("    private Long _toLong(Object v) {")
-        lines.append("        if (v == null) return 0L;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0L;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Long.parseLong(_s);")
         lines.append("    }")
     if _post_need("_toInteger("):
         lines.append("")
         lines.append("    private Integer _toInteger(Object v) {")
-        lines.append("        if (v == null) return 0;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Integer.parseInt(_s);")
         lines.append("    }")
     if _post_need("_toDouble("):
         lines.append("")
         lines.append("    private Double _toDouble(Object v) {")
-        lines.append("        if (v == null) return 0.0d;")
+        lines.append("        if (v == null) return null;")
         lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
         lines.append("        String _s = String.valueOf(v);")
-        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return 0.0d;")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
         lines.append("        return Double.parseDouble(_s);")
         lines.append("    }")
     if _post_need("_oracleStrReplace("):

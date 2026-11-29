@@ -18,10 +18,10 @@ public class DynamicXmlService {
     }
 
     private Integer _toInteger(Object v) {
-        if (v == null) return 0;
+        if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return 0;
+        if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
     // Source: pkg_dynamic_xml.proc_conditional_query (PROCEDURE) — pkg_dynamic_xml.sql:47-78

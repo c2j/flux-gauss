@@ -24,7 +24,7 @@ public class Issue144BindIndexService {
         String vXmlTmp = null;
         vCol = "pk_id";
         vParaNum = Long.valueOf(2);
-        if (java.util.Objects.equals(vParaNum, 1L)) {
+        if ((!java.util.Objects.isNull(vParaNum) && !java.util.Objects.isNull(1L) && java.util.Objects.equals(vParaNum, 1L))) {
             issue144BindIndexMapper.selectPrcBindIndex(pSeqno);
         } else {
             issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno, pFundId);

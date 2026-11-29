@@ -65,9 +65,10 @@ class TestExprToJavaBinaryOp:
             {"BinaryOp": {"op": "=", "left": {"ColumnRef": ["x"]}, "right": {"Literal": {"Integer": 1}}}},
             proc,
         )
-        # x is Integer: boxed-vs-literal must use Objects.equals (null-safe,
-        # type-matched) — mirrors the Rust engine.
-        assert result == "java.util.Objects.equals(x, 1)"
+        # x is Integer: boxed-vs-literal must use null-safe strict 3VL
+        # Objects.equals (mirrors the Rust engine's boxed comparison path).
+        assert result == ("(!java.util.Objects.isNull(x) && !java.util.Objects.isNull(1)"
+                          " && java.util.Objects.equals(x, 1))")
 
     def test_string_concat(self, proc):
         result = fg._expr_to_java(
@@ -95,7 +96,8 @@ class TestExprToJavaBinaryOp:
             {"BinaryOp": {"op": "<>", "left": {"ColumnRef": ["x"]}, "right": {"Literal": {"Integer": 0}}}},
             proc,
         )
-        assert result == "!java.util.Objects.equals(x, 0)"
+        assert result == ("(!java.util.Objects.isNull(x) && !java.util.Objects.isNull(0)"
+                          " && !java.util.Objects.equals(x, 0))")
 
     def test_greater_than(self, proc):
         result = fg._expr_to_java(
@@ -419,11 +421,15 @@ class TestBoxedNumCompare:
 
     def test_long_var_equals_int_literal(self):
         proc = self._proc_with(v_flag="Long")
-        assert self._eq("v_flag", 0, proc) == "java.util.Objects.equals(vFlag, 0L)"
+        assert self._eq("v_flag", 0, proc) == (
+            "(!java.util.Objects.isNull(vFlag) && !java.util.Objects.isNull(0L)"
+            " && java.util.Objects.equals(vFlag, 0L))")
 
     def test_long_var_not_equals_int_literal(self):
         proc = self._proc_with(v_flag="Long")
-        assert self._eq("v_flag", 1, proc, op="!=") == "!java.util.Objects.equals(vFlag, 1L)"
+        assert self._eq("v_flag", 1, proc, op="!=") == (
+            "(!java.util.Objects.isNull(vFlag) && !java.util.Objects.isNull(1L)"
+            " && !java.util.Objects.equals(vFlag, 1L))")
 
     def test_double_and_float_vars_keep_compareto_path(self):
         # Intentional divergence from Rust: Double/Float stay on
@@ -441,7 +447,9 @@ class TestBoxedNumCompare:
                           "right": {"ColumnRef": ["v_flag"]}}},
             proc,
         )
-        assert result == "java.util.Objects.equals(3L, vFlag)"
+        assert result == (
+            "(!java.util.Objects.isNull(3L) && !java.util.Objects.isNull(vFlag)"
+            " && java.util.Objects.equals(3L, vFlag))")
 
     def test_same_kind_boxed_vars_use_objects_equals(self):
         # `Long == Long` is reference equality — wrong outside Integer cache.
@@ -452,13 +460,14 @@ class TestBoxedNumCompare:
                           "right": {"ColumnRef": ["v_b"]}}},
             proc,
         )
-        assert result == "java.util.Objects.equals(vA, vB)"
+        assert result == (
+            "(!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB)"
+            " && java.util.Objects.equals(vA, vB))")
 
-    def test_mixed_boxed_kinds_fall_through(self):
-        # Long vs Integer var: kinds differ → not Objects.equals (which would
-        # compare Long vs Integer and always be false). Falls through to the
-        # existing compareTo path. NOTE: `vA.compareTo(vB)` on an Integer arg
-        # is a pre-existing compile hazard, unchanged by this fix.
+    def test_mixed_boxed_kinds_nullsafe_widen(self):
+        # Long vs Integer var: kinds differ → Integer side is widened to Long
+        # via a null-guarded ternary (plain `.longValue()` would NPE under the
+        # Objects.isNull guard), then strict 3VL Objects.equals applies.
         proc = self._proc_with(v_a="Long", v_b="Integer")
         result = fg._expr_to_java(
             {"BinaryOp": {"op": "=",
@@ -466,7 +475,9 @@ class TestBoxedNumCompare:
                           "right": {"ColumnRef": ["v_b"]}}},
             proc,
         )
-        assert "Objects.equals" not in result
+        assert "compareTo" not in result
+        assert "Objects.equals" in result
+        assert "vB == null ? null" in result
 
     def test_atomic_reference_long_inner_type(self):
         proc = self._proc_with(v_flag="AtomicReference<Long>")

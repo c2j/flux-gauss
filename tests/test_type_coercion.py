@@ -337,8 +337,9 @@ class TestComparisonTypeCoercion:
         proc = self._make_proc(local_vars={"v_a": "Integer", "v_b": "Integer"})
         expr = {"BinaryOp": {"left": {"PlVariable": ["v_a"]}, "op": "=", "right": {"PlVariable": ["v_b"]}}}
         result = fg._expr_to_java(expr, proc)
-        assert result == "java.util.Objects.equals(vA, vB)", \
-            f"Expected Objects.equals for same-kind boxed vars, got: {result}"
+        assert result == ("(!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB)"
+                          " && java.util.Objects.equals(vA, vB))"), \
+            f"Expected strict 3VL Objects.equals for same-kind boxed vars, got: {result}"
 
     def test_compare_integer_vs_double(self):
         """v_int > v_dbl -> coerce to Double comparison"""
