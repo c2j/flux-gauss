@@ -13,6 +13,10 @@ pub struct ExtractionResult {
     pub packages: Vec<PackageInfo>,
     pub skipped: Vec<SkippedItem>,
     pub errors: Vec<ConversionError>,
+    /// Custom types declared in files that yield no procedures (pure DDL
+    /// files like `06_types.sql`) — they must still feed the global type
+    /// namespace or cross-file `v dept_summary` declarations stay Object.
+    pub orphan_custom_types: HashMap<String, CustomTypeInfo>,
 }
 
 pub fn extract_from_parse_output(
@@ -268,7 +272,10 @@ pub fn extract_from_parse_output(
         }
     }
 
-    if !procedures.is_empty() {
+    let mut orphan_custom_types = HashMap::new();
+    if procedures.is_empty() && !custom_types.is_empty() {
+        orphan_custom_types = custom_types;
+    } else if !procedures.is_empty() {
         let pkg_name = if !current_pkg_name.is_empty() {
             current_pkg_name
         } else if let Some(first_proc) = procedures.first() {
@@ -291,7 +298,7 @@ pub fn extract_from_parse_output(
         ));
     }
 
-    ExtractionResult { packages, skipped, errors }
+    ExtractionResult { packages, skipped, errors, orphan_custom_types }
 }
 
 fn extract_package_item(

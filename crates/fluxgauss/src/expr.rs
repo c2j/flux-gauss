@@ -5556,6 +5556,20 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
         }
         _ => {}
     }
+    // RECORD/rowtype 字段读：声明字段类型优先（Python `_infer_expr_type`
+    // 对偶）。`v_summary.total_salary`(NUMERIC) 渲染为 Map.getOrDefault，
+    // 渲染侧兜底只能推出 ""/Object，compareTo 落在 raw Object 上编译失败。
+    if let ogsql_parser::ast::Expr::FieldAccess { object, field } = ast {
+        let base = match object.as_ref() {
+            ogsql_parser::ast::Expr::PlVariable(n) | ogsql_parser::ast::Expr::ColumnRef(n) => n.join("."),
+            _ => String::new(),
+        };
+        if !base.is_empty() {
+            if let Some(t) = record_field_java_type(proc, &base, field) {
+                return t;
+            }
+        }
+    }
     // 渲染侧兜底：方法返回类型先于变量名前缀推断。
     let j = java.trim();
     if j.ends_with(".longValue()")

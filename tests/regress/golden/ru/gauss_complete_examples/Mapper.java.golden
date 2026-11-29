@@ -91,5 +91,5 @@ public interface GaussCompleteExamplesMapper {
     // {FIXTURES_ROOT}/gauss_complete_examples.sql:704 — pkg_cursor_lifecycle.proc_get_raw_cursor
     List<Map<String, Object>> selectProcGetRawCursor(@Param("pDeptId") Integer pDeptId);
     // {FIXTURES_ROOT}/gauss_complete_examples.sql:717 — pkg_cursor_lifecycle.proc_enhance_cursor
-    int insertProcEnhanceCursor(@Param("pInCursor") Object pInCursor, @Param("vTemp") Object vTemp, @Param("vId") Integer vId, @Param("vName") String vName, @Param("vSalary") java.math.BigDecimal vSalary, @Param("vDeptId") Integer vDeptId, @Param("vHireDate") java.sql.Date vHireDate);
+    int insertProcEnhanceCursor(@Param("pInCursor") java.util.List<java.util.Map<String, Object>> pInCursor, @Param("vTemp") Object vTemp, @Param("vId") Integer vId, @Param("vName") String vName, @Param("vSalary") java.math.BigDecimal vSalary, @Param("vDeptId") Integer vDeptId, @Param("vHireDate") java.sql.Date vHireDate);
 }

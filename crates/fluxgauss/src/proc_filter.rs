@@ -386,6 +386,7 @@ mod tests {
             skipped: Vec::new(),
             errors: Vec::new(),
             filter_dropped: Vec::new(),
+            orphan_custom_types: HashMap::new(),
         }
     }
 

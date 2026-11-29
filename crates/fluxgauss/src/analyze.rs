@@ -202,11 +202,8 @@ pub fn analyze_procedure(
     // with a custom RECORD type (e.g. `p_rec IN rec_param`) also need field
     // types — they lower to Map<String,Object> but scalar field reads must
     // cast back to the declared Java type.
-    let record_params: Vec<(String, String)> = proc
-        .parameters
-        .iter()
-        .map(|p| (p.name.clone(), p.sql_type.clone()))
-        .collect();
+    let record_params: Vec<(String, String)> =
+        proc.parameters.iter().map(|p| (p.name.clone(), p.sql_type.clone())).collect();
     for (pname, sql_type) in record_params {
         if proc.param_rowtype_fields.contains_key(&pname.to_lowercase()) {
             continue;
@@ -215,11 +212,8 @@ pub fn analyze_procedure(
             .or_else(|| crate::extract::find_custom_type(&proc.custom_types, &sql_type.to_lowercase()))
         {
             if ct.is_record && !ct.fields.is_empty() {
-                let fields: std::collections::HashMap<String, String> = ct
-                    .fields
-                    .iter()
-                    .map(|(n, t)| (n.to_lowercase(), t.clone()))
-                    .collect();
+                let fields: std::collections::HashMap<String, String> =
+                    ct.fields.iter().map(|(n, t)| (n.to_lowercase(), t.clone())).collect();
                 proc.param_rowtype_fields.insert(pname.to_lowercase(), fields);
             }
         }
@@ -469,11 +463,8 @@ pub fn process_declaration(
                                 // Issue #144 R1-R1: plain custom RECORD locals
                                 // (non-shim) also expose declared field types
                                 // so `v.f` scalar reads cast correctly.
-                                let fields: std::collections::HashMap<String, String> = ct
-                                    .fields
-                                    .iter()
-                                    .map(|(n, t)| (n.to_lowercase(), t.clone()))
-                                    .collect();
+                                let fields: std::collections::HashMap<String, String> =
+                                    ct.fields.iter().map(|(n, t)| (n.to_lowercase(), t.clone())).collect();
                                 proc.rowtype_field_types.insert(var.name.to_lowercase(), fields);
                             }
                             "Map<String, Object>".into()
