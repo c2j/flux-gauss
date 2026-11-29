@@ -920,6 +920,43 @@ fn phase2_analyze(
             // so `_outTmpN` writebacks stay `.set(...)` form).
             crate::analyze::fix_call_arg_carriers(proc, &proc_summaries);
             crate::analyze::promote_out_local_vars(proc);
+            // 自包 `pkg.var :=` 写经 cross_pkg_var_info 降为 `this.<field> =`，
+            // 绕过 statement.rs 的 written_package_vars 登记（var_base 是包
+            // 限定名而非变量名）——文本扫描补回，避免 service 把可写包字段
+            // 误标 `final`（issue #144 batch5 carrier: RptAddedFunction
+            // outErrMsg 族）。
+            if !proc.package_vars.is_empty() && !proc.java_logic_lines.is_empty() {
+                let write_res: Vec<(regex::Regex, String)> = proc
+                    .package_vars
+                    .keys()
+                    .map(|k| {
+                        let camel = crate::naming::snake_to_camel(k);
+                        (
+                            regex::Regex::new(&format!(r"(?:\bthis\.)?\b{}\s*=(?:[^=]|$)", regex::escape(&camel)))
+                                .unwrap(),
+                            k.clone(),
+                        )
+                    })
+                    .collect();
+                let mut to_insert: Vec<String> = Vec::new();
+                'lines: for line in &proc.java_logic_lines {
+                    let t = line.trim_start();
+                    if t.starts_with("//") || t.starts_with("/*") {
+                        continue;
+                    }
+                    for (re, snake) in &write_res {
+                        if !proc.written_package_vars.contains(snake) && re.is_match(line) {
+                            to_insert.push(snake.clone());
+                            // 同名字段只需命中一次即可，但继续扫其它行无意义——
+                            // 直接记入后跳过该字段的重复检查由 contains 守卫。
+                        }
+                    }
+                    if to_insert.len() == write_res.len() {
+                        break 'lines;
+                    }
+                }
+                proc.written_package_vars.extend(to_insert);
+            }
         }
         crate::analyze::discover_cross_service_refs(pkg, &all_pkg_names);
         crate::analyze::collect_tobefix_warnings(pkg, ctx);

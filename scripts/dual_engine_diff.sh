@@ -15,6 +15,7 @@
 #   OGSQL_BIN    ogsql binary for the Python engine (default /opt/homebrew/bin/ogsql)
 #   RUST_BIN     fluxgauss binary (default: cargo run -q -p fluxgauss --)
 #   KEEP=1       keep temp dirs and print their paths
+#   --raw        disable normalization (diff generated sources verbatim)
 #
 # Exit code: 0 = no divergence on any compared file; 1 = divergence found;
 #            2 = tool/usage error.
@@ -29,11 +30,13 @@ CONVERTER="$REPO_ROOT/converter/flux_gauss.py"
 FIXTURE_GLOB="tests/regress/fixtures/issue_144_*.sql"
 SAMPLE_N=5
 
+NORMALIZE=1
 fixtures=()
 for arg in "$@"; do
     case "$arg" in
         --all-issue144) ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        --raw) NORMALIZE=0 ;;
+        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         *) fixtures+=("$arg") ;;
     esac
 done
@@ -49,15 +52,63 @@ command -v "$PYTHON_BIN" >/dev/null 2>&1 || { echo "dual_engine_diff: python not
 [ -x "$OGSQL_BIN" ] || { echo "dual_engine_diff: ogsql not found: $OGSQL_BIN" >&2; exit 2; }
 [ -f "$CONVERTER" ] || { echo "dual_engine_diff: converter not found: $CONVERTER" >&2; exit 2; }
 
-# Normalize generated sources for cross-engine diff:
-#  - strip trailing whitespace
-#  - collapse any path prefix ending in .sql to the bare filename (Source:
-#    comments embed absolute paths on the Rust side, relative on Python)
-#  - drop pure timestamp/report lines if any leak into src/
+# Normalize generated sources for cross-engine diff (P3 装饰性降噪，
+# devin-issue144-020):
+#  - strip trailing whitespace; collapse path prefix ending in .sql to the
+#    bare filename (Source: comments embed absolute paths on the Rust side,
+#    relative on Python); drop timestamp lines
+#  - drop pure comment lines (//, /*, *, <!--) — comment content/position is
+#    decoration; EXCEPT `// UNREACHABLE:` which carries commented-out code
+#    and therefore encodes a semantic reachability decision
+#  - drop blank lines; strip leading indentation
+#  - sort contiguous `import ` blocks (import order is decoration)
+#  - ServiceTest mock key naming: camelCase→snake_case on first-arg quoted
+#    keys of .put(/.get(/.getOrDefault(/.containsKey( in test sources only
+#    (record-key naming in main sources stays visible — it is semantic)
 normalize() {
-    sed -E -e 's/[[:space:]]+$//' \
-           -e 's#(/[A-Za-z0-9_.-]+)*/([A-Za-z0-9_-]+\.sql)#\2#g' \
-           -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+//g' "$1"
+    if [ "$NORMALIZE" = "0" ]; then cat "$1"; return; fi
+    perl -e '
+        use strict; use warnings;
+        my $is_test = $ARGV[0] =~ m{/test/|Test\.java$};
+        local $/;
+        my $src = <>;
+        # 多行块注释整体剥离（生成代码中 /* */ 与 <!-- --> 仅注释用途）
+        $src =~ s{/\*.*?\*/}{}gs;
+        $src =~ s/<!--.*?-->//gs;
+        my @imp;
+        sub flush_imp { print map { "$_\n" } sort @imp if @imp; @imp = (); }
+        for my $l (split /\n/, $src, -1) {
+            $l =~ s/[ \t]+$//;
+            $l =~ s{(?:/[A-Za-z0-9_.-]+)*/([A-Za-z0-9_-]+\.sql)}{$1}g;
+            $l =~ s/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?//g;
+            next if $l =~ /^\s*$/;
+            if ($l =~ m{^\s*//} && $l !~ m{//\s*UNREACHABLE:}) {
+                flush_imp(); next;
+            }
+            $l =~ s/^\s+//;
+            if ($is_test) {
+                $l =~ s{(\.(?:put|get|getOrDefault|containsKey)\(\s*")([a-z][A-Za-z0-9_]*")}
+                       { my ($pre, $key) = ($1, $2);
+                         $key =~ s/([a-z0-9])([A-Z])/$1 . "_" . lc($2)/ge;
+                         $key = lc($key);
+                         $pre . $key }ge;
+                # camel/snake 双键归一后同一 key 可能出现重复 put —— 按 key 去重
+                # （仅字面量值，含括号的复杂值不匹配、保持原样）。
+                my %seen_put;
+                $l =~ s{((\w+\.)?put\("([^"]+)",\s*[^;()]*\))\s*;?}
+                       { my ($call, $recv, $key) = ($1, $2 // "", $3);
+                         my $dk = $recv . $key;
+                         $seen_put{$dk}++ ? "" : "$call;" }ge;
+            }
+            # put 去重后可能残留连续空白/行尾空格 —— 统一归一
+            $l =~ s/;[ \t]{2,}/; /g;
+            $l =~ s/[ \t]+$//;
+            if ($l =~ /^import\s/) { push @imp, $l; next; }
+            flush_imp();
+            print "$l\n";
+        }
+        flush_imp();
+    ' "$1"
 }
 
 # Collect comparable generated files: everything under <out>/src.
