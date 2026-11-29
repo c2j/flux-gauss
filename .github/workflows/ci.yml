@@ -231,10 +231,10 @@ jobs:
       - name: Run dual-engine diff on issue_144 fixtures
         # budget = known semantic divergence backlog（020 residual 分类，
         # devin-issue144-020/022 报告）。engine_fails / file_set_divs 永远
-        # 必红，预算只覆盖 content diff_lines。ratchet：每完成一轮同步批次
-        # 应下调该值；当前实测 693 行（17 fixtures），上取整 700。
+        # 必红，预算只覆盖 content diff_lines。ratchet：每轮同步/修复轮后
+        # 应下调该值；当前实测 728 行（18 fixtures，含 023 新增 fixture），上取整 750。
         run: |
           PYTHON_BIN=python3 \
           RUST_BIN=target/release/fluxgauss \
-          DUAL_DIFF_MAX_LINES=700 \
+          DUAL_DIFF_MAX_LINES=750 \
           bash scripts/dual_engine_diff.sh --all-issue144
