@@ -36,7 +36,12 @@ fn null_comparison_result(l: &str, r: &str) -> String {
 /// `expr == null` would not compile (primitive `double`/`int`/`long`).
 fn expr_never_null_java(expr: &str, proc: &ProcedureInfo) -> bool {
     let t = expr.trim();
-    if t.is_empty() || t == "null" || has_top_level_question(t) {
+    if t.is_empty() || t == "null" {
+        return false;
+    }
+    // A parenthesised top-level ternary (`(x == null ? null : new BigDecimal(x))`)
+    // can still yield null — strip the wrapping parens before probing for `?`.
+    if has_top_level_question(strip_outer_parens(t)) {
         return false;
     }
     if t == "true" || t == "false" || t.starts_with('"') || t.starts_with('\'') {
@@ -307,6 +312,10 @@ pub fn assignment_to_java(
                     format!("Long.valueOf({})", val)
                 } else if ptype == "Long" && val.chars().all(|c| c.is_ascii_digit()) {
                     format!("Long.valueOf({})", java_int_lit(&val))
+                } else if ptype == "Long" && produces_double_top(&val) {
+                    // Top-level double producer (Math.round/Math.pow chains)
+                    // cannot dereference `.longValue()` — narrow with (long).
+                    format!("(long)({})", val)
                 } else if ptype == "Long" && (val.contains("BigDecimal") || val.contains("java.math.BigDecimal")) {
                     format!("({}).longValue()", val)
                 } else if ptype == "Long" {
@@ -660,6 +669,88 @@ fn produces_double(expr: &str) -> bool {
         || expr.contains("Math.sqrt")
         || expr.contains(" / ")
         || has_decimal_literal(expr)
+}
+
+/// Depth-0-aware variant of `produces_double`: markers nested inside call
+/// arguments (`BigDecimal.valueOf(a / b)`, `String.valueOf(x.doubleValue())`)
+/// do not make the OUTER expression a double — a `v.multiply(..).divide(..)`
+/// chain stays BigDecimal even when an argument contains ` / `.
+fn produces_double_top(expr: &str) -> bool {
+    let t = strip_outer_parens(expr.trim());
+    let b = t.as_bytes();
+    // Pass 1: a `/` or `.`+digit at bracket depth 0 is a top-level numeric
+    // division / decimal literal — the expression yields double.
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    let mut prev_digit = false;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'"' | b'\'' => {
+                let q = c;
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                    } else if b[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                prev_digit = false;
+                continue;
+            }
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b'/' if depth == 0
+                && (i == 0 || (b[i - 1] != b'/' && b[i - 1] != b'*'))
+                && (i + 1 >= b.len() || (b[i + 1] != b'/' && b[i + 1] != b'*')) =>
+            {
+                return true;
+            }
+            b'.' if depth == 0 && prev_digit && i + 1 < b.len() && b[i + 1].is_ascii_digit() => return true,
+            _ => {}
+        }
+        prev_digit = c.is_ascii_digit();
+        i += 1;
+    }
+    // Pass 2: double-yielding call markers that start at bracket depth 0.
+    // Any depth-0 `Math.*` call is treated as double-producing: the consumers
+    // only use this to pick `(long)` narrowing, which is a harmless identity
+    // cast on the long/int-returning Math fns (round/floorDiv/*Exact) and
+    // avoids the inconvertible `(Number)(primitive)` fallback.
+    const MARKERS: [&str; 4] = [".doubleValue()", "Math.pow", "Math.sqrt", "Double.parseDouble"];
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                    } else if b[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            _ => {
+                if depth == 0 && (MARKERS.iter().any(|m| t[i..].starts_with(m)) || t[i..].starts_with("Math.")) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// True if the expression yields a PRIMITIVE int. Java will not convert `int` to
@@ -1040,6 +1131,13 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
         Some(t) if (t == "Long" || t == "long") && trimmed.contains(".indexOf(") && !trimmed.contains("(long)") => {
             format!("(long)({})", trimmed)
         }
+        Some(t) if (t == "Long" || t == "long") && produces_double_top(trimmed) => {
+            // `Math.round(...)/Math.pow(...)` and friends yield a primitive
+            // double even when the expression text mentions BigDecimal —
+            // `.longValue()` cannot dereference a primitive. Narrow with a
+            // `(long)` cast; it autoboxes for boxed-Long targets.
+            format!("(long)({})", trimmed)
+        }
         Some(t) if (t == "Long" || t == "long") && trimmed.contains("BigDecimal") => {
             format!("({}).longValue()", trimmed)
         }
@@ -1316,6 +1414,8 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
         let inner = target_type.trim_start_matches("AtomicReference<").trim_end_matches('>').trim().to_string();
         let wrapped = if inner == "String" && !trimmed.starts_with('"') && trimmed != "null" {
             format!("String.valueOf({})", trimmed)
+        } else if inner.contains("Long") && produces_double_top(trimmed) {
+            format!("(long)({})", trimmed)
         } else if inner.contains("Long") && trimmed.contains("BigDecimal") {
             format!("({}).longValue()", trimmed)
         } else {
@@ -2548,6 +2648,10 @@ fn wrap_bigdecimal(expr: &str, already_bd: bool, proc: &ProcedureInfo) -> String
     } else {
         if trimmed.contains("BigDecimal") {
             trimmed.to_string()
+        } else if resolve_var_java_type(trimmed, proc).is_some_and(|t| t.contains("String")) {
+            // Declared-String operand: BigDecimal.valueOf has no String
+            // overload — the String constructor is the numeric-text parse.
+            format!("new java.math.BigDecimal(String.valueOf({}))", trimmed)
         } else {
             format!("java.math.BigDecimal.valueOf({})", java_int_lit(trimmed))
         }
@@ -3067,7 +3171,7 @@ fn safe_long_value(expr: &str) -> String {
     // String-producing operands (`SimpleDateFormat.format`, concat chains)
     // cannot cast to Number — parse the text inside the same null-safe
     // Optional wrapper so SQL NULL still degrades to 0L.
-    if expr.contains(".format(") || expr.contains(".concat(") {
+    if expr.contains(".format(") || expr.contains(".concat(") || expr.contains("(String)") {
         return format!(
             "java.util.Optional.ofNullable({}).map(__o -> Long.parseLong(String.valueOf(__o))).orElse(0L)",
             expr
@@ -3998,7 +4102,14 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
     let jargs: Vec<String> = args.iter().map(|a| expr_to_java(a, proc)).collect();
     match upper.as_str() {
         "NVL" | "COALESCE" if jargs.len() >= 2 => {
-            let else_val = if is_bigdecimal_var(&jargs[0], proc) && jargs[1].trim().chars().all(|c| c.is_ascii_digit()) {
+            // The rendered arg0 may be a null-safe BigDecimal ternary that
+            // is_bigdecimal_var cannot resolve textually — looks_bd_expr
+            // catches the `new BigDecimal(`/`.setScale(` markers so the int
+            // literal else-arm is promoted to BigDecimal.valueOf instead of
+            // producing an `int`/`BigDecimal` ternary type error.
+            let else_val = if (is_bigdecimal_var(&jargs[0], proc) || (looks_bd_expr(&jargs[0]) && !produces_double(&jargs[0])))
+                && jargs[1].trim().chars().all(|c| c.is_ascii_digit())
+            {
                 format!("java.math.BigDecimal.valueOf({})", java_int_lit(&jargs[1]))
             } else {
                 jargs[1].clone()
@@ -4140,7 +4251,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                     };
                     format!("{}.setScale({}, java.math.RoundingMode.HALF_UP)", arg, scale_int)
                 } else {
-                    let scale_dbl = if is_bigdecimal_var(&jargs[1], proc) {
+                    let scale_dbl = if is_bigdecimal_var(&jargs[1], proc) && !produces_double(&jargs[1]) {
                         format!("{}.doubleValue()", jargs[1])
                     } else {
                         parse_string_math_arg(&jargs[1], proc)

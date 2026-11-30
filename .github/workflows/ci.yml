@@ -113,6 +113,15 @@ jobs:
           chmod +x ogsql-artifact/ogsql
           echo "OGSQL_BIN=$PWD/ogsql-artifact/ogsql" >> "$GITHUB_ENV"
 
+      # compile_gate tests (tests/regress/test_compile_gate.py) run mvn/javac
+      # inside pytest — Java must be on PATH before the regression step, not
+      # after it (R2-R3, PR #145 review gh_comment 4733650529).
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
       - name: Run Python unit tests
         run: python3 -m pytest tests/ -v --tb=short --ignore=tests/regress
 
@@ -121,12 +130,6 @@ jobs:
 
       - name: Run Python converter
         run: python3 converter/flux_gauss.py -c demo-project/fluxgauss_py.yaml
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          java-version: "17"
-          distribution: "temurin"
 
       - name: Compile generated output
         run: cd dest_py && mvn compile --batch-mode --quiet

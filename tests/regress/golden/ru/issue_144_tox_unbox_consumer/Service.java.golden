@@ -23,10 +23,10 @@ public class UnboxService {
     public void prcUnbox(AtomicReference<Long> pOPrice, AtomicReference<Long> pOOut, String pS, long pN) {
         Double vD = 0.0d;
         Long vR = ((Number)(0L)).longValue();
-        pOPrice.set(Long.parseLong(String.valueOf(Math.round(((Number) java.util.Objects.requireNonNullElse(pOPrice.get(), 0)).doubleValue() * Math.pow(10, 2)) / Math.pow(10, 2))));
+        pOPrice.set((long)(Math.round(((Number) java.util.Objects.requireNonNullElse(pOPrice.get(), 0)).doubleValue() * Math.pow(10, 2)) / Math.pow(10, 2)));
         vD = Math.round(Double.parseDouble(String.valueOf(pS)) * Math.pow(10, 1)) / Math.pow(10, 1);
         pOOut.set(Long.parseLong(String.valueOf(pS)));
-        vR = Long.parseLong(String.valueOf(Double.parseDouble(String.valueOf(pS)) + 1));
+        vR = (long)(Double.parseDouble(String.valueOf(pS)) + 1);
         pN = pS;
     }
 }

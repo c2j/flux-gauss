@@ -647,22 +647,13 @@ fn merge_package_info(existing: &mut PackageInfo, incoming: PackageInfo, skipped
         }
     }
 
-    // Issue #144 R1-R2 (PR #145 review, gh_comment 4731279917): dedup key must
-    // be the full overload signature — (name, arity) alone drops valid
-    // same-arity overloads differing in param types/modes/OUT shape
-    // (PKG_INST_XML_INTERFACE.add_data, PKG_MT_HANDLE.mt_genl_info_mang).
-    fn overload_sig(proc: &crate::types::ProcedureInfo) -> String {
-        let params = proc
-            .parameters
-            .iter()
-            .map(|p| format!("{}:{}:{:?}", p.java_type, p.sql_type, p.mode))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!("{}|{}|{}|{}", proc.is_function, proc.return_type.as_deref().unwrap_or(""), proc.proc_name, params)
-    }
-    let mut seen: BTreeSet<String> = existing.procedures.iter().map(overload_sig).collect();
+    // Issue #144 R1-R2 (PR #145 review, gh_comment 4731279917) / R2-R2
+    // (gh_comment 4733650505): dedup key is the full overload signature —
+    // shared with extract.rs dedup_procedures via ProcedureInfo::
+    // overload_signature so both stages agree on what an overload is.
+    let mut seen: BTreeSet<String> = existing.procedures.iter().map(|p| p.overload_signature()).collect();
     for proc in incoming.procedures {
-        let key = overload_sig(&proc);
+        let key = proc.overload_signature();
         if !seen.insert(key) {
             skipped.push(SkippedItem {
                 item_type: "ROUTINE".into(),

@@ -26,7 +26,7 @@ public class Issue72Service {
         Long vCount = ((Number)(0L)).longValue();
         vFlag = "1";
         vCount = Long.parseLong(String.valueOf(vFlag));
-        vAmt = Long.parseLong(String.valueOf(Double.parseDouble(String.valueOf(vFlag)) * 0.5));
+        vAmt = (long)(Double.parseDouble(String.valueOf(vFlag)) * 0.5);
         if (vCount > 0) {
             pOSucceed.set("0");
         }
