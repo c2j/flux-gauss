@@ -1,0 +1,9 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface NullArithMapper {
+
+    // No direct DML operations for pkg_null_arith
+}

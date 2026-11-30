@@ -1,0 +1,36 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.CrossCalleeMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_cross_type_out.sql
+public class CrossCalleeService {
+    private static final Logger log = LoggerFactory.getLogger(CrossCalleeService.class);
+
+    private final CrossCalleeMapper crossCalleeMapper;
+
+    public CrossCalleeService(CrossCalleeMapper crossCalleeMapper) {
+        this.crossCalleeMapper = crossCalleeMapper;
+    }
+
+    // Source: pkg_cross_callee.prc_take (PROCEDURE) — {FIXTURES_ROOT}/issue_144_cross_type_out.sql:16-19
+    public void prcTake(AtomicReference<Long> pV) {
+        pV.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pV.get())).map(Number::longValue).orElse(0L) + 1)));
+    }
+
+    // Source: pkg_cross_caller.prc_drive (PROCEDURE) — {FIXTURES_ROOT}/issue_144_cross_type_out.sql:29-37
+    public void prcDrive(AtomicReference<Integer> pSrc, AtomicReference<Integer> pDst) {
+        java.util.concurrent.atomic.AtomicReference<Long> _outTmp1 = new java.util.concurrent.atomic.AtomicReference<>(Long.parseLong(String.valueOf(pSrc.get())));
+        this.prcTake(_outTmp1);
+        pSrc.set(((Number) _outTmp1.get()).intValue());
+        java.util.concurrent.atomic.AtomicReference<Long> _outTmp2 = new java.util.concurrent.atomic.AtomicReference<>(Long.parseLong(String.valueOf(pDst.get())));
+        this.prcTake(_outTmp2);
+        pDst.set(((Number) _outTmp2.get()).intValue());
+    }
+}

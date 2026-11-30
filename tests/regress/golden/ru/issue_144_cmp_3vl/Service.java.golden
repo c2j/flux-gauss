@@ -1,0 +1,101 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Cmp3vlMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_cmp_3vl.sql
+public class Cmp3vlService {
+    private static final Logger log = LoggerFactory.getLogger(Cmp3vlService.class);
+
+    private final Cmp3vlMapper cmp3vlMapper;
+
+    public Cmp3vlService(Cmp3vlMapper cmp3vlMapper) {
+        this.cmp3vlMapper = cmp3vlMapper;
+    }
+
+    // Source: pkg_cmp_3vl.fnc_eq_out (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:25-29
+    public Long fncEqOut(long pX, AtomicReference<Boolean> pOut) {
+        pOut.set((pX == 1));
+        return Long.valueOf(pX);
+    }
+
+    // Source: pkg_cmp_3vl.fnc_ne_iff (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:30-44
+    public Long fncNeIff(long pX) {
+        Long vR = 0L;
+        if (false) {
+            vR = Long.valueOf(1);
+        }
+        if (pX != pX) {
+            vR = vR + 10;
+        }
+        if (!java.util.Objects.equals(this.fncLit(), 5)) {
+            vR = vR + 100;
+        }
+        return Long.valueOf(vR);
+    }
+
+    // Source: pkg_cmp_3vl.fnc_str_dbl (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:45-51
+    public Long fncStrDbl(String pS) {
+        if (java.util.Objects.equals(pS, 1.5)) {
+            return Long.valueOf(1);
+        }
+        return Long.valueOf(0);
+    }
+
+    // Source: pkg_cmp_3vl.fnc_dbl_null (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:52-58
+    public Long fncDblNull(double pD) {
+        if (!java.util.Objects.equals(pD, 1.5)) {
+            return Long.valueOf(1);
+        }
+        return Long.valueOf(0);
+    }
+
+    // Source: pkg_cmp_3vl.fnc_lit (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:59-64
+    public Long fncLit() {
+        if (java.util.Objects.equals("1.5", 1.5)) {
+            return Long.valueOf(1);
+        }
+        if (!java.util.Objects.equals("x", 2.5)) {
+            return Long.valueOf(2);
+        }
+        return Long.valueOf(0);
+    }
+
+    // Source: pkg_cmp_3vl.fnc_dd (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:65-70
+    public Long fncDd(double pA, double pB) {
+        if (java.util.Objects.equals(pA, pB)) {
+            return Long.valueOf(1);
+        }
+        if (!java.util.Objects.equals(pA, pB)) {
+            return Long.valueOf(2);
+        }
+        return Long.valueOf(0);
+    }
+
+    // Source: pkg_cmp_3vl.fnc_sd (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:71-75
+    public Long fncSd(String pS, double pD) {
+        if (Double.parseDouble(pS) == pD) {
+            return Long.valueOf(1);
+        }
+        return Long.valueOf(0);
+    }
+
+    // Source: pkg_cmp_3vl.fnc_eq_str (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:76-87
+    public Long fncEqStr(String pS, String pT) {
+        Boolean vB = false;
+        vB = (java.util.Objects.equals(pS, pT));
+        if (vB == null) {
+            return ((Number)((-1))).longValue();
+        }
+        if (vB) {
+            return Long.valueOf(1);
+        }
+        return Long.valueOf(0);
+    }
+}
