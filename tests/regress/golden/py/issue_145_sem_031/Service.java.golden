@@ -1,0 +1,123 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue145Sem031Mapper;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue145Sem031Service {
+    private static final Logger log = LoggerFactory.getLogger(Issue145Sem031Service.class);
+
+    private final Issue145Sem031Mapper issue145Sem031Mapper;
+
+    public Issue145Sem031Service(Issue145Sem031Mapper issue145Sem031Mapper) {
+        this.issue145Sem031Mapper = issue145Sem031Mapper;
+    }
+
+    private static boolean _unresolvedCond(String funcName) {
+        // 未解析跨包调用出现在布尔上下文 — 显式失败而非恒假分支（issue145-sem-031）
+        throw new UnsupportedOperationException("Unresolved function call in boolean condition: " + funcName);
+    }
+    // Source: pkg_sem031.prc_goto_row (PROCEDURE) — issue_145_sem_031.sql:13-42
+    public void prcGotoRow(String pIDate, AtomicReference<String> pOSucceed) {
+        String vStepNo = "";
+        boolean found = false;
+        boolean running = true;
+        int _smGuard = 0;
+        int cGetDataIdx = 0;
+        List<Map<String, Object>> cGetDataResult = null;
+        int _loopGuard2 = 0;
+        Map<String, Object> rGetData = new HashMap<>();
+        pOSucceed.set(null);
+        java.util.Map<String, Object> _row = null;
+        // State machine generated from GOTO labels
+        enum PrcGotoRowState {ErrorRow, SkipRow}
+        PrcGotoRowState currentState = PrcGotoRowState.ErrorRow;
+        cGetDataResult = new java.util.ArrayList<>();
+        cGetDataIdx = 0;
+        while (running && _smGuard++ < 10000) {
+            switch (currentState) {
+                case ErrorRow:
+                pOSucceed.set("0");
+                vStepNo = "1";
+                cGetDataResult = issue145Sem031Mapper.selectPrcGotoRow_1(pIDate);
+                cGetDataIdx = 0;
+                if (cGetDataResult == null) cGetDataResult = new java.util.ArrayList<>();
+                while (true) {
+                    if (++_loopGuard2 > 1000) { break; }
+                    found = cGetDataIdx < cGetDataResult.size();
+                    if (found) {
+                        _row = cGetDataResult.get(cGetDataIdx);
+                        cGetDataIdx++;
+                        rGetData = (Map<String, Object>) _row;
+                    }
+                    if (!(cGetDataIdx < cGetDataResult.size())) { break; }
+                    if ("x".equals(rGetData.get("a"))) {
+                        vStepNo = "bad";
+                        currentState = PrcGotoRowState.ErrorRow;
+                        break;
+                    }
+                    if ("y".equals(rGetData.get("b"))) {
+                        vStepNo = "skip";
+                        currentState = PrcGotoRowState.SkipRow;
+                        break;
+                    }
+                    if ("z".equals(rGetData.get("a"))) {
+                        currentState = PrcGotoRowState.ErrorRow;
+                        break;
+                    }
+                    vStepNo = String.valueOf(rGetData.get("a"));
+                }
+                // cursor c_get_data closed
+                pOSucceed.set(String.valueOf(vStepNo));
+                running = false;
+                break;
+                case SkipRow:
+                running = false;
+                break;
+                default:
+                running = false;
+                break;
+            }
+        }
+    }
+
+    // Source: pkg_sem031.prc_unresolved_cond (PROCEDURE) — issue_145_sem_031.sql:44-56
+    @Transactional
+    public void prcUnresolvedCond(String pIDate, AtomicReference<String> pOSucceed) {
+        String vFlag = "0";
+        int _sqlRowCount = 0;
+        pOSucceed.set(null);
+        pOSucceed.set("0");
+        if (_unresolvedCond("fnc_missing")) {
+            _sqlRowCount = issue145Sem031Mapper.updateSomeTable(pIDate);
+            vFlag = "1";
+        } else {
+            vFlag = "0";
+        }
+        pOSucceed.set(String.valueOf(vFlag));
+    }
+
+    // Source: pkg_sem031.prc_searched_case (PROCEDURE) — issue_145_sem_031.sql:58-72
+    public void prcSearchedCase(String pAccrualType, AtomicReference<String> pOSucceed) {
+        String vStartDate = "20240101";
+        pOSucceed.set(null);
+        pOSucceed.set("0");
+        if (java.util.Objects.equals(pAccrualType, "1")) {
+            vStartDate = "20240102";
+        } else if (Arrays.asList("4", "5", "6").contains(pAccrualType)) {
+            vStartDate = "20240103";
+        } else {
+            vStartDate = "20240104";
+        }
+        pOSucceed.set(String.valueOf(vStartDate));
+    }
+}

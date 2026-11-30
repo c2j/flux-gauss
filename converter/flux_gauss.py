@@ -1593,6 +1593,10 @@ class ProcedureInfo:
     _dot_access_exprs: dict = field(default_factory=dict)  # placeholder -> Java 取值表达式（s.get("col")）
     _dot_access_roots: dict = field(default_factory=dict)  # placeholder -> 记录变量名（s）
     _loop_vars: set = field(default_factory=set)           # 游标 FOR 循环变量名
+    _needs_row_var: bool = False
+    _needs_rowcount_var: bool = False
+    _sm_enum: str = ""
+    _sm_labels: dict = field(default_factory=dict)
     _active_loop_vars: list = field(default_factory=list)  # 活跃嵌套循环变量栈
     _inline_unquote_next: bool = False                     # concat 内联后下一字面量去前引号
     pending_expr_out_args: list = field(default_factory=list)  # R1-P4: expression-position OUT calls needing temp carrier + writeback
@@ -5827,33 +5831,14 @@ def _generate_state_machine_goto(proc, analysis, body_stmts, all_packages, dml_c
     enum_name = f"{snake_to_pascal(proc.proc_name)}State"
     state_names = [snake_to_pascal(ln) for ln in analysis.labels.keys()]
 
-    # Set state machine mode so inner Gotos inside IF/ELSIF become state transitions
-    proc._sm_enum = enum_name
-    proc._sm_labels = analysis.labels
-
-    proc.java_logic_lines.append(f"// State machine generated from GOTO labels")
-    proc.java_logic_lines.append(f"enum {enum_name} {{{', '.join(state_names)}}}")
-    proc.java_logic_lines.append(f"{enum_name} currentState = {enum_name}.{state_names[0]};")
-    proc.java_logic_lines.append("boolean running = true;")
-    proc.java_logic_lines.append("int _smGuard = 0;")
-    for cursor_name, meta in proc.open_cursors.items():
-        result_var = meta.get("result_var")
-        index_var = meta.get("index_var")
-        if result_var:
-            proc.java_logic_lines.append(f"List<Map<String, Object>> {result_var} = new java.util.ArrayList<>();")
-        if index_var:
-            proc.java_logic_lines.append(f"int {index_var} = 0;")
-    proc.java_logic_lines.append("while (running && _smGuard++ < 10000) {")
-    proc.java_logic_lines.append("    switch (currentState) {")
+    # Sort labels by their source order (target_idx from raw SQL scan)
+    sorted_labels = sorted(analysis.labels.items(), key=lambda x: x[1].target_idx)
 
     # Detect state boundaries from top-level Goto statements
     goto_boundaries = []
     for i, stmt in enumerate(body_stmts):
         if isinstance(stmt, dict) and "Goto" in stmt:
             goto_boundaries.append(i)
-
-    # Sort labels by their source order (target_idx from raw SQL scan)
-    sorted_labels = sorted(analysis.labels.items(), key=lambda x: x[1].target_idx)
 
     # Build state ranges: if N-1 top-level Gotos match N labels, each state
     # (except the last) spans from the previous Goto boundary to the current one (inclusive).
@@ -5874,10 +5859,32 @@ def _generate_state_machine_goto(proc, analysis, body_stmts, all_packages, dml_c
             s, e = state_ranges[0]
             state_ranges[0] = (0, e)
 
+    # Set state machine mode so inner Gotos inside IF/ELSIF become state transitions
+    proc._sm_enum = enum_name
+    proc._sm_labels = analysis.labels
+
+    proc.java_logic_lines.append(f"// State machine generated from GOTO labels")
+    proc.java_logic_lines.append(f"enum {enum_name} {{{', '.join(state_names)}}}")
+    # Entry state is resolved AFTER the cases are emitted (see below): the
+    # label discovered first is often a loop-top <<continue>> marker whose
+    # case is a terminal stub — normal entry must land on the state that
+    # carries the bulk of the procedure body.
+    proc.java_logic_lines.append(f"{enum_name} currentState = {enum_name}.__ENTRY__;")
+    proc.java_logic_lines.append("boolean running = true;")
+    proc.java_logic_lines.append("int _smGuard = 0;")
+    for cursor_name, meta in proc.open_cursors.items():
+        result_var = meta.get("result_var")
+        index_var = meta.get("index_var")
+        if result_var:
+            proc.java_logic_lines.append(f"List<Map<String, Object>> {result_var} = new java.util.ArrayList<>();")
+        if index_var:
+            proc.java_logic_lines.append(f"int {index_var} = 0;")
+    proc.java_logic_lines.append("while (running && _smGuard++ < 10000) {")
+    proc.java_logic_lines.append("    switch (currentState) {")
+
     for li, (label_name, label_info) in enumerate(sorted_labels):
         state_java = snake_to_pascal(label_name)
         proc.java_logic_lines.append(f"        case {state_java}:")
-        case_line_offset = len(proc.java_logic_lines)
         start_idx, end_idx = state_ranges[li]
 
         for idx in range(start_idx, end_idx):
@@ -5898,18 +5905,25 @@ def _generate_state_machine_goto(proc, analysis, body_stmts, all_packages, dml_c
                     _process_statement(stmt, proc, all_packages, dml_counter)
 
         _strip_unreachable_in_case(proc, start_offset=len(proc.java_logic_lines))
-        last_stripped = proc.java_logic_lines[-1].strip() if proc.java_logic_lines else ""
-        has_transition = any("currentState = " in line for line in proc.java_logic_lines[case_line_offset:])
-        has_running_false = any("running = false" in line for line in proc.java_logic_lines[case_line_offset:])
-        is_throw_or_return = last_stripped.startswith("throw ") or last_stripped.startswith("return")
-        if not has_transition and not has_running_false and not is_throw_or_return:
-            proc.java_logic_lines.append("            running = false;")
-        needs_break = not (
-            last_stripped == "break;"
-            or is_throw_or_return
-            or _case_is_fully_terminated(proc, start_offset=len(proc.java_logic_lines))
-        )
-        if needs_break:
+        # Termination is decided by the LAST meaningful emitted line, not by
+        # scanning for transitions anywhere in the case: a `currentState =`
+        # nested inside a loop/IF must not suppress the exit terminator
+        # (otherwise the case re-runs forever under `while (running)`), while
+        # a GOTO at the end of the state's own block body legitimately
+        # terminates the case via its `break;`.
+        last_stripped = ""
+        for _l in reversed(proc.java_logic_lines):
+            _s = _l.strip()
+            if _s and not _s.startswith("//"):
+                last_stripped = _s
+                break
+        is_terminal = (last_stripped in ("break;", "return;")
+                       or last_stripped.startswith("return ")
+                       or last_stripped.startswith("throw "))
+        if not is_terminal and not _case_is_fully_terminated(proc, start_offset=len(proc.java_logic_lines)):
+            if not (last_stripped.startswith("currentState = ")
+                    or last_stripped.startswith("running = false")):
+                proc.java_logic_lines.append("            running = false;")
             proc.java_logic_lines.append("            break;")
 
     proc.java_logic_lines.append("        default:")
@@ -5917,6 +5931,22 @@ def _generate_state_machine_goto(proc, analysis, body_stmts, all_packages, dml_c
     proc.java_logic_lines.append("            break;")
     proc.java_logic_lines.append("    }")
     proc.java_logic_lines.append("}")
+
+    # Resolve the entry state: normal entry must land on the state covering
+    # the bulk of the procedure body. The first-discovered label is often a
+    # loop-top <<continue>>/error marker whose range is a terminal stub
+    # (running=false only), while handler-dispatch procs put the entry
+    # dispatch inside the first label's range — widest range satisfies both.
+    _entry = snake_to_pascal(sorted_labels[0][0])
+    _best = -1
+    for _ci, (_s, _e) in enumerate(state_ranges):
+        if _e - _s > _best:
+            _best = _e - _s
+            _entry = snake_to_pascal(sorted_labels[_ci][0])
+    proc.java_logic_lines = [
+        _line.replace(f"{enum_name}.__ENTRY__", f"{enum_name}.{_entry}")
+        for _line in proc.java_logic_lines
+    ]
 
     # Clean up state machine mode
     if hasattr(proc, '_sm_enum'):
@@ -6561,6 +6591,15 @@ def _coerce_condition(cond: str) -> str:
     stripped = cond.rstrip()
     if stripped.endswith("*/ null"):
         return stripped[:-4] + "false"
+    # issue145-sem-031: an unresolved cross-package call inside a boolean
+    # context (e.g. `f(...) = '1'` → Objects.equals(/* TODO */ null, "1"))
+    # silently evaluates to constant false and drops the whole branch,
+    # including active DML. Fail explicitly instead — the TODO is already
+    # counted via _record_unsupported at the emission site.
+    if "/* TODO: implement" in cond or "/* UNSUPPORTED" in cond:
+        _fm = re.search(r'TODO:\s*implement\s+(\w+)', cond) or re.search(r'UNSUPPORTED:\s*(\w+)', cond)
+        _fname = _fm.group(1) if _fm else "unknown"
+        return f'_unresolvedCond("{_fname}")'
     return cond
 
 
@@ -9359,6 +9398,9 @@ def _process_cursor_fetch(fetch_data: dict, proc: ProcedureInfo):
             for vn in var_names:
                 var_type = proc.local_vars.get(vn, "Object")
                 vn_java = snake_to_camel(vn)
+                if len(var_names) == 1 and (vn in (proc.rowtype_field_types or {}) or "Map" in str(var_type)):
+                    proc.java_logic_lines.append(f"    {vn_java} = (Map<String, Object>) _row;")
+                    continue
                 _get_expr = f'_row.get("{vn}")'
                 proc.java_logic_lines.append(f"    {vn_java} = {_safe_map_cast(var_type, _get_expr)};")
             proc.java_logic_lines.append("}")
@@ -9384,6 +9426,9 @@ def _process_cursor_fetch(fetch_data: dict, proc: ProcedureInfo):
             for vn in var_names:
                 var_type = proc.local_vars.get(vn, "Object")
                 vn_java = snake_to_camel(vn)
+                if len(var_names) == 1 and (vn in (proc.rowtype_field_types or {}) or "Map" in str(var_type)):
+                    proc.java_logic_lines.append(f"    {vn_java} = (Map<String, Object>) _row;")
+                    continue
                 _get_expr = f'_row.get("{vn}")'
                 proc.java_logic_lines.append(f"    {vn_java} = {_safe_map_cast(var_type, _get_expr)};")
             proc.java_logic_lines.append("}")
@@ -10079,11 +10124,14 @@ def _process_exit(exit_data: dict, proc: ProcedureInfo, all_packages: dict = Non
 
 
 def _process_case_stmt(case_data: dict, proc: ProcedureInfo, all_packages: dict, dml_counter: dict):
-    operand = _expr_to_java(case_data.get("expression", {}), proc, all_packages=all_packages)
+    case_expr_node = case_data.get("expression")
+    searched_case = case_expr_node is None
+    operand = (None if searched_case
+               else _expr_to_java(case_expr_node, proc, all_packages=all_packages))
     whens = case_data.get("whens", [])
     else_stmts = case_data.get("else_stmts", [])
 
-    operand_type = _infer_expr_type(case_data.get("expression", {}), proc)
+    operand_type = _infer_expr_type(case_expr_node or {}, proc)
     # R1-P5: boxed integral types are not primitive — `==` is reference
     # equality; route them through strict SQL 3VL value comparison.
     is_primitive = operand_type in ("int", "long", "short", "byte", "double", "float", "boolean")
@@ -10092,7 +10140,11 @@ def _process_case_stmt(case_data: dict, proc: ProcedureInfo, all_packages: dict,
     for when in whens:
         cond = _expr_to_java(when.get("condition", {}), proc, all_packages=all_packages)
         keyword = "if" if first else "} else if"
-        if operand_num_kind:
+        if searched_case:
+            # CASE WHEN <predicate> THEN — the WHEN holds a full boolean
+            # condition, not a match value; compare against no operand.
+            cmp = _coerce_condition(cond)
+        elif operand_num_kind:
             _cond_type = _infer_expr_type(when.get("condition", {}), proc)
             _cond_kind = _boxed_num_kind(_cond_type)
             if _cond_kind and _cond_kind != operand_num_kind:
@@ -18302,6 +18354,12 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        // ScalarSublink 子查询谓词暂不支持 — 显式失败而非静默降级（PR #143 review）")
         lines.append("        throw new UnsupportedOperationException(\"ScalarSublink subquery predicate not supported at \" + procId);")
         lines.append("    }")
+    if "_unresolvedCond(" in all_body_text:
+        lines.append("")
+        lines.append("    private static boolean _unresolvedCond(String funcName) {")
+        lines.append("        // 未解析跨包调用出现在布尔上下文 — 显式失败而非恒假分支（issue145-sem-031）")
+        lines.append("        throw new UnsupportedOperationException(\"Unresolved function call in boolean condition: \" + funcName);")
+        lines.append("    }")
     if "_toBigDecimal(" in all_body_text:
         lines.append("")
         lines.append("    private static java.math.BigDecimal _toBigDecimal(Object v) {")
@@ -18571,6 +18629,12 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static <T> T _unsupportedScalarSublink(String procId) {")
         lines.append("        // ScalarSublink 子查询谓词暂不支持 — 显式失败而非静默降级（PR #143 review）")
         lines.append("        throw new UnsupportedOperationException(\"ScalarSublink subquery predicate not supported at \" + procId);")
+        lines.append("    }")
+    if _post_need("_unresolvedCond("):
+        lines.append("")
+        lines.append("    private static boolean _unresolvedCond(String funcName) {")
+        lines.append("        // 未解析跨包调用出现在布尔上下文 — 显式失败而非恒假分支（issue145-sem-031）")
+        lines.append("        throw new UnsupportedOperationException(\"Unresolved function call in boolean condition: \" + funcName);")
         lines.append("    }")
     if _post_need("_toBigDecimal("):
         lines.append("")

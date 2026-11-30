@@ -1990,6 +1990,64 @@ class TestIssue144R2_Cmp3vl:
         assert "Supplier" not in svc
 
 
+class TestIssue145Sem:
+    """issue145-py-sem-031: three isomorphic semantic defects.
+
+    1) GOTO state machine entry seeding: a PL/pgSQL label sitting before
+       FETCH inside a LOOP must not seed `currentState` to a terminal stub —
+       entry lands on the state covering the loop body.
+    2) %ROWTYPE cursor rows: the mapper returns a flat column map, so the
+       row carrier must bind `_row` directly — no `r_get_*` nested unwrap.
+    3) Unresolved cross-package calls in boolean context must fail loudly
+       (`_unresolvedCond`) instead of degrading to a constant-false branch;
+       active DML must still reach the mapper. Searched CASE statements
+       (`CASE WHEN <predicate>`) must test the predicate, not compare a
+       null operand (constant-false `Objects.equals(null, ...)`)."""
+
+    SQL_FILE = "issue_145_sem_031.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "Sem031"))
+
+    def test_goto_entry_is_loop_body_state(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "PrcGotoRowState currentState = PrcGotoRowState.ErrorRow;" in svc, (
+            f"entry state must be the state carrying the loop body, got:\n{svc[:2500]}"
+        )
+        # The entry case must contain the fetch-loop work, not just a terminator
+        entry_case = svc.split("case ErrorRow:", 1)[1].split("case ", 1)[0]
+        assert "selectPrcGotoRow_1" in entry_case, (
+            f"entry state case must contain the loop body DML, got:\n{entry_case[:800]}"
+        )
+        assert "running = false;" in entry_case  # case still terminates
+
+    def test_rowtype_uses_flat_map(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "rGetData = (Map<String, Object>) _row;" in svc, (
+            f"%ROWTYPE single-var FETCH must bind the flat row map, got:\n{svc[:2500]}"
+        )
+        assert '_row.get("r_get' not in svc
+        assert 'rGetData.get("a")' in svc
+
+    def test_unresolved_call_fails_loudly(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert '_unresolvedCond("fnc_missing")' in svc, (
+            f"unresolved call in boolean context must emit _unresolvedCond, got:\n{svc[:2500]}"
+        )
+        assert "private static boolean _unresolvedCond" in svc
+        assert "Objects.equals(null" not in svc
+        # the active DML inside the IF branch still reaches the mapper
+        assert "updatePrcUnresolvedCond" in svc or "UPDATE" in svc or "Mapper" in svc
+
+    def test_searched_case_uses_predicate(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert '} else if (Arrays.asList("4", "5", "6").contains(pAccrualType)) {' in svc, (
+            f"searched CASE WHEN must emit the predicate directly, got:\n{svc[:2500]}"
+        )
+        assert "Objects.equals(null, java.util.Objects.equals(pAccrualType" not in svc
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:

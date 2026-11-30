@@ -223,12 +223,13 @@ public class WarpdriverStressTestService {
                     if (found) {
                         _row = vCurOrdersResult.get(vCurOrdersIdx);
                         vCurOrdersIdx++;
-                        vRec = (Map<String, Object>) _row.get("v_rec");
+                        vRec = (Map<String, Object>) _row;
                     }
                     if (!found) {
                         currentState = SpMainOrchestratorState.CloseCursor;
                         break;
                     }
+                    running = false;
                     break;
                     case ErrorHandler:
                     _sqlRowCount = warpdriverStressTestMapper.insertErrorLog_1(pBizDate, pMode, vRec);
@@ -351,7 +352,7 @@ public class WarpdriverStressTestService {
         pFinalState.set(null);
         // State machine generated from GOTO labels
         enum SpGotoStateMachineState {StateInit, StatePending, StatePaid, StateShipped, StateRefunding, StateCheck, StateDone}
-        SpGotoStateMachineState currentState = SpGotoStateMachineState.StateInit;
+        SpGotoStateMachineState currentState = SpGotoStateMachineState.StateDone;
         while (running && _smGuard++ < 10000) {
             switch (currentState) {
                 case StateInit:

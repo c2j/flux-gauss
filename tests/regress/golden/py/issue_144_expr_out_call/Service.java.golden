@@ -18,6 +18,11 @@ public class Issue144ExprOutCallService {
         this.issue144ExprOutCallMapper = issue144ExprOutCallMapper;
     }
 
+    private static boolean _unresolvedCond(String funcName) {
+        // 未解析跨包调用出现在布尔上下文 — 显式失败而非恒假分支（issue145-sem-031）
+        throw new UnsupportedOperationException("Unresolved function call in boolean condition: " + funcName);
+    }
+
     private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
@@ -58,7 +63,7 @@ public class Issue144ExprOutCallService {
         Long vFlag = 0L;
         vOut = Long.valueOf(0);
         vFlag = Long.valueOf(0);
-        if (((Number) (/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null != null ? /* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null : 0)).intValue() > 0) {
+        if (_unresolvedCond("bump")) {
             vFlag = Long.valueOf(1);
         }
         vFlag = (long) (0L);
