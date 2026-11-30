@@ -38,6 +38,31 @@ def _tool(name: str) -> str | None:
     return shutil.which(name)
 
 
+def _ogsql_bin() -> str | None:
+    """CI exports OGSQL_BIN pointing at the downloaded artifact — honor it
+    (and validate it is an executable file) before falling back to PATH."""
+    env = os.environ.get("OGSQL_BIN", "").strip()
+    if env:
+        p = Path(env)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        return None
+    return _tool("ogsql")
+
+
+def _gate_tools() -> dict[str, str]:
+    """Resolve the compile-gate toolchain. In CI a missing tool is a hard
+    failure (fail-on-skip) — a silently skipped gate is what let R1-P1's
+    `((Number) (pN * 2))` regression through review."""
+    tools = {"mvn": _tool("mvn"), "java": _tool("java"), "ogsql": _ogsql_bin()}
+    missing = [k for k, v in tools.items() if not v]
+    if missing and (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")):
+        pytest.fail(f"compile gate tools missing in CI: {missing}")
+    if missing:
+        pytest.skip(f"compile gate needs mvn + JDK + ogsql (missing: {missing})")
+    return tools  # type: ignore[return-value]
+
+
 def _compile_error_files(output: str) -> list[str]:
     import re
     files = set()
@@ -52,8 +77,7 @@ class TestFixtureCorpusCompiles:
     """Every non-excluded fixture's generated Java must compile."""
 
     def test_fixture_corpus_mvn_compile(self, tmp_path):
-        if not (_tool("mvn") and _tool("java") and _tool("ogsql")):
-            pytest.skip("compile gate needs mvn + JDK + ogsql on PATH")
+        tools = _gate_tools()
 
         fixtures = sorted(
             p for p in FIXTURES_DIR.glob("*.sql")
@@ -74,7 +98,7 @@ class TestFixtureCorpusCompiles:
             [sys.executable, str(REPO_ROOT / "converter" / "flux_gauss.py"),
              "-c", str(cfg_path), "--skip-validate", "--full"],
             capture_output=True, text=True, cwd=REPO_ROOT,
-            env={**os.environ, "OGSQL_BIN": _tool("ogsql") or ""},
+            env={**os.environ, "OGSQL_BIN": tools["ogsql"]},
             timeout=CONVERT_TIMEOUT,
         )
         assert conv.returncode == 0, (
@@ -98,11 +122,55 @@ class TestFixtureCorpusCompiles:
             )[:3000]
         )
 
-    def test_uncompilable_set_is_still_broken_baseline(self):
-        """Every excluded fixture must still exist (guards against silent
-        fixture renames leaving the exclusion list stale)."""
+    def test_uncompilable_set_is_still_broken_baseline(self, tmp_path):
+        """Excluded fixtures must (a) still exist and (b) still break the
+        build IN CORPUS CONTEXT — standalone conversion is not equivalent
+        (issue_108_cross_pkg_caller compiles alone but fails once merged
+        with its sibling fixture's package). Converts ALL fixtures and
+        asserts mvn still fails with errors attributable to the excluded
+        set; if everything compiles, the exclusions are stale."""
         for name in UNCOMPILABLE_FIXTURES:
             assert (FIXTURES_DIR / name).is_file(), (
                 f"{name} listed as uncompilable baseline but fixture is gone — "
                 "update UNCOMPILABLE_FIXTURES"
             )
+
+        tools = _gate_tools()
+        import yaml
+        fixtures = sorted(FIXTURES_DIR.glob("*.sql"))
+        assert fixtures, "no fixtures found"
+        dest = tmp_path / "dest_all"
+        cfg = {
+            "output_dir": str(dest),
+            "base_package": "com.example.demo",
+            "sources": [str(p) for p in fixtures],
+        }
+        cfg_path = tmp_path / "compile_gate_all.yaml"
+        cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        conv = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "converter" / "flux_gauss.py"),
+             "-c", str(cfg_path), "--skip-validate", "--full"],
+            capture_output=True, text=True, cwd=REPO_ROOT,
+            env={**os.environ, "OGSQL_BIN": tools["ogsql"]},
+            timeout=CONVERT_TIMEOUT,
+        )
+        assert conv.returncode == 0, f"conversion failed:\n{conv.stderr[-800:]}"
+        assert (dest / "pom.xml").is_file(), "converter did not emit pom.xml"
+        mvn = subprocess.run(
+            ["mvn", "compile", "-batch-mode"],
+            cwd=dest, capture_output=True, text=True, timeout=MVN_TIMEOUT,
+        )
+        output = mvn.stdout + mvn.stderr
+        assert mvn.returncode != 0 or _compile_error_files(output), (
+            "all fixtures now compile — UNCOMPILABLE_FIXTURES is stale, "
+            "remove the fixed entries so they rejoin the gate corpus"
+        )
+        stems = [name[:-4].replace("_", "").lower() for name in UNCOMPILABLE_FIXTURES]
+        err_files = _compile_error_files(output)
+        assert any(
+            any(s in f.replace("_", "").lower() for s in stems) for f in err_files
+        ), (
+            "mvn failed but no error file maps to an excluded fixture — "
+            "the baseline breakage may come from elsewhere; error files: "
+            + "\n".join(err_files[:10])
+        )
