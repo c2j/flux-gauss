@@ -157,6 +157,18 @@ fn build_success_test(
     let mut param_values: Vec<String> = Vec::new();
     let mut param_args: Vec<String> = Vec::new();
 
+    // Issue #145 B1: 同名 overload（如 addData 的 long/Long、Object/String
+    // 变体）会让实参类型同时命中多个签名而产生歧义。仅当本包存在同名
+    // 重载时，对每个实参按本 proc 的服务签名类型显式强转消歧。
+    let method_overloaded = pkg.procedures.iter().filter(|q| java_method_name(&q.proc_name) == method_name).count() > 1;
+    let cast_arg = |arg: &str, ty: &str| -> String {
+        if method_overloaded {
+            format!("({}) {}", ty, arg)
+        } else {
+            arg.to_string()
+        }
+    };
+
     for p in &proc.parameters {
         if p.is_out() {
             if p.is_refcursor() {
@@ -178,12 +190,12 @@ fn build_success_test(
                         ref_var,
                         crate::generate::service::populated_record_fixture(&pairs)
                     ));
-                    param_args.push(ref_var);
+                    param_args.push(cast_arg(&ref_var, "AtomicReference<Object>"));
                     continue;
                 }
             }
             param_values.push(format!("AtomicReference<{}> {} = new AtomicReference<>(null);", inner_type, ref_var));
-            param_args.push(ref_var);
+            param_args.push(cast_arg(&ref_var, &format!("AtomicReference<{}>", inner_type)));
         } else {
             // Issue #136 batch-4 F5: a `DEFAULT NULL` param is the PL
             // "argument not passed" sentinel — the generated test must
@@ -195,8 +207,11 @@ fn build_success_test(
             } else {
                 domain_test_value(proc, pkg, &p.java_type, &p.name, &p.sql_type, p.default_value.as_deref())
             };
-            param_values.push(format!("{} {} = {};", p.java_type, snake_to_camel(&p.name), val));
-            param_args.push(snake_to_camel(&p.name));
+            let arg_name = snake_to_camel(&p.name);
+            param_values.push(format!("{} {} = {};", p.java_type, arg_name, val));
+            // IN 形参按服务签名类型（in_param_signature_type，可能为
+            // long/int 等原始类型）强转，使重载解析唯一命中本 proc。
+            param_args.push(cast_arg(&arg_name, crate::generate::service::in_param_signature_type(p, proc)));
         }
     }
 

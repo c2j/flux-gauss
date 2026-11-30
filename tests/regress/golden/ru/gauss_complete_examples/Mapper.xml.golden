@@ -50,7 +50,7 @@
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:247-342 — pkg_open_cursor.proc_process_dynamic_query.insertAuditLog -->
     <insert id="insertAuditLog">
-        INSERT INTO audit_log(log_time, operation, sql_text, user_name) VALUES (CURRENT_TIMESTAMP, 'DYNAMIC_QUERY', #{vSql, jdbcType=VARCHAR, javaType=String}, "USER")
+        INSERT INTO audit_log(log_time, operation, sql_text, user_name) VALUES (CURRENT_TIMESTAMP, 'DYNAMIC_QUERY', #{vSql, jdbcType=VARCHAR, javaType=String}, &quot;USER&quot;)
     </insert>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:247-342 — pkg_open_cursor.proc_process_dynamic_query.selectProcProcessDynamicQuery -->
@@ -218,6 +218,11 @@
     <select id="selectProcGetRawCursor" parameterType="integer" resultType="java.util.LinkedHashMap">
         select employee_id , employee_name , salary , department_id , hire_date from employees where department_id = #{pDeptId} and status = 'ACTIVE' order by salary desc
     </select>
+
+    <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:717-749 — pkg_cursor_lifecycle.proc_enhance_cursor.updateProcEnhanceCursor -->
+    <update id="updateProcEnhanceCursor">
+        CREATE TEMP TABLE ${vTemp} ( employee_id INTEGER, employee_name varchar(100), salary NUMERIC(18,2), department_id INTEGER, hire_date DATE, years_of_service NUMERIC(5,2), salary_level varchar(20), bonus_eligible INTEGER )
+    </update>
 
     <!-- Source: {FIXTURES_ROOT}/gauss_complete_examples.sql:717-749 — pkg_cursor_lifecycle.proc_enhance_cursor.insertProcEnhanceCursor -->
     <insert id="insertProcEnhanceCursor">

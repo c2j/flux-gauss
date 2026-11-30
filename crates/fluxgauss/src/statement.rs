@@ -401,6 +401,7 @@ fn extract_dml_target_table(stmt: &ogsql_parser::ast::Statement) -> Option<Strin
         Statement::Insert(s) => s.node.table.last().map(ident_string),
         Statement::Update(s) => extract_first_table_name(&s.node.tables),
         Statement::Delete(s) => extract_first_table_name(&s.node.tables),
+        Statement::Merge(s) => extract_first_table_name(std::slice::from_ref(&s.node.target)),
         _ => None,
     }
 }
@@ -435,6 +436,11 @@ fn detect_dml_type(sql: &str) -> Option<DmlType> {
         Some(DmlType::Update)
     } else if upper.starts_with("DELETE") {
         Some(DmlType::Delete)
+    } else if ["TRUNCATE", "ALTER", "DROP", "CREATE", "MERGE"].iter().any(|v| upper.starts_with(v)) {
+        // Issue #145 B5b/B5c (Python `_detect_sql_type` 对偶): 非查询写动词
+        // 归 Update 走 <update> 标签——此前落入 None→Select 默认分支，
+        // 产出非法的 <select> TRUNCATE，MERGE 则被整句注释掉。
+        Some(DmlType::Update)
     } else {
         None
     }
@@ -1968,6 +1974,21 @@ fn process_sql_statement(
             let args = build_mapper_call_args(proc);
             proc.dml_statements.push(DmlStatement {
                 sql_type: DmlType::Delete,
+                method_id: method_id.clone(),
+                sql_text: sql_text.to_string(),
+                result_type: None,
+                ..Default::default()
+            });
+            push_logic_line(proc, format!("mapper.{}({});", method_id, args));
+        }
+        Statement::Merge(_merge_stmt) => {
+            // Issue #145 B5b: MERGE 是真实 DML，不能落入 `// SQL:` 注释分支。
+            // 按 update 语义发射（openGauss 支持 MERGE INTO），目标表用于方法名消歧。
+            let semantic_key = extract_dml_target_table(statement);
+            let method_id = dml_method_name("update", &proc.proc_name, ctx, semantic_key.as_deref());
+            let args = build_mapper_call_args(proc);
+            proc.dml_statements.push(DmlStatement {
+                sql_type: DmlType::Update,
                 method_id: method_id.clone(),
                 sql_text: sql_text.to_string(),
                 result_type: None,
@@ -3611,8 +3632,20 @@ pub fn process_statement(
         }
         PlStatement::Exit { label, condition } => {
             if ctx.sm_enum_name.is_some() {
-                push_logic_line(proc, "running = false;".into());
-                push_logic_line(proc, "break;".into());
+                // Issue #145 B5a: 状态机内 EXIT WHEN 必须保留条件——此前
+                // 无条件 running=false 使 FETCH 循环首行即终止（label 在
+                // FETCH 之前的重试标签被当成顺序状态播种）。EXIT 只跳出
+                // 最内层循环（FETCH while / for / while），由各 case 末尾
+                // 的 break 结束本趟状态。
+                match condition {
+                    Some(c) => {
+                        let cond = crate::expr::bool_expr_to_java(c, proc);
+                        push_logic_line(proc, format!("if ({}) {{ break; }}", cond));
+                    }
+                    None => {
+                        push_logic_line(proc, "break;".into());
+                    }
+                }
             } else {
                 match (label, condition) {
                     (Some(l), Some(c)) => {
@@ -3849,6 +3882,16 @@ pub fn process_statement(
                             };
                             let var_java = crate::naming::snake_to_camel(&var_name);
                             let (type_str, _) = resolve_var_type(proc, &var_name);
+                            // Issue #145 B5d: %ROWTYPE 记录变量的 INTO 目标是
+                            // 整行记录——游标行本身就是扁平 Map（键为列名），
+                            // `_row.get("r_x")` 永远取不到嵌套键，行恒为 null。
+                            // 记录变量直接整体赋值。
+                            if proc.rowtype_field_types.contains_key(&var_name.to_lowercase())
+                                && (type_str.contains("Map") || type_str == "Object")
+                            {
+                                push_logic_line(proc, format!("    {} = (Map<String, Object>) _row;", var_java));
+                                continue;
+                            }
                             let (cast_expr, is_set_call) = row_extraction_expr("_row", &var_name, type_str);
                             if is_set_call {
                                 push_logic_line(proc, format!("    {}{};", var_java, cast_expr));

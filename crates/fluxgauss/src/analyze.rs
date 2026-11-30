@@ -726,8 +726,16 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
         if let Ok(re) = regex::Regex::new(&format!(r"\b{}\.get\(\)\s*\.({})\(", regex::escape(var), methods)) {
             s = re.replace_all(&s, format!("new java.math.BigDecimal(String.valueOf({})).${{1}}(", vget)).to_string();
         }
-        if let Ok(re) = regex::Regex::new(&format!(r"\(\s*{}\.get\(\)\s*\)\s*\.({})\(", regex::escape(var), methods)) {
-            s = re.replace_all(&s, format!("new java.math.BigDecimal(String.valueOf({})).${{1}}(", vget)).to_string();
+        // `(var.get()).method(` 形态必须是真正的括号接收者——前置字符不能是
+        // 标识符/`)`/`]`/`.`。否则 `.multiply(var.get()).subtract(` 中
+        // multiply 的实参括号会被误当成分组括号，把 `(` / `)` 吃掉产生
+        // `.multiplynew BigDecimal(...)` 这类编译错误（issue #145 语料实测）。
+        if let Ok(re) =
+            regex::Regex::new(&format!(r"(^|[^\w$)\].])\(\s*{}\.get\(\)\s*\)\s*\.({})\(", regex::escape(var), methods))
+        {
+            s = re
+                .replace_all(&s, format!("${{1}}new java.math.BigDecimal(String.valueOf({})).${{2}}(", vget))
+                .to_string();
         }
         if let Ok(re) = regex::Regex::new(&format!(
             r"\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*{}\.get\(\)\s*\)",
@@ -1325,5 +1333,28 @@ mod tests {
             "PENDING_OUT_PROMOTIONS must be empty between procedure analyses \
              (thread_local side-channel leak)"
         );
+    }
+
+    #[test]
+    fn test_patch_promoted_line_bare_var_get_reboxed_as_call_arg() {
+        // issue #145 语料实测：`.multiply(var.get()).subtract(` 中 multiply 的
+        // 实参括号曾被 `(var.get()).method(` 规则误吃，产出 `.multiplynew ...`。
+        // 实参位应由第三条规则回箱为 `new BigDecimal(String.valueOf(var.get()))`。
+        let line = r#"vYj = BD.multiply(vReturnRateOrg.get()).subtract(BD.multiply(vReturnRate.get()));"#;
+        let out = patch_promoted_line(line, "vReturnRateOrg", false, true);
+        assert!(
+            out.contains(".multiply(new java.math.BigDecimal(String.valueOf(vReturnRateOrg.get())))"),
+            "got: {out}"
+        );
+        assert!(out.contains(".subtract("), "subtract must survive: {out}");
+        assert!(!out.contains("multiplynew"), "paren-eating regression: {out}");
+    }
+
+    #[test]
+    fn test_patch_promoted_line_parenthesized_receiver_still_reboxes() {
+        // 真正的括号接收者 `(var.get()).multiply(`（前置为运算符/起始）仍应回箱。
+        let line = "x = (vReturnRateOrg.get()).multiply(y);";
+        let out = patch_promoted_line(line, "vReturnRateOrg", false, true);
+        assert!(out.contains("new java.math.BigDecimal(String.valueOf(vReturnRateOrg.get())).multiply("), "got: {out}");
     }
 }

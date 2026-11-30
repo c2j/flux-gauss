@@ -133,9 +133,29 @@ pub fn write_itest_class(
             out_args.push(snake_to_camel(&p.name));
         }
 
+        // Issue #145 B1: 同名 overload 会让实参同时命中多个签名产生歧义；
+        // 仅在本包存在同名重载时按本 proc 服务签名类型显式强转。
+        let method_overloaded =
+            pkg.procedures.iter().filter(|q| java_method_name(&q.proc_name) == method_name).count() > 1;
         // Build argument list in original parameter declaration order (mixed IN/OUT)
-        let all_args: Vec<String> =
-            proc.parameters.iter().filter(|p| !p.is_refcursor()).map(|p| snake_to_camel(&p.name)).collect();
+        let all_args: Vec<String> = proc
+            .parameters
+            .iter()
+            .filter(|p| !p.is_refcursor())
+            .map(|p| {
+                let name = snake_to_camel(&p.name);
+                if method_overloaded {
+                    let ty = if p.is_out() {
+                        format!("AtomicReference<{}>", p.java_type)
+                    } else {
+                        crate::generate::service::in_param_signature_type(p, proc).to_string()
+                    };
+                    format!("({}) {}", ty, name)
+                } else {
+                    name
+                }
+            })
+            .collect();
         let args_str = all_args.join(", ");
 
         let test_data = infer_test_data(proc, pkg, schema_map, all_packages);
@@ -359,6 +379,8 @@ static CONSTRAINT_SPLIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyL
 });
 static INLINE_COMMENT_RE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\s*/\*.*?\*/").unwrap());
+static XMLTYPE_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bxmltype\b").unwrap());
 
 static ON_CONFLICT_RE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"on\s+conflict\s*\(\s*(\w+)").unwrap());
@@ -454,7 +476,9 @@ pub fn write_itest_schema_sql(
         }
     }
     for seq in sorted(&sequences_needed) {
-        lines.push(format!("CREATE SEQUENCE IF NOT EXISTS {} START WITH 1 INCREMENT BY 1;", seq));
+        // Issue #145 B4 (Python `_write_itest_schema_sql` 对偶): openGauss
+        // 不支持 CREATE SEQUENCE IF NOT EXISTS（语法错误）。
+        lines.push(format!("CREATE SEQUENCE {} START WITH 1 INCREMENT BY 1;", seq));
     }
     if !sequences_needed.is_empty() {
         lines.push(String::new());
@@ -504,6 +528,9 @@ pub fn write_itest_schema_sql(
             if effective_type.to_lowercase().starts_with("number") {
                 effective_type = effective_type.replace("number", "numeric").replace("NUMBER", "numeric");
             }
+            // Issue #145 B4 (Python `re.sub(r'\bxmltype\b','xml',...)` 对偶):
+            // Oracle 风格 XMLTYPE 列在 openGauss/PG 侧映射为 xml。
+            effective_type = XMLTYPE_RE.replace_all(&effective_type, "xml").to_string();
             if col_lower == "id" && effective_type.to_uppercase().trim() == "BIGINT" && auto_id_tables.contains(&table)
             {
                 effective_type = "BIGSERIAL".to_string();

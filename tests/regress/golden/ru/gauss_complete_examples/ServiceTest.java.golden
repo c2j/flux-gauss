@@ -73,6 +73,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.stringSplit(pString, pDelimiter);
     }
@@ -122,6 +123,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.arrayLength(pArray);
     }
@@ -171,6 +173,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.funcGetBonusRate(pDeptId);
     }
@@ -219,6 +222,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procSyncEmployeeBonus();
         verify(gaussCompleteExamplesMapper, atLeast(0)).insertBatchLog(any());
@@ -271,6 +275,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procGetEmployeeCursor(pDeptId, pMinSalary, pResult);
     }
@@ -323,6 +328,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procProcessDynamicQuery(pTableName, pWhereClause, pOrderBy);
         verify(gaussCompleteExamplesMapper, atLeast(0)).insertAuditLog(any(), any(), any(), any());
@@ -376,6 +382,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procPaginatedQuery(pPageSize, pPageNum, pDataCursor, pCountCursor);
     }
@@ -429,6 +436,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procDynamicForProcessing(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType);
         verify(gaussCompleteExamplesMapper, atLeast(0)).insertAuditLog_1(any(), any(), any(), any(), any(), any());
@@ -483,6 +491,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procCursorDynamicUsing(pTableName, pStatusList, pMinAmount, pStartDate, pResult);
         verify(gaussCompleteExamplesMapper, atLeast(0)).insertAuditLog_2(any(), any(), any(), any(), any());
@@ -535,6 +544,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.funcGetOrderCursor(pCustomerId, pDateFrom, pDateTo);
     }
@@ -586,6 +596,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procMultiCursorReturn(pQueryId, pDataCursor, pMetaCursor);
     }
@@ -640,6 +651,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procPaginateWithUsing(pBaseSql, pPageSize, pPageNum, pBindValues, pDataCursor, pTotalCursor);
     }
@@ -690,6 +702,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procGetRawCursor(pDeptId, pCursor);
     }
@@ -741,9 +754,10 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procEnhanceCursor(pInCursor, pOutCursor);
-        verify(gaussCompleteExamplesMapper, atLeast(0)).insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any());
+        verify(gaussCompleteExamplesMapper, atLeast(0)).updateProcEnhanceCursor(any(), any());
     }
 
     @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
@@ -794,6 +808,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procConsumeCursor(pCursor, pMap, pSummary);
     }
@@ -843,6 +858,7 @@ class GaussCompleteExamplesServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing(any(), any(), any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("count", 5); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcPaginateWithUsing_1(any(), any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("employee_id", 1); m.put("employee_name", "test"); m.put("salary", java.math.BigDecimal.TEN); m.put("department_id", 1); m.put("hire_date", "20240101"); m.putAll(_rowTmpl); when(gaussCompleteExamplesMapper.selectProcGetRawCursor(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procFullPipeline(pDeptId);
     }

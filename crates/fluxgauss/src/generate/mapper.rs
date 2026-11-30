@@ -807,7 +807,7 @@ fn build_mapper_statement(
     };
 
     let mut parts = Vec::new();
-    parts.push(format!("<!-- {} -->", source_info));
+    parts.push(format!("<!-- {} -->", xml_comment_safe(&source_info)));
 
     if !dml.dynamic_conditions.is_empty() {
         let local_var_names: Vec<String> =
@@ -1907,7 +1907,19 @@ fn expand_rowtype_insert(sql: &str) -> String {
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    // Issue #145 B2: `"` 必须转义——`<if test="...">` 属性值内嵌
+    // `get("col")` 形式的 OGNL 串时裸引号截断属性产生非法 XML。
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// XML 注释内容不得含 `--`，也不得以 `-` 结尾（XML 1.0 §2.5）。
+/// 源文件路径如 `数据拆分PROGRAM--GAUSS/...` 会带入双连字符。
+fn xml_comment_safe(s: &str) -> String {
+    let mut out = s.replace("--", "—");
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
 }
 
 fn strip_leading_clause(sql: &str, clause_type: &str) -> String {

@@ -40,6 +40,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service._unnamed(pInput);
     }
 
@@ -57,7 +59,9 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
-        var result = service.calcFee(pAmount);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
+        var result = service.calcFee((java.math.BigDecimal) pAmount);
     }
 
     @Test
@@ -74,7 +78,9 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
-        var result = service.calcFee(pAmount, pVipLevel);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
+        var result = service.calcFee((java.math.BigDecimal) pAmount, (int) pVipLevel);
     }
 
     @Test
@@ -92,7 +98,9 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
-        var result = service.calcFee(pAmount, pDiscountRate, pApplyCeil);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
+        var result = service.calcFee((java.math.BigDecimal) pAmount, (java.math.BigDecimal) pDiscountRate, (boolean) pApplyCeil);
     }
 
     @Test
@@ -109,6 +117,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.logAuditAutonomous(pMsg, pSeverity);
         verify(complexClearingPkgMapper, atLeast(0)).insertAuditLog(any(), any());
     }
@@ -128,6 +138,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.recursiveValidate(pTradeId, pDepth);
     }
 
@@ -145,6 +157,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.checkCrossTableConsistency(pAccountId, pCheckMode);
     }
 
@@ -165,6 +179,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.handleTradeChange(pOp, pOldRec, pNewRec, pTriggerName, oSkipDefault);
         verify(complexClearingPkgMapper, atLeast(0)).updateTradeRecord_1(any(), any(), any(), any());
     }
@@ -185,6 +201,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.handleAccountChange(pOp, pOldRec, pNewRec, pCascade);
         verify(complexClearingPkgMapper, atLeast(0)).updateAccount(any(), any(), any(), any());
     }
@@ -205,7 +223,10 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.handleDdlEvent(pTag, pObjectName, pObjectType, pCommand);
+        verify(complexClearingPkgMapper, atLeast(0)).updateHandleDdlEvent(any(), any(), any(), any());
     }
 
     @Test
@@ -225,6 +246,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.runClearing(pBatchDate, pParallelDegree, pDryRun, oSummary, oStatus);
     }
 
@@ -241,6 +264,8 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.selectTradeRecord_2(any(), any(), any(), any())).thenReturn(java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.updateAccount(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord_3(any(), any(), any(), any())).thenReturn(0);
+        when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
+        when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.getSuspiciousTrades(pThreshold);
     }
 }

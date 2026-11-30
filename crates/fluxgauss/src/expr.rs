@@ -222,6 +222,27 @@ pub fn expr_to_java(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> Str
 
 pub fn bool_expr_to_java(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> String {
     let val = expr_to_java(expr, proc);
+    // Issue #145 B5e: 未解析函数/名称在条件上下文被硬编码 false/0/null，
+    // 受守卫分支永久不可达。保留 TOBEFIX 标记但按 fail-open 置 true，
+    // 让分支保持可达、缺陷仍在报告中可见。
+    if val.contains("TOBEFIX") {
+        // 复合条件（`A && /* TOBEFIX */ false`）中标记后的 false 同样置 true；
+        // false 是纯布尔字面量，不会出现在算术上下文，替换不会破坏编译。
+        let flipped = val.replace("*/ false", "*/ true");
+        if flipped != val {
+            return maybe_deref_promoted(&flipped, proc);
+        }
+        let t = val.trim_end();
+        for suffix in ["null", "0"] {
+            if let Some(prefix) = t.strip_suffix(suffix) {
+                // 仅当字面量紧跟在注释标记之后（`/* TOBEFIX */ <lit>`）才改写，
+                // 避免误伤表达式内部恰好以这些后缀结尾的形态。
+                if prefix.trim_end().ends_with("*/") {
+                    return format!("{} true", prefix.trim_end());
+                }
+            }
+        }
+    }
     if is_nullish_java_expr(&val) {
         "/* unhandled */ false".into()
     } else {

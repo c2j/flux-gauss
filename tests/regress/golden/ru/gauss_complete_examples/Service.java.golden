@@ -362,7 +362,7 @@ public class GaussCompleteExamplesService {
         boolean found = false;
         int _loopGuard1 = 0;
         String vTemp = String.valueOf("tmp_enhanced_").concat(String.valueOf(new java.text.SimpleDateFormat("yyyyMMddHHmSSSs").format(new java.sql.Timestamp(System.currentTimeMillis()))));
-        // SQL: CREATE TEMP TABLE ${vTemp} (             employee_id INTEGER, employee_name VARCHAR2(100), salary NUMERIC(18,2),             department_id INTEGER, hire_date DATE,             years_of_service NUMERIC(5,2), salary_level VARCHAR2(20), bonus_eligible INTEGER         )
+        gaussCompleteExamplesMapper.updateProcEnhanceCursor(pInCursor,  vTemp);
         while (true) {
             if (++_loopGuard1 > 1000) { break; }
             found = false; // FETCH pInCursor — cursor not materialized

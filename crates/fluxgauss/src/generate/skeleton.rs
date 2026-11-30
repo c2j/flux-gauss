@@ -14,7 +14,7 @@ pub fn write_skeleton_files(
     let mut generated = Vec::new();
 
     if !output_dir.join("pom.xml").exists() {
-        write_pom_xml(output_dir, base_package, encoding)?;
+        write_pom_xml(output_dir, base_package, config, encoding)?;
         generated.push("pom.xml".to_string());
     }
 
@@ -80,7 +80,12 @@ fn write_integration_yml(
     w.write_to_file(&resources_dir.join("application-integration.yml"), encoding)
 }
 
-fn write_pom_xml(output_dir: &Path, _base_package: &str, encoding: &'static Encoding) -> std::io::Result<()> {
+fn write_pom_xml(
+    output_dir: &Path,
+    _base_package: &str,
+    config: &AppConfig,
+    encoding: &'static Encoding,
+) -> std::io::Result<()> {
     let mut w = CodeWriter::new();
     w.line(&format!("<?xml version=\"1.0\" encoding=\"{}\"?>", encoding.name().to_uppercase()));
     w.line("<project xmlns=\"http://maven.apache.org/POM/4.0.0\"");
@@ -120,7 +125,16 @@ fn write_pom_xml(output_dir: &Path, _base_package: &str, encoding: &'static Enco
     w.push_indent();
     write_dep(&mut w, "org.springframework.boot", "spring-boot-starter-web", None, None);
     write_dep(&mut w, "org.mybatis.spring.boot", "mybatis-spring-boot-starter", Some("3.0.3"), None);
-    write_dep(&mut w, "org.postgresql", "postgresql", None, Some("runtime"));
+    // Issue #145 B4 (Python `_write_pom_xml` 对偶): openGauss/GaussDB 的
+    // SCRAM-SHA-256 认证与原生 pgjdbc 不兼容；opengauss-jdbc 是 pgjdbc 的
+    // 方言分支（org.postgresql.* 包名、jdbc:postgresql URL 均兼容），
+    // 仅 testcontainers(原生 PG) 模式保留 pgjdbc。
+    let itest_mode = config.integration_test.as_ref().and_then(|i| i.mode.as_deref()).unwrap_or("");
+    if itest_mode == "testcontainers" {
+        write_dep(&mut w, "org.postgresql", "postgresql", None, Some("runtime"));
+    } else {
+        write_dep(&mut w, "org.opengauss", "opengauss-jdbc", Some("5.0.0"), Some("runtime"));
+    }
     write_dep(&mut w, "org.projectlombok", "lombok", None, Some("optional"));
     write_dep(&mut w, "org.springframework.boot", "spring-boot-starter-test", None, Some("test"));
     write_dep(&mut w, "org.testcontainers", "testcontainers", Some("1.19.8"), Some("test"));
@@ -324,7 +338,7 @@ mod tests {
     fn test_pom_xml_content() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
         let _config = AppConfig::default();
-        write_pom_xml(dir.path(), "com.example.demo", encoding_rs::UTF_8)?;
+        write_pom_xml(dir.path(), "com.example.demo", &_config, encoding_rs::UTF_8)?;
         let content = std::fs::read_to_string(dir.path().join("pom.xml"))?;
         assert!(content.contains("spring-boot-starter-parent"));
         assert!(content.contains("3.2.5"));

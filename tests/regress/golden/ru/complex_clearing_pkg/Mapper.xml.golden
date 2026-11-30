@@ -48,4 +48,14 @@
                 LIMIT 1
     </select>
 
+    <!-- Source: {FIXTURES_ROOT}/complex_clearing_pkg.sql:423-450 — complex_clearing_pkg.handle_ddl_event.updateHandleDdlEvent -->
+    <update id="updateHandleDdlEvent">
+        ALTER TABLE ${pObjectName} ADD COLUMN IF NOT EXISTS created_by VARCHAR(50) DEFAULT CURRENT_USER
+    </update>
+
+    <!-- Source: {FIXTURES_ROOT}/complex_clearing_pkg.sql:423-450 — complex_clearing_pkg.handle_ddl_event.updateHandleDdlEvent_1 -->
+    <update id="updateHandleDdlEvent_1">
+        ALTER TABLE ${pObjectName} ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    </update>
+
 </mapper>

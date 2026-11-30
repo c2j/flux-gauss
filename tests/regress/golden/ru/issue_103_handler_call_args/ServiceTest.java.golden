@@ -29,7 +29,7 @@ class CalleeServiceTest {
     void test_simpleLog_success_1() {
         String pMsg = "test_pMsg";
         var _rowTmpl = new java.util.HashMap<String,Object>();
-        service.simpleLog(pMsg);
+        service.simpleLog((String) pMsg);
     }
 
     @Test
@@ -38,7 +38,7 @@ class CalleeServiceTest {
         String pMsg = "test_pMsg";
         String pDetail = "test_pDetail";
         var _rowTmpl = new java.util.HashMap<String,Object>();
-        service.simpleLog(pMsg, pDetail);
+        service.simpleLog((String) pMsg, (String) pDetail);
     }
 
     @Test
