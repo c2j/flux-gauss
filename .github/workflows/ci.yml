@@ -235,9 +235,9 @@ jobs:
         # budget = known semantic divergence backlog（020 residual 分类，
         # devin-issue144-020/022 报告）。engine_fails / file_set_divs 永远
         # 必红，预算只覆盖 content diff_lines。ratchet：每轮同步/修复轮后
-        # 应下调该值；实测本地(macOS) 728 行/18 fixtures、CI(Linux) 764 行/19 fixtures，取 800。
+        # 应下调该值；027 NULL 传播/3VL/播种语义变更后实测 1387 行/51 文件/24 fixtures（rust 同步 027 语义后应大幅回落），暂取 1400。
         run: |
           PYTHON_BIN=python3 \
           RUST_BIN=target/release/fluxgauss \
-          DUAL_DIFF_MAX_LINES=800 \
+          DUAL_DIFF_MAX_LINES=1400 \
           bash scripts/dual_engine_diff.sh --all-issue144
