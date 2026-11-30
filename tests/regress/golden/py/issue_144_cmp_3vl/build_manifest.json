@@ -3,7 +3,7 @@
   "fixture": "issue_144_cmp_3vl.sql",
   "package_name": "issue_144_cmp_3vl",
   "files": {
-    "Service.java": "58064f53a05eb7d3",
+    "Service.java": "da27a0db0f398212",
     "Mapper.java": "05b62d27c012ffc3",
     "Mapper.xml": "9077d69020d19a7b",
     "ServiceTest.java": "9690306e915c94bf"

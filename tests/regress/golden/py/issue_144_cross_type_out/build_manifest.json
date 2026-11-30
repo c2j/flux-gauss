@@ -3,7 +3,7 @@
   "fixture": "issue_144_cross_type_out.sql",
   "package_name": "issue_144_cross_type_out",
   "files": {
-    "Service.java": "0186377f61aae7a6",
+    "Service.java": "20e423d388d47b5b",
     "Mapper.java": "8ec7d6815a4feb70",
     "Mapper.xml": "10a3d281112696b9",
     "ServiceTest.java": "6dffc51d9ec2f048"

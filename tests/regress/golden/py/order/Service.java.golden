@@ -18,7 +18,7 @@ public class OrderService {
         this.orderMapper = orderMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
@@ -26,7 +26,7 @@ public class OrderService {
         return Long.parseLong(_s);
     }
 
-    private Integer _toInteger(Object v) {
+    private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);

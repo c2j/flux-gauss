@@ -3,7 +3,7 @@
   "fixture": "issue_144_expr_out_writeback.sql",
   "package_name": "issue_144_expr_out_writeback",
   "files": {
-    "Service.java": "c0ab64eb4c36192d",
+    "Service.java": "2fdba68b5126efff",
     "Mapper.java": "bd21bdce6fa07a91",
     "Mapper.xml": "46fcf0916d737e2a",
     "ServiceTest.java": "d13df197323f9d95"

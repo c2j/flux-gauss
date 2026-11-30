@@ -24,7 +24,7 @@ public class GaussCompleteExamplesService {
         this.gaussCompleteExamplesMapper = gaussCompleteExamplesMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
@@ -34,7 +34,7 @@ public class GaussCompleteExamplesService {
         return new java.math.BigDecimal(_s);
     }
 
-    private Integer _toInteger(Object v) {
+    private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
@@ -42,7 +42,7 @@ public class GaussCompleteExamplesService {
         return Integer.parseInt(_s);
     }
 
-    private Double _toDouble(Object v) {
+    private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
@@ -50,21 +50,21 @@ public class GaussCompleteExamplesService {
         return Double.parseDouble(_s);
     }
 
-    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
 
-    private Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }
+    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }
 
-    private java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
-    private java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
-    private java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
-    private java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
 
-    private java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
-    private java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
-    private java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
+    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
+    private static java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
+    private static java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
 
     private static boolean _sqlNullish(Object v) {
         if (v == null) return true;

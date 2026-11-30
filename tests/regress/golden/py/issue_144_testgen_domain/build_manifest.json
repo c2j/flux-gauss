@@ -3,7 +3,7 @@
   "fixture": "issue_144_testgen_domain.sql",
   "package_name": "issue_144_testgen_domain",
   "files": {
-    "Service.java": "6beec5c273ed5ac8",
+    "Service.java": "86fa21bb4f0f1337",
     "Mapper.java": "cfd3adb94ee78a20",
     "Mapper.xml": "27e3efc42aad01d2",
     "ServiceTest.java": "aac407ed1ae0ce6c"

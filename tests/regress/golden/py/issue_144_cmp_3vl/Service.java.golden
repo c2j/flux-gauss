@@ -18,7 +18,7 @@ public class Issue144Cmp3vlService {
         this.issue144Cmp3vlMapper = issue144Cmp3vlMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
@@ -26,7 +26,7 @@ public class Issue144Cmp3vlService {
         return Long.parseLong(_s);
     }
 
-    private Double _toDouble(Object v) {
+    private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
@@ -34,10 +34,10 @@ public class Issue144Cmp3vlService {
         return Double.parseDouble(_s);
     }
 
-    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
 
     private static boolean _sqlNullish(Object v) {
         if (v == null) return true;

@@ -3,7 +3,7 @@
   "fixture": "issue_72_string_to_number.sql",
   "package_name": "issue_72_string_to_number",
   "files": {
-    "Service.java": "1f681f2d7002ce9d",
+    "Service.java": "9f791357a17ec4d8",
     "Mapper.java": "6ac086785c4c4541",
     "Mapper.xml": "ad60a831c9ad8ba7",
     "ServiceTest.java": "2af4f846806eadf0"

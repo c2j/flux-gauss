@@ -21,7 +21,7 @@ public class Issue41TypeSystemService {
         this.issue41TypeSystemMapper = issue41TypeSystemMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
@@ -31,10 +31,10 @@ public class Issue41TypeSystemService {
         return new java.math.BigDecimal(_s);
     }
 
-    private java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
-    private java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
-    private java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
-    private java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
     // Source: pkg_issue41_types.proc_transfer (PROCEDURE) — issue_41_type_system.sql:64-112
     @Transactional
     public void procTransfer(Long pFromAccount, Long pToAccount, java.math.BigDecimal pAmount, java.sql.Date pTransferDate, Boolean pIsUrgent, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {

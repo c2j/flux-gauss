@@ -18,11 +18,11 @@ public class Issue60InstrCaseWhenService {
         this.issue60InstrCaseWhenMapper = issue60InstrCaseWhenMapper;
     }
 
-    private String _substr(String str, Object pos) {
+    private static String _substr(String str, Object pos) {
         return _substr(str, pos, str.length());
     }
 
-    private String _substr(String str, Object pos, Object len) {
+    private static String _substr(String str, Object pos, Object len) {
         if (str == null) str = "";
         int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));
         int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));
@@ -32,7 +32,7 @@ public class Issue60InstrCaseWhenService {
         return str.substring(start, end);
     }
 
-    private Double _toDouble(Object v) {
+    private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
@@ -40,10 +40,10 @@ public class Issue60InstrCaseWhenService {
         return Double.parseDouble(_s);
     }
 
-    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_issue60_instr.proc_case_instr_when_zero (PROCEDURE) — issue_60_instr_case_when.sql:20-45
     public void procCaseInstrWhenZero(String pFileName, AtomicReference<String> pResult) {
         String vFileName = null;

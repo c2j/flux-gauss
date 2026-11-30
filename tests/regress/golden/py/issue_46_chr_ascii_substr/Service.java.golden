@@ -18,11 +18,11 @@ public class Issue46ChrAsciiSubstrService {
         this.issue46ChrAsciiSubstrMapper = issue46ChrAsciiSubstrMapper;
     }
 
-    private String _substr(String str, Object pos) {
+    private static String _substr(String str, Object pos) {
         return _substr(str, pos, str.length());
     }
 
-    private String _substr(String str, Object pos, Object len) {
+    private static String _substr(String str, Object pos, Object len) {
         if (str == null) str = "";
         int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));
         int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));
@@ -32,7 +32,7 @@ public class Issue46ChrAsciiSubstrService {
         return str.substring(start, end);
     }
 
-    private Double _toDouble(Object v) {
+    private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
@@ -40,14 +40,14 @@ public class Issue46ChrAsciiSubstrService {
         return Double.parseDouble(_s);
     }
 
-    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
 
-    private String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }
+    private static String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }
 
-    private String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: pkg_issue46_functions.proc_convert_trade_code (PROCEDURE) — issue_46_chr_ascii_substr.sql:61-76
     public void procConvertTradeCode(String pZqdm, AtomicReference<String> pResult) {
         Integer vChar1 = 0;

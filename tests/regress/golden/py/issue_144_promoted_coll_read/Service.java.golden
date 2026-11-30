@@ -20,7 +20,7 @@ public class Issue144PromotedCollReadService {
         this.issue144PromotedCollReadMapper = issue144PromotedCollReadMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);

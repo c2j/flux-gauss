@@ -17,7 +17,7 @@ public class DynamicXmlService {
         this.dynamicXmlMapper = dynamicXmlMapper;
     }
 
-    private Integer _toInteger(Object v) {
+    private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);

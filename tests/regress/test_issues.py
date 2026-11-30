@@ -1381,7 +1381,7 @@ class TestIssue62_SubstrHelper:
 
     def test_helper_method_emitted(self, cached_ast, tmp_path):
         svc = self._gen_svc(cached_ast, tmp_path)
-        assert "private String _substr(String str, Object pos, Object len)" in svc, (
+        assert "private static String _substr(String str, Object pos, Object len)" in svc, (
             "Issue #62: _substr helper method not generated"
         )
 
@@ -1636,7 +1636,7 @@ class TestIssue144R1_BoxedNumCompare:
         # IS emitted must keep the R1-P5 null (not 0) contract.
         emitted = []
         for helper in ("_toLong", "_toInteger", "_toDouble"):
-            m = re.search(rf'private [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
+            m = re.search(rf'private static [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
             if m:
                 emitted.append((helper, m.group(1)))
         assert emitted, "expected at least one _toX helper in generated service"
@@ -1934,13 +1934,13 @@ class TestIssue144R2_ArithNullProp:
         svc = self._svc(tmp_path)
         assert "return _toLong(_dRound(_toDouble(pS), _toDouble(2)));" in svc
         assert "return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));" in svc
-        assert "private Double _dRound(Double v, Double s)" in svc
-        assert "private Double _dMod(Double a, Double b)" in svc
+        assert "private static Double _dRound(Double v, Double s)" in svc
+        assert "private static Double _dMod(Double a, Double b)" in svc
 
     def test_abs_uses_dunary(self, tmp_path):
         svc = self._svc(tmp_path)
         assert "return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));" in svc
-        assert "private Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f)" in svc
+        assert "private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f)" in svc
 
 
 class TestIssue144R2_Cmp3vl:

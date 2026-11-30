@@ -19,7 +19,7 @@ public class Issue3435DtoNamingService {
         this.issue3435DtoNamingMapper = issue3435DtoNamingMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
@@ -29,7 +29,7 @@ public class Issue3435DtoNamingService {
         return new java.math.BigDecimal(_s);
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
@@ -37,7 +37,7 @@ public class Issue3435DtoNamingService {
         return Long.parseLong(_s);
     }
 
-    private Integer _toInteger(Object v) {
+    private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
@@ -45,10 +45,10 @@ public class Issue3435DtoNamingService {
         return Integer.parseInt(_s);
     }
 
-    private java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
-    private java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
-    private java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
-    private java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
     // Source: pkg_issue34_order.proc_create_order (PROCEDURE) — issue_34_35_dto_naming.sql:71-114
     @Transactional
     public void procCreateOrder(String pCustomerName, String pProductCode, Integer pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<java.math.BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {

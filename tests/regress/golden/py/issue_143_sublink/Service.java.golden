@@ -17,7 +17,7 @@ public class Issue143SublinkService {
         this.issue143SublinkMapper = issue143SublinkMapper;
     }
 
-    private <T> T _unsupportedScalarSublink(String procId) {
+    private static <T> T _unsupportedScalarSublink(String procId) {
         // ScalarSublink 子查询谓词暂不支持 — 显式失败而非静默降级（PR #143 review）
         throw new UnsupportedOperationException("ScalarSublink subquery predicate not supported at " + procId);
     }

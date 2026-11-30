@@ -17,7 +17,7 @@ public class Issue144ComparetoNumService {
         this.issue144ComparetoNumMapper = issue144ComparetoNumMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
@@ -27,7 +27,7 @@ public class Issue144ComparetoNumService {
         return new java.math.BigDecimal(_s);
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);

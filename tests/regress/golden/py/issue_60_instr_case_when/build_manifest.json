@@ -3,7 +3,7 @@
   "fixture": "issue_60_instr_case_when.sql",
   "package_name": "issue_60_instr_case_when",
   "files": {
-    "Service.java": "1eb19cfdbf29442a",
+    "Service.java": "6422cf1de05f2541",
     "Mapper.java": "1ed772b845b01039",
     "Mapper.xml": "656088526d408de5",
     "ServiceTest.java": "a1b914e4ec9c6558"

@@ -18,7 +18,7 @@ public class Issue144WhileDateArithService {
         this.issue144WhileDateArithMapper = issue144WhileDateArithMapper;
     }
 
-    private java.sql.Date _parseDate(String fmt, String str) {
+    private static java.sql.Date _parseDate(String fmt, String str) {
         try {
             return new java.sql.Date(new java.text.SimpleDateFormat(fmt).parse(str).getTime());
         } catch (java.text.ParseException e) {
@@ -30,7 +30,7 @@ public class Issue144WhileDateArithService {
         }
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
@@ -38,7 +38,7 @@ public class Issue144WhileDateArithService {
         return Long.parseLong(_s);
     }
 
-    private Double _toDouble(Object v) {
+    private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
@@ -46,12 +46,12 @@ public class Issue144WhileDateArithService {
         return Double.parseDouble(_s);
     }
 
-    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
 
-    private Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
+    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
     // Source: issue_144_while_date_arith.get_section_begin_date (FUNCTION) — issue_144_while_date_arith.sql:27-61
     public String getSectionBeginDate(String pIStartDate, String pIEndDate, String pISettleFrequency, String pISettleFreqCount) {
         String vStartDate = pIStartDate;

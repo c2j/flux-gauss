@@ -19,7 +19,7 @@ public class Issue61OuterExceptionBraceService {
         this.issue61OuterExceptionBraceMapper = issue61OuterExceptionBraceMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;

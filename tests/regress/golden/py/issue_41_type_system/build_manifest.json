@@ -3,7 +3,7 @@
   "fixture": "issue_41_type_system.sql",
   "package_name": "issue_41_type_system",
   "files": {
-    "Service.java": "d98d1e70817d9a92",
+    "Service.java": "f8f3c4662c791db0",
     "Mapper.java": "db925a5f8e358641",
     "Mapper.xml": "a1281756bc2fe987",
     "ServiceTest.java": "362182dd392ba873"

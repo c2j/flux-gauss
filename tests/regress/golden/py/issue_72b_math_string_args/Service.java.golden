@@ -18,7 +18,7 @@ public class Issue72bMathStringArgsService {
         this.issue72bMathStringArgsMapper = issue72bMathStringArgsMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);
@@ -26,7 +26,7 @@ public class Issue72bMathStringArgsService {
         return Long.parseLong(_s);
     }
 
-    private Double _toDouble(Object v) {
+    private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
         String _s = String.valueOf(v);
@@ -34,10 +34,10 @@ public class Issue72bMathStringArgsService {
         return Double.parseDouble(_s);
     }
 
-    private Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }
-    private Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }
+    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }
+    private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }
 
-    private Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
+    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
     // Source: pkg_issue72b.prc_math_wall (PROCEDURE) — issue_72b_math_string_args.sql:7-16
     public void prcMathWall(AtomicReference<String> pOSucceed) {
         String vFlag = null;

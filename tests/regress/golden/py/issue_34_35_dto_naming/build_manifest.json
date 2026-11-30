@@ -3,7 +3,7 @@
   "fixture": "issue_34_35_dto_naming.sql",
   "package_name": "issue_34_35_dto_naming",
   "files": {
-    "Service.java": "07de3ef1d022b3a4",
+    "Service.java": "5d2164e4020d8575",
     "Mapper.java": "a905528166d82252",
     "Mapper.xml": "e1824a1295715aa8",
     "ServiceTest.java": "fdbc364512d0ca0e"

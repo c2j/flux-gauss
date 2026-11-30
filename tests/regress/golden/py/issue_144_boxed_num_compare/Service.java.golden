@@ -17,7 +17,7 @@ public class Issue144BoxedNumCompareService {
         this.issue144BoxedNumCompareMapper = issue144BoxedNumCompareMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         String _s = String.valueOf(v);

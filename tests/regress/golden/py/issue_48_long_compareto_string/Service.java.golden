@@ -19,7 +19,7 @@ public class Issue48LongComparetoStringService {
         this.issue48LongComparetoStringMapper = issue48LongComparetoStringMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
@@ -29,7 +29,7 @@ public class Issue48LongComparetoStringService {
         return new java.math.BigDecimal(_s);
     }
 
-    private Integer _toInteger(Object v) {
+    private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         String _s = String.valueOf(v);
