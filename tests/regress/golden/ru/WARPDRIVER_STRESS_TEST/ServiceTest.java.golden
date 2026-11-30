@@ -154,7 +154,7 @@ class WarpdriverStressTestServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_spMainOrchestrator_success() {
         String pBizDate = "2024-01-01";
-        String pMode = "test_pMode";
+        String pMode = "FAST";
         AtomicReference<java.math.BigDecimal> pTotalAmt = new AtomicReference<>(null);
         AtomicReference<Long> pLogId = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("status", "test"); _rowTmpl.put("orderId", 1); _rowTmpl.put("order_id", 1); _rowTmpl.put("totalAmount", java.math.BigDecimal.TEN); _rowTmpl.put("total_amount", java.math.BigDecimal.TEN); _rowTmpl.put("regionCode", 1); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avgFee", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("requiredQty", 5); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
@@ -341,7 +341,7 @@ class WarpdriverStressTestServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_spGotoSkipLogic_success() {
-        String pReportType = "test_pReportType";
+        String pReportType = "1";
         String pBizDate = "2024-01-01";
         AtomicReference<String> pContent = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("status", "test"); _rowTmpl.put("orderId", 1); _rowTmpl.put("order_id", 1); _rowTmpl.put("totalAmount", java.math.BigDecimal.TEN); _rowTmpl.put("total_amount", java.math.BigDecimal.TEN); _rowTmpl.put("regionCode", 1); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avgFee", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("requiredQty", 5); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
@@ -468,7 +468,7 @@ class WarpdriverStressTestServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_spGotoStateMachine_success() {
         Long pOrderId = 1L;
-        String pEvent = "test_pEvent";
+        String pEvent = "SUBMIT";
         AtomicReference<String> pFinalState = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("status", "test"); _rowTmpl.put("orderId", 1); _rowTmpl.put("order_id", 1); _rowTmpl.put("totalAmount", java.math.BigDecimal.TEN); _rowTmpl.put("total_amount", java.math.BigDecimal.TEN); _rowTmpl.put("regionCode", 1); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avgFee", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("requiredQty", 5); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);

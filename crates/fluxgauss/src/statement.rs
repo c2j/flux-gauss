@@ -2050,6 +2050,31 @@ fn infer_arg_type(arg: &str, proc: &ProcedureInfo) -> &'static str {
     "Object"
 }
 
+/// Python `_find_target_proc._compat_score` 对偶：按 (实参类型 → 形参类型)
+/// 兼容度给候选重载打分，供同 arity/可容纳 arity 场景择优。
+fn overload_compat_score(params: &[crate::types::Parameter], arg_types: &[String]) -> i32 {
+    const NUMERIC: &[&str] =
+        &["Long", "long", "Integer", "int", "Double", "double", "Float", "float", "BigDecimal", "java.math.BigDecimal"];
+    let mut s = 0;
+    for (i, a) in arg_types.iter().enumerate() {
+        let Some(param) = params.get(i) else { break };
+        let pt = param.java_type.as_str();
+        let a = a.as_str();
+        if a.is_empty() || a == "Object" || pt == "Object" || pt == "void" || pt.contains("Map<") {
+            s += 1;
+        } else if a == pt {
+            s += 2;
+        } else if NUMERIC.contains(&a) && NUMERIC.contains(&pt) {
+            s += 1;
+        } else if pt == "String" && !a.contains("AtomicReference") && a != "Map<String, Object>" {
+            s += 1;
+        } else if a.starts_with("AtomicReference") && pt.starts_with("AtomicReference") {
+            s += 1;
+        }
+    }
+    s
+}
+
 /// Issue #124: statement-position lowering of PL/SQL collection methods.
 /// `coll.DELETE(i[,j])`, `EXTEND`, `TRIM`, `LIMIT`, and value-returning
 /// pseudo-methods invoked as procedures (result discarded → comment).
@@ -2253,18 +2278,54 @@ fn process_procedure_call(
         // the widest). `find_procedure` alone returns the first declaration,
         // which can have fewer params than the call provides and silently
         // skips per-arg OUT/IN-OUT unwrapping for the tail arguments.
+        // Python `_find_target_proc` 对偶：实参类型 → 形参类型兼容度评分优先
+        // （verify16 inst_log：8 实参调用在 9 参 VARCHAR_TABLE 与 10 参
+        // VARCHAR2+DEFAULT 重载间，裸 arity 挑选会命中 Map 形参重载，
+        // String 实参无法转换）。
         let target_proc = target_summary.and_then(|s| {
             let mut matches: Vec<&crate::types::ProcedureSummary> =
                 s.procedures.iter().filter(|p| p.proc_name.eq_ignore_ascii_case(func)).collect();
             matches.sort_by_key(|p| p.parameters.len());
-            matches
+            let arg_types: Vec<String> = raw_args
                 .iter()
-                .find(|p| p.parameters.len() == raw_args.len())
-                .or_else(|| {
-                    matches.iter().filter(|p| p.parameters.len() >= raw_args.len()).min_by_key(|p| p.parameters.len())
+                .map(|a| match infer_arg_type(a, proc) {
+                    "unknown" => "Object".to_string(),
+                    other => other.to_string(),
                 })
-                .or_else(|| matches.last())
-                .copied()
+                .collect();
+            let score = |p: &crate::types::ProcedureSummary| overload_compat_score(&p.parameters, &arg_types);
+            let by_score_then_len = |a: &&crate::types::ProcedureSummary, b: &&crate::types::ProcedureSummary| {
+                score(*b).cmp(&score(*a)).then(a.parameters.len().cmp(&b.parameters.len()))
+            };
+            if !arg_types.is_empty() {
+                let mut fits: Vec<&crate::types::ProcedureSummary> =
+                    matches.iter().filter(|p| p.parameters.len() >= raw_args.len()).copied().collect();
+                if !fits.is_empty() {
+                    fits.sort_by(by_score_then_len);
+                    if score(fits[0]) > 0 {
+                        return Some(fits[0]);
+                    }
+                }
+            }
+            let mut exact: Vec<&crate::types::ProcedureSummary> =
+                matches.iter().filter(|p| p.parameters.len() == raw_args.len()).copied().collect();
+            if !exact.is_empty() {
+                if exact.len() > 1 && !arg_types.is_empty() {
+                    exact.sort_by(|a, b| score(*b).cmp(&score(*a)));
+                }
+                return Some(exact[0]);
+            }
+            let mut fits: Vec<&crate::types::ProcedureSummary> =
+                matches.iter().filter(|p| p.parameters.len() >= raw_args.len()).copied().collect();
+            if fits.is_empty() {
+                return matches.last().copied();
+            }
+            if arg_types.is_empty() {
+                fits.sort_by_key(|p| p.parameters.len());
+            } else {
+                fits.sort_by(by_score_then_len);
+            }
+            Some(fits[0])
         });
 
         // Issue #136 batch-4: more call-site args than the widest candidate
@@ -2390,19 +2451,12 @@ fn process_procedure_call(
                         args.push(arg);
                     }
                     None => {
-                        // Pad a missing trailing param (DEFAULT semantics).
+                        // Pad a missing trailing param (DEFAULT semantics) —
+                        // `default_padding_for_param` renders explicit DEFAULT
+                        // literals (`DEFAULT '2'` → `"2"`) like Python
+                        // `_param_default_java`.
                         let param = &tp.parameters[pos];
-                        if param.is_out() {
-                            // Explicit type arg: diamond inference fails when
-                            // the ARG position gives no target type (#144).
-                            args.push(format!("new AtomicReference<{}>(null)", param.java_type));
-                        } else if param.java_type == "long" {
-                            args.push("0L".into());
-                        } else if param.java_type == "int" {
-                            args.push("0".into());
-                        } else {
-                            args.push("null".into());
-                        }
+                        args.push(crate::expr::default_padding_for_param(param));
                     }
                 }
             }
@@ -3040,8 +3094,24 @@ pub fn process_statement(
                 // service.rs promotes an "Object" function return to
                 // Map<String, Object> when the body uses map-style access —
                 // mirror that here so `return <Object var>;` gets the cast.
+                // 自定义集合/记录返回类型先按 custom_types 解析（与
+                // service.rs ret_type 对偶），否则 varchar_table 返回被
+                // 误铸为 Map 与 List 返回签名冲突。
+                let custom_rt = proc.return_type.as_ref().and_then(|rt| {
+                    crate::extract::find_custom_type(&proc.custom_types, rt)
+                        .or_else(|| crate::extract::find_custom_type(&proc.custom_types, rt.to_lowercase().as_str()))
+                        .map(|ct| {
+                            if ct.is_record {
+                                "Map<String, Object>".to_string()
+                            } else if let Some(elem) = &ct.elem_java_type {
+                                format!("java.util.List<{}>", elem)
+                            } else {
+                                "java.util.List<Object>".to_string()
+                            }
+                        })
+                });
                 let rt_is_object = proc.return_type.as_deref() == Some("Object");
-                let effective_rt = proc.return_type.clone().or_else(|| {
+                let effective_rt = custom_rt.or_else(|| proc.return_type.clone()).or_else(|| {
                     if proc.is_function {
                         let logic_text = proc.java_logic_lines.join(" ");
                         if logic_text.contains(".put(")

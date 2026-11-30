@@ -27,7 +27,7 @@ class NullArithServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncAddStr_success() {
-        String pS = "test_pS";
+        String pS = "20240101";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncAddStr(pS);
     }
@@ -52,7 +52,7 @@ class NullArithServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncRound_success() {
-        String pS = "test_pS";
+        String pS = "20240101";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncRound(pS);
     }

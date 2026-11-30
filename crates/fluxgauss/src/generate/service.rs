@@ -65,8 +65,12 @@ pub fn write_service_class(
         all_imports.insert(format!("import {}.service.{};", base_package, svc_class));
     }
 
-    let all_body: String =
-        pkg.procedures.iter().flat_map(|p| p.java_logic_lines.iter().cloned()).collect::<Vec<_>>().join(" ");
+    let all_body: String = pkg
+        .procedures
+        .iter()
+        .flat_map(|p| p.java_logic_lines.iter().cloned().chain(p.local_var_defaults.values().cloned()))
+        .collect::<Vec<_>>()
+        .join(" ");
     let has_list_return = pkg.procedures.iter().any(|p| {
         if p.is_function {
             p.return_type.as_ref().is_some_and(|t| t.contains("List"))
@@ -364,6 +368,26 @@ pub fn write_service_class(
         w.line("private <T> java.util.List<T> _appendList(java.util.List<T> list, T element) {");
         w.line("    list.add(element);");
         w.line("    return list;");
+        w.line("}");
+    }
+    if all_body.contains("_parseLocalDate(") {
+        w.blank();
+        w.line("private static java.time.LocalDate _parseLocalDate(String str, String pattern) {");
+        w.line("    String s = str == null ? \"\" : str.trim().split(\" \")[0];");
+        w.line("    try {");
+        w.line("        if (pattern != null && !pattern.isEmpty()) {");
+        w.line(
+            "            return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern(pattern));",
+        );
+        w.line("        }");
+        w.line("        return java.time.LocalDate.parse(s);");
+        w.line("    } catch (Exception e) {");
+        w.line("        try {");
+        w.line("            return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\"));");
+        w.line("        } catch (Exception e2) {");
+        w.line("            return java.time.LocalDate.of(2024, 1, 1);");
+        w.line("        }");
+        w.line("    }");
         w.line("}");
     }
     if all_body.contains("this.nextval(") {
@@ -886,7 +910,11 @@ fn dead_code_guard(lines: &mut [String]) {
     }
 }
 
-fn coerce_default_value(java_type: &str, default_val: &str, proc: Option<&crate::types::ProcedureInfo>) -> String {
+pub(crate) fn coerce_default_value(
+    java_type: &str,
+    default_val: &str,
+    proc: Option<&crate::types::ProcedureInfo>,
+) -> String {
     let trimmed = default_val.trim();
     let tl = java_type.to_lowercase();
     if tl.contains("byte[") || tl.contains("byte []") {
@@ -1116,6 +1144,21 @@ fn build_service_method(
             Some(rt) => {
                 if rt.chars().next().is_some_and(|c| c.is_uppercase()) || rt.contains('.') {
                     rt.clone()
+                } else if let Some(ct) = crate::extract::find_custom_type(&proc.custom_types, rt)
+                    .or_else(|| crate::extract::find_custom_type(&proc.custom_types, rt.to_lowercase().as_str()))
+                {
+                    // 自定义集合/记录返回类型与局部变量类型约定一致
+                    // （analyze.rs 对偶）：record→Map、collection→List<elem>、
+                    // 无 elem 集合→List<Object>。否则 varchar_table 返回被
+                    // body-heuristic 提升为 Map，与 `item_table varchar_table`
+                    // （List<Object>）赋值不兼容。
+                    if ct.is_record {
+                        "Map<String, Object>".to_string()
+                    } else if let Some(elem) = &ct.elem_java_type {
+                        format!("java.util.List<{}>", elem)
+                    } else {
+                        "java.util.List<Object>".to_string()
+                    }
                 } else {
                     sql_type_to_java(rt).map(|s| s.to_string()).unwrap_or_else(|| "Object".to_string())
                 }

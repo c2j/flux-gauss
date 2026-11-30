@@ -154,6 +154,12 @@ const CUSTOM_TYPE_PRESETS: &[(&str, &str)] = &[
     ("jsonb_array", "java.util.List<String>"),
     ("json_array", "java.util.List<String>"),
     ("uuid_array", "java.util.List<String>"),
+    // Corpus `varchar_table` (TABLE OF VARCHAR2 used as key→value map via
+    // `.get("last")`/`.count`) — Python resolves it through the generic
+    // `Map<String, Object>` fallback in `sql_type_to_java`; Rust keeps the
+    // named-type fallback at `Object`, so pin the convention here to keep
+    // decl/return/param sites consistent (fncSplitClob family).
+    ("varchar_table", "java.util.Map<String, Object>"),
 ];
 
 /// Look up Java type from SQL type name (case-insensitive).

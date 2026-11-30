@@ -301,6 +301,13 @@ pub fn analyze_procedure(
                 crate::statements::goto::analyze_goto_patterns(&body_inner.body, proc, &mut ctx.source_cache);
             proc.goto_analysis = Some(analysis);
         }
+        // Python first-pass 对偶：先注册全部局部 TYPE 声明再处理变量——
+        // 类型声明可能排在使用它的变量之后。
+        for decl in &body_inner.declarations {
+            if let ogsql_parser::ast::plpgsql::PlDeclaration::Type(_) = decl {
+                process_declaration(decl, proc, ddl_schema, Some(ctx));
+            }
+        }
         for decl in &body_inner.declarations {
             process_declaration(decl, proc, ddl_schema, Some(ctx));
         }
@@ -554,7 +561,59 @@ pub fn process_declaration(
                 }
             }
         }
-        PlDeclaration::Type(_type_decl) => {}
+        PlDeclaration::Type(type_decl) => {
+            // Python first-pass 对偶（converter `_analyze_block` Type decl）：
+            // 过程内 `TYPE t IS TABLE OF x / RECORD(...)` 注册进
+            // proc.custom_types，使后续 `v t` 声明解析为 List<elem>/Map
+            // 而非 Object（issue_143_records num_table 族）。
+            use ogsql_parser::ast::plpgsql::PlTypeDecl;
+            match type_decl {
+                PlTypeDecl::TableOf { name, elem_type, .. } | PlTypeDecl::VarrayOf { name, elem_type, .. } => {
+                    let elem_java = crate::extract::custom_type_elem_java(elem_type, &proc.custom_types);
+                    proc.custom_types.insert(
+                        name.clone(),
+                        crate::types::CustomTypeInfo {
+                            fields: Vec::new(),
+                            field_sql_types: Vec::new(),
+                            is_record: false,
+                            elem_java_type: Some(elem_java),
+                        },
+                    );
+                }
+                PlTypeDecl::Record { name, fields } => {
+                    let mut java_fields: Vec<(String, String)> = Vec::new();
+                    let mut field_sql_types: Vec<(String, String)> = Vec::new();
+                    for f in fields {
+                        let sql_t = crate::extract::format_pl_data_type(&f.data_type);
+                        let jt = crate::type_map::sql_type_to_java(&sql_t)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| "Object".into());
+                        java_fields.push((f.name.clone(), jt));
+                        field_sql_types.push((f.name.clone(), sql_t));
+                    }
+                    proc.custom_types.insert(
+                        name.clone(),
+                        crate::types::CustomTypeInfo {
+                            fields: java_fields,
+                            field_sql_types,
+                            is_record: true,
+                            elem_java_type: None,
+                        },
+                    );
+                }
+                PlTypeDecl::RefCursor { name } => {
+                    proc.custom_types.insert(
+                        name.clone(),
+                        crate::types::CustomTypeInfo {
+                            fields: Vec::new(),
+                            field_sql_types: Vec::new(),
+                            is_record: false,
+                            elem_java_type: None,
+                        },
+                    );
+                }
+            }
+        }
         PlDeclaration::NestedProcedure(_) | PlDeclaration::NestedFunction(_) => {}
         PlDeclaration::Pragma { .. } => {}
     }

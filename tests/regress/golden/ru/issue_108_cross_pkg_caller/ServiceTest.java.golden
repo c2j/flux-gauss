@@ -27,7 +27,7 @@ class Issue108CrossPkgCallerServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcCallCrossPkg_success() {
-        String pIDate = "2024-01-01";
+        String pIDate = "20240101";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcCallCrossPkg(pIDate);
     }

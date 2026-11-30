@@ -77,7 +77,7 @@ class Cmp3vlServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncSd_success() {
-        String pS = "1";
+        String pS = "20240101";
         Double pD = 1.0d;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncSd(pS, pD);
