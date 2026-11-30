@@ -1535,7 +1535,7 @@ class TestIssue144R1_ExprOutCall:
     def test_return_and_nested_arg_calls_promote_out_local(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
-        assert "return this.bump(vOut) + pN;" in svc, (
+        assert "return _toLong(_dAdd(_toDouble(this.bump(vOut)), _toDouble(pN)));" in svc, (
             f"RETURN-expression call must pass the carrier, got:\n{svc[:1500]}"
         )
         assert "this.wrap(((Number) (pN)).longValue(), vOut)" in svc, (
@@ -1696,7 +1696,8 @@ class TestIssue144R2_StubCastDiamond:
         assert "new java.util.HashMap<String, Object>()" in svc, (
             f"stub must carry explicit type arguments, got:\n{svc[:1500]}"
         )
-        assert "new java.util.HashMap<>()" not in svc, (
+        stub_lines = [l for l in svc.splitlines() if "TODO: implement map_object" in l]
+        assert stub_lines and all("new java.util.HashMap<>()" not in l for l in stub_lines), (
             f"diamond HashMap stub must not remain (Object,Object inference), "
             f"got:\n{svc[:1500]}"
         )
@@ -1711,17 +1712,18 @@ class TestIssue144R3_ToxUnboxConsumer:
 
     SQL_FILE = "issue_144_tox_unbox_consumer.sql"
 
-    def test_round_unboxes_with_null_guard(self, tmp_path):
+    def test_round_propagates_null(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
-        # Math.round(_toDouble(x) * Math.pow(..)) unboxes the helper result;
-        # NULL input must be defaulted before the multiply, not NPE.
+        # R2-P5 (gh_comment 4733650526): ROUND(NULL, n) must be NULL, not 0 —
+        # `_dRound` evaluates the operand once and propagates null; the OUT
+        # write-back routes the nullable result through `_toLong`.
         assert re.search(
-            r'Math\.round\(java\.util\.Objects\.requireNonNullElse\(_toDouble\(pOPrice\.get\(\)\), 0\.0d\)',
+            r'pOPrice\.set\(_toLong\(_dRound\(_toDouble\(pOPrice\.get\(\)\), _toDouble\(2\)\)\)\)',
             svc,
-        ), f"ROUND arg must be null-guarded before unboxing, got:\n{svc[:2000]}"
-        assert "Math.round(_toDouble(" not in svc, (
-            f"unguarded _toDouble inside Math.round must not remain, got:\n{svc[:2000]}"
+        ), f"ROUND must propagate null via _dRound, got:\n{svc[:2000]}"
+        assert "Math.round(requireNonNullElse" not in svc and "Math.round(_toDouble(" not in svc, (
+            f"unguarded Math.round on a nullable operand must not remain, got:\n{svc[:2000]}"
         )
 
     def test_out_set_propagates_boxed_null(self, tmp_path):
@@ -1747,14 +1749,20 @@ class TestIssue144R3_ToxUnboxConsumer:
             f"helper must not be double-wrapped, got:\n{svc[:2000]}"
         )
 
-    def test_arithmetic_operand_has_null_default(self, tmp_path):
+    def test_arithmetic_operand_propagates_null(self, tmp_path):
+        # R2-P5 (gh_comment 4733650526): the old `requireNonNullElse(..., 0)`
+        # folded NULL back to 0 (NULL+1 evaluated to 1; ground truth NULL).
+        # `_dAdd` evaluates each operand once and propagates null instead.
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
-        # `p_s + 1`: the String operand coercion is null-safe before `+`.
         assert re.search(
-            r'requireNonNullElse\(_toDouble\(pS\), 0\.0d\)[^;]*\+\s*\(1\)',
+            r'_dAdd\(_toDouble\(pS\), _toDouble\(1\)\)',
             svc,
-        ), f"arithmetic operand must carry an explicit null default, got:\n{svc[:2000]}"
+        ), f"arithmetic must propagate null via _dAdd, got:\n{svc[:2000]}"
+        assert "requireNonNullElse(_toDouble(pS), 0.0d)" not in svc, (
+            f"null→0 folding must not remain on the arithmetic operand, "
+            f"got:\n{svc[:2000]}"
+        )
 
     def test_tox_canonical_folds_redundant_unbox(self):
         # `((Number)(_toX(...))).Y()` / `_toX(...).Y()` / `(_toX(...)).Y()`
@@ -1887,6 +1895,45 @@ class TestIssue144R2_ReturnOutWriteback:
         assert not re.search(r'return;\s*\n\s*p\w+\.set\(', svc), (
             f"bare return must not be followed by write-back, got:\n{svc[:2500]}"
         )
+
+
+class TestIssue144R2_ArithNullProp:
+    """R2-P5 (gh_comment 4733650526): arithmetic/ROUND folded SQL NULL to 0
+    via `requireNonNullElse(..., 0)` inside `_toDouble` coercions, so
+    `NULL + 1` returned 1 instead of NULL. Numeric ops now route through
+    `_d*`/`_bd*` helpers that propagate null, each argument evaluated once."""
+
+    SQL_FILE = "issue_144_arith_null_prop.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "NullArith"))
+
+    def test_add_propagates_null(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dAdd(_toDouble(pS), _toDouble(1)));" in svc, (
+            f"String+int must route through null-propagating _dAdd, got:\n{svc[:2500]}"
+        )
+        assert "requireNonNullElse(_toDouble(pS), 0.0" not in svc, (
+            f"NULL must not be folded to 0, got:\n{svc[:2500]}"
+        )
+
+    def test_numeric_add_and_chain(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dAdd(_toDouble(pX), _toDouble(1)));" in svc
+        assert "return _toLong(_dAdd(_dAdd(_toDouble(pA), _toDouble(pB)), _toDouble(1)));" in svc
+
+    def test_round_and_mod_helpers(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dRound(_toDouble(pS), _toDouble(2)));" in svc
+        assert "return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));" in svc
+        assert "private Double _dRound(Double v, Double s)" in svc
+        assert "private Double _dMod(Double a, Double b)" in svc
+
+    def test_abs_uses_dunary(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));" in svc
+        assert "private Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f)" in svc
 
 
 # ── Meta: Verify all issue fixtures parse correctly ──────────────

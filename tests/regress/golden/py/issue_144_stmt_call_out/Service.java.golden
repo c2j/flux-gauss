@@ -17,6 +17,27 @@ public class Issue144StmtCallOutService {
     public Issue144StmtCallOutService(Issue144StmtCallOutMapper issue144StmtCallOutMapper) {
         this.issue144StmtCallOutMapper = issue144StmtCallOutMapper;
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: issue_144_stmt_call_out.helper_proc (PROCEDURE) — issue_144_stmt_call_out.sql:19-22
     public void helperProc(String pA, String pB, AtomicReference<String> pOut) {
         pOut.set(null);
@@ -26,7 +47,7 @@ public class Issue144StmtCallOutService {
     // Source: issue_144_stmt_call_out.helper_num (PROCEDURE) — issue_144_stmt_call_out.sql:24-27
     public void helperNum(Long pN, AtomicReference<Long> pOut) {
         pOut.set(null);
-        pOut.set(((Number) (pN * 2)).longValue());
+        pOut.set(_toLong(_dMul(_toDouble(pN), _toDouble(2))));
     }
 
     // Source: issue_144_stmt_call_out.prc_stmt_call_out (PROCEDURE) — issue_144_stmt_call_out.sql:29-49
@@ -41,7 +62,7 @@ public class Issue144StmtCallOutService {
         this.helperNum(((Number) (vCnt)).longValue(), vNum);
         this.helperProc(vIn, "c", vNum);
         this.helperProc(vIn, /* TODO: implement some_unknown_udf(vIn, vIn) — pkg=?, ret=?, args=[String, String], caller=issue_144_stmt_call_out.sql:prc_stmt_call_out */ null, vOut2);
-        vCnt = vCnt + 1;
+        vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(1)));
     }
 
     // Source: issue_144_stmt_call_out.prc_stmt_call_out_handler (PROCEDURE) — issue_144_stmt_call_out.sql:51-62

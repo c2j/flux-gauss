@@ -223,7 +223,7 @@ class TestExprToJavaFunctionCall:
         result = fg._expr_to_java(
             {"FunctionCall": {"name": ["mod"], "args": [{"ColumnRef": ["x"]}, {"Literal": {"Integer": 2}}]}}, proc,
         )
-        assert "%" in result
+        assert "_dMod(" in result
 
     def test_sqrt(self, proc):
         result = fg._expr_to_java(
@@ -525,7 +525,7 @@ class TestExprToJavaNoProcContext:
             "right": {"Literal": {"Integer": 2}},
         }}
         result = fg._expr_to_java(expr, None)
-        assert result == "1 + 2"
+        assert result == "_dAdd(_toDouble(1), _toDouble(2))"
 
     def test_binary_op_concat_no_proc(self):
         expr = {"BinaryOp": {

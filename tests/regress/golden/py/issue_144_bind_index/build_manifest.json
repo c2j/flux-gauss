@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_bind_index.sql",
+  "package_name": "issue_144_bind_index",
+  "files": {
+    "Service.java": "1b6ec28ef8483363",
+    "Mapper.java": "d64f75ab086ec537",
+    "Mapper.xml": "3eb3968c260a6818",
+    "ServiceTest.java": "992e26c1751651fc"
+  }
+}

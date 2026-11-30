@@ -24,6 +24,16 @@ public class GaussCompleteExamplesService {
         this.gaussCompleteExamplesMapper = gaussCompleteExamplesMapper;
     }
 
+    private java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
+
     private Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
@@ -31,6 +41,30 @@ public class GaussCompleteExamplesService {
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+
+    private Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }
+
+    private java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+
+    private java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
+    private java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
+    private java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
     // Source: string_split (FUNCTION) — gauss_complete_examples.sql:5-31
     public List<String> stringSplit(String pString, String pDelimiter) {
         Integer vStart = Integer.valueOf(1);
@@ -43,8 +77,8 @@ public class GaussCompleteExamplesService {
         vEnd = (String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1);
         while (vEnd > 0) {
             // CALL v_array(...)
-            vIdx = vIdx + 1;
-            vStart = vEnd + String.valueOf(pDelimiter).length();
+            vIdx = _toInteger(_dAdd(_toDouble(vIdx), _toDouble(1)));
+            vStart = _toInteger(_dAdd(_toDouble(vEnd), _toDouble(String.valueOf(pDelimiter).length())));
             vEnd = (String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1);
         }
         // CALL v_array(...)
@@ -92,10 +126,10 @@ public class GaussCompleteExamplesService {
             for (Map<String, Object> vEmp : vEmpList) {
                 try {
                     vBonusRate = new java.math.BigDecimal(String.valueOf(this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) != null ? this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) : 0));
-                    vBonusAmt = (java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()).multiply(vBonusRate)).setScale((int)(2), java.math.RoundingMode.HALF_UP);
-                    vMaxBonus = java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()).multiply(java.math.BigDecimal.valueOf(12)).multiply(java.math.BigDecimal.valueOf(0.20d));
-                    if (java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()).add(vBonusAmt).compareTo(vMaxBonus) > 0) {
-                        vBonusAmt = vMaxBonus.subtract(java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()));
+                    vBonusAmt = _bdRound(_bdMul(java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()), vBonusRate), 2);
+                    vMaxBonus = _bdMul(_bdMul(java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()), java.math.BigDecimal.valueOf(12)), java.math.BigDecimal.valueOf(0.20d));
+                    if (_bdAdd(java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()), vBonusAmt).compareTo(vMaxBonus) > 0) {
+                        vBonusAmt = _bdSub(vMaxBonus, java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()));
                         _sqlRowCount = gaussCompleteExamplesMapper.insertBonusLimitLog(vEmp);
                     }
                     if (vBonusAmt.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
@@ -103,9 +137,9 @@ public class GaussCompleteExamplesService {
                         if (_row == null) _row = java.util.Collections.emptyMap();
                         _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
                         vInsertId = (_row.get("bonus_id") != null ? (_row.get("bonus_id") instanceof Number ? ((Number) _row.get("bonus_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("bonus_id")), 0)) : 0);
-                        vTotalBonus = vTotalBonus.add(vBonusAmt);
-                        vProcessed = vProcessed + 1;
-                        if ((!java.util.Objects.isNull(((vProcessed) % (100))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(((vProcessed) % (100)), 0))) {
+                        vTotalBonus = _toBigDecimal(_bdAdd(vTotalBonus, vBonusAmt));
+                        vProcessed = _toInteger(_dAdd(_toDouble(vProcessed), _toDouble(1)));
+                        if ((!java.util.Objects.isNull(_dMod(_toDouble(vProcessed), _toDouble(100))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(_dMod(_toDouble(vProcessed), _toDouble(100)), 0))) {
                             // COMMIT — auto-committed by Spring @Transactional boundary
                         }
                     }
@@ -176,7 +210,7 @@ public class GaussCompleteExamplesService {
                     vRecTime = (java.sql.Timestamp) _row.get("v_rec_time");
                 }
                 if (!(vCursorIdx < vCursorResult.size())) { break; }
-                vRowCount = vRowCount + 1;
+                vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
                 try {
                     if (java.util.Objects.equals(vRecStatus, "PENDING")) {
                         _sqlRowCount = gaussCompleteExamplesMapper.updateProcProcessDynamicQuery(pTableName, vRecId);
@@ -190,7 +224,7 @@ public class GaussCompleteExamplesService {
                     } else {
                         _sqlRowCount = gaussCompleteExamplesMapper.insertExceptionLog(pTableName, pWhereClause, pOrderBy, vRecId, vRecStatus);
                     }
-                    if ((!java.util.Objects.isNull(((vRowCount) % (vBatchSize))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(((vRowCount) % (vBatchSize)), 0))) {
+                    if ((!java.util.Objects.isNull(_dMod(_toDouble(vRowCount), _toDouble(vBatchSize))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(_dMod(_toDouble(vRowCount), _toDouble(vBatchSize)), 0))) {
                         // COMMIT — auto-committed by Spring @Transactional boundary
                     }
                 } catch (Exception e) { // OTHERS
@@ -220,7 +254,7 @@ public class GaussCompleteExamplesService {
         List<Map<String, Object>> pDataCursorResult = null;
         pDataCursor.set(null);
         pCountCursor.set(null);
-        vOffset = (pPageNum - 1) * pPageSize;
+        vOffset = _toInteger(_dMul((_dSub(_toDouble(pPageNum), _toDouble(1))), _toDouble(pPageSize)));
         pDataCursorResult = gaussCompleteExamplesMapper.selectProcPaginatedQuery_3(pPageSize, pPageNum, vOffset);
         pDataCursorIdx = 0;
         if (pDataCursorResult == null) pDataCursorResult = new java.util.ArrayList<>();
@@ -249,7 +283,7 @@ public class GaussCompleteExamplesService {
             _sqlRowCount = gaussCompleteExamplesMapper.insertAuditLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vSql);
             List<Map<String, Object>> vRecList = gaussCompleteExamplesMapper.selectProcDynamicForProcessing_5(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, (pSelectColumns != null ? pSelectColumns : "*"));
             for (Map<String, Object> vRec : vRecList) {
-                vRowCount = vRowCount + 1;
+                vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
                 vPkId = ((Number) ((vRec.get("id") != null ? (vRec.get("id") instanceof Number ? ((Number) vRec.get("id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(vRec.get("id")), 0)) : 0))).intValue();
                 vStatus = String.valueOf(vRec.get("status"));
                 vAmount = new java.math.BigDecimal(String.valueOf(vRec.get("amount") != null ? vRec.get("amount") : 0));
@@ -266,7 +300,7 @@ public class GaussCompleteExamplesService {
                 } else {
                     _sqlRowCount = gaussCompleteExamplesMapper.insertScanLog(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vPkId, vStatus);
                 }
-                if ((!java.util.Objects.isNull(((vRowCount) % (vBatchCommit))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(((vRowCount) % (vBatchCommit)), 0))) {
+                if ((!java.util.Objects.isNull(_dMod(_toDouble(vRowCount), _toDouble(vBatchCommit))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(_dMod(_toDouble(vRowCount), _toDouble(vBatchCommit)), 0))) {
                     // COMMIT — auto-committed by Spring @Transactional boundary
                 }
             }
@@ -352,7 +386,7 @@ public class GaussCompleteExamplesService {
         List<Map<String, Object>> pTotalCursorResult = null;
         pDataCursor.set(null);
         pTotalCursor.set(null);
-        vOffset = (pPageNum - 1) * pPageSize;
+        vOffset = _toInteger(_dMul((_dSub(_toDouble(pPageNum), _toDouble(1))), _toDouble(pPageSize)));
         vCountSql = "SELECT COUNT(*) FROM (" + pBaseSql + ") t";
         vPageSql = "SELECT * FROM (" + pBaseSql + ") t LIMIT :1 OFFSET :2";
         pDataCursorResult = gaussCompleteExamplesMapper.selectProcPaginateWithUsing_13(pBaseSql, pPageSize, pPageNum, pBindValues, vOffset);
@@ -446,14 +480,14 @@ public class GaussCompleteExamplesService {
                 vEligible = (_row.get("v_eligible") != null ? (_row.get("v_eligible") instanceof Number ? ((Number) _row.get("v_eligible")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("v_eligible")), 0)) : 0);
             }
             if (!(pCursorIdx < pCursorResult.size())) { break; }
-            vCount = vCount + 1;
-            vTotal = vTotal.add(vSalary);
+            vCount = _toInteger(_dAdd(_toDouble(vCount), _toDouble(1)));
+            vTotal = _toBigDecimal(_bdAdd(vTotal, vSalary));
             if (java.util.Objects.equals(vLevel, "SENIOR")) {
-                vSeniorCount = vSeniorCount + 1;
+                vSeniorCount = _toInteger(_dAdd(_toDouble(vSeniorCount), _toDouble(1)));
             }
         }
         // cursor p_cursor closed
-        pSummary.set(String.valueOf("Total: " + vCount + ", Senior: " + vSeniorCount + ", Avg Salary: ".toString().concat((vTotal.divide((java.util.Objects.equals(vCount, 0) ? null : java.math.BigDecimal.valueOf(vCount)))).setScale((int)(2), java.math.RoundingMode.HALF_UP).toString())));
+        pSummary.set(String.valueOf("Total: " + vCount + ", Senior: " + vSeniorCount + ", Avg Salary: ".toString().concat(_bdRound(_bdDiv(vTotal, (java.util.Objects.equals(vCount, 0) ? null : java.math.BigDecimal.valueOf(vCount))), 2).toString())));
     }
 
     // Source: pkg_cursor_lifecycle.proc_full_pipeline (PROCEDURE) — gauss_complete_examples.sql:785-794

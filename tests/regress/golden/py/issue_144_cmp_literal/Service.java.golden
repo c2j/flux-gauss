@@ -34,6 +34,19 @@ public class Issue144CmpLiteralService {
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_issue144cmp.prc_cmp_literal (PROCEDURE) — issue_144_cmp_literal.sql:20-47
     public void prcCmpLiteral() {
         String vSuccResult = null;
@@ -41,22 +54,22 @@ public class Issue144CmpLiteralService {
         List<Map<String, Object>> rInfoList = issue144CmpLiteralMapper.selectPrcCmpLiteral();
         for (Map<String, Object> rInfo : rInfoList) {
             if (((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue() == 4801040001L) {
-                vCnt = vCnt + 1;
+                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(1)));
             }
             if (((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue() != 888L) {
-                vCnt = vCnt + 2;
+                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(2)));
             }
             if (777L == ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()) {
-                vCnt = vCnt + 4;
+                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(4)));
             }
             if ((!java.util.Objects.isNull(((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()) && !java.util.Objects.isNull(Integer.parseInt("42")) && java.util.Objects.equals(((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue(), Integer.parseInt("42")))) {
-                vCnt = vCnt + 8;
+                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(8)));
             }
             if ((!java.util.Objects.isNull(_toLong(vSuccResult)) && !java.util.Objects.isNull(((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()) && java.util.Objects.equals(_toLong(vSuccResult), ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue()))) {
-                vCnt = vCnt + 16;
+                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(16)));
             }
             if ((!java.util.Objects.isNull(_toInteger(vSuccResult)) && !java.util.Objects.isNull(((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()) && !java.util.Objects.equals(_toInteger(vSuccResult), ((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue()))) {
-                vCnt = vCnt + 32;
+                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(32)));
             }
         }
     }

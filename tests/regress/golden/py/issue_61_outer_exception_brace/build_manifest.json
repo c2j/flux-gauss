@@ -3,9 +3,9 @@
   "fixture": "issue_61_outer_exception_brace.sql",
   "package_name": "issue_61_outer_exception_brace",
   "files": {
-    "Service.java": "0f3af4afe10e887f",
+    "Service.java": "114f7bd691b987a0",
     "Mapper.java": "6aba58e931cc5d16",
     "Mapper.xml": "5a0c2a00d4663317",
-    "ServiceTest.java": "eb5e3a77623d85c9"
+    "ServiceTest.java": "8cf3c8f6268d13a1"
   }
 }

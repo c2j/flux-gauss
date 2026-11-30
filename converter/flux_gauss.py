@@ -3661,7 +3661,7 @@ def _rewrite_carrier_elem_get(line: str, var_java: str, inner: str | None = None
             # `var.get()` — the carrier unwrap, leave as-is.
             i = k
             continue
-        repl = (f'{var_java}.get().get((int)({arg})-1)' if _is_list
+        repl = (f'{var_java}.get().get({_to_int_cast_idx(arg, None)}-1)' if _is_list
                 else f'{var_java}.get().get({arg})')
         line = line[:j] + repl + line[k:]
         # Resume inside the rewritten arg so nested same-var reads are
@@ -6521,7 +6521,11 @@ def _process_return(return_data: dict, proc: ProcedureInfo, all_packages: dict =
             # 自动加宽为 Long（实测 `return 0;` 编译报 int→Long）。
             if ret_java in ("Long", "long") and re.fullmatch(r"-?\d+", java_expr.strip()):
                 java_expr = f"{java_expr.strip()}L"
-            if _needs_coercion(_et, ret_java):
+            # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — the
+            # inferred type may equal ret_java yet the runtime type differs
+            # (Double vs Long), so force the `_toX` reroute.
+            if (_needs_coercion(_et, ret_java)
+                    or _nullable_helper_result(java_expr) is not None):
                 java_expr = _coerce_type(java_expr, _et, ret_java)
         proc.java_logic_lines.append(f"return {java_expr};")
     elif getattr(proc, '_setof_accumulate', False):
@@ -6787,8 +6791,20 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
         # in ((Number) null).longValue() NPEs at runtime (#144 batch8).
         expr = _tox_canonical(expr)
         _bn = re.match(r'((?:/\*[^*]*\*/\s*)*)null\s*$', expr.strip())
+        _nhk_out = _nullable_helper_result(expr)
         if _bn:
             expr = (_bn.group(1) + 'null').strip()
+        elif _nhk_out is not None and target in out_long_names:
+            # R2-P5: `_d*`/`_bd*` 結果は null 伝播 —— `_toLong` で受ける
+            # （`((Number) _dAdd(..)).longValue()` は null で NPE）。
+            expr = f"_toLong({expr})"
+        elif _nhk_out is not None and target in out_integer_names:
+            expr = f"_toInteger({expr})"
+        elif _nhk_out is not None and target in out_bigdecimal_names:
+            expr = (expr if _nhk_out == "java.math.BigDecimal"
+                    else f"_toBigDecimal({expr})")
+        elif _nhk_out is not None and target in out_string_names:
+            expr = f"_strOrNull({expr})"
         elif target in out_string_names and not _is_string_expr(expr):
             expr = f"String.valueOf({expr})"
         elif target in out_long_names and _is_string_expr(expr) and not _is_long_expr(expr):
@@ -6865,6 +6881,15 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
         # R3: `((Number)(_toX(...))).Y()` 冗長包みを畳む —— 下流の unbox/代入
         # 分岐がそのまま NPE するため、boxed `_toX` 形に正規化しておく。
         expr = _tox_canonical(expr)
+        # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — coerce to
+        # the declared target via `_toX` (null propagates) before the
+        # primitive-unbox branches below can NPE or mismatch types.
+        _nhk_asg = _nullable_helper_result(expr)
+        if _nhk_asg is not None and target_var_type:
+            if target_var_type == "String":
+                expr = f"_strOrNull({expr})"
+            elif target_var_type not in ("Object", "void"):
+                expr = _coerce_type(expr, _nhk_asg, target_var_type)
         _m_numlong = re.match(r'^\(\(Number\)\s*\((.*)\)\)\.longValue\(\)$', expr.strip())
         if target_var_type in ("Long", "long") and _m_numlong and _is_primitive_producing(_m_numlong.group(1)):
             _inner_nl = _tox_canonical(_m_numlong.group(1))
@@ -7028,6 +7053,8 @@ def _expr_top_is_bd(java_expr: str) -> bool:
         if not wraps or depth != 0:
             break
         e = e[1:-1].strip()
+    if _nullable_helper_result(e) == "java.math.BigDecimal":
+        return True
     e2 = re.sub(r'"(?:[^"\\]|\\.)*"', '""', e)
     e2 = re.sub(r"'(?:[^'\\]|\\.)*'", "''", e2)
     for m in re.finditer(
@@ -11741,6 +11768,16 @@ def _to_int_cast(expr: str, proc) -> str:
     _BOXED_NUM = ("Long", "Integer", "java.math.BigDecimal", "Double",
                   "Float", "java.lang.Long", "java.lang.Integer",
                   "java.lang.Double", "java.lang.Float")
+    # R2-P5: `_toX`/`_d*`/`_bd*` helpers return BOXED null-propagating values —
+    # `(int)(_dSub(...))` is an illegal Double→int cast and a bare `.intValue()`
+    # would NPE on SQL NULL. int contexts cannot hold null, so mask to 0
+    # (same convention as the `(x != null ? x : 0)` ternaries).
+    _nh_kind = _nullable_helper_result(s) or _tox_call_kind(s)
+    if _nh_kind in ("Long", "Integer", "Double", "java.math.BigDecimal"):
+        _nh_zero = {"Long": "0L", "Integer": "0", "Double": "0.0d",
+                    "java.math.BigDecimal": "java.math.BigDecimal.ZERO"}[_nh_kind]
+        return (f"java.util.Objects.requireNonNullElse({s}, {_nh_zero})"
+                f".intValue()")
     if proc is not None:
         for vn, vt in (proc.local_vars or {}).items():
             if snake_to_camel(vn) == s:
@@ -11760,6 +11797,17 @@ def _to_int_cast(expr: str, proc) -> str:
                 if p.java_type == "Object" or "Number" in p.java_type:
                     return f"((Number) ({s})).intValue()"
                 return f"(int)({expr})"
+    return f"(int)({expr})"
+
+
+def _to_int_cast_idx(expr: str, proc) -> str:
+    """List-index int context: identical to the historical `(int)(expr)`
+    emission, except top-level `_toX`/`_d*`/`_bd*` helper results (boxed,
+    null-propagating) route through `_to_int_cast`'s null-safe branch —
+    `(int)(_dSub(...))` is an illegal Double→int cast (R2-P5)."""
+    s = expr.strip()
+    if _nullable_helper_result(s) or _tox_call_kind(s):
+        return _to_int_cast(expr, proc)
     return f"(int)({expr})"
 
 
@@ -12011,25 +12059,25 @@ def _handle_function(func_name, args_java, proc):
     if func_name == "abs":
         if args_java:
             arg = args_java[0]
+            arg = _unwrap_nullsafe_tox(arg) or arg
             if _is_bigdecimal_expr(arg, proc):
-                return f"({arg}).abs()"
-            _tox_d = _tox_nullsafe_double(arg)
-            if _tox_d is not None:
-                return f"Math.abs({_tox_d})"
-            if ".get(" in arg:
-                arg = f"((Number)({arg} != null ? {arg} : 0)).doubleValue()"
-            return f"Math.abs({arg})"
+                # R2-P5: ABS(NULL)→NULL —— `_bdAbs` が null を伝播。
+                return f"_bdAbs({_to_bd_nullable(arg)})"
+            # R2-P5: ABS(NULL)→NULL —— `_dUnary` が null を伝播し、
+            # 実引数は一度だけ評価される。
+            return (f"_dUnary({_to_double_nullable(arg)}, "
+                    f"v -> Math.abs(v))")
         return "Math.abs(0)"
 
     elif func_name == "ceil":
         if args_java:
             arg = args_java[0]
+            arg = _unwrap_nullsafe_tox(arg) or arg
             if _is_bigdecimal_expr(arg, proc):
-                return f"({arg}).setScale(0, java.math.RoundingMode.CEILING)"
-            _tox_d = _tox_nullsafe_double(arg)
-            if _tox_d is not None:
-                return f"Math.ceil({_tox_d})"
-        return f"Math.ceil({args_java[0]})"
+                return f"_bdCeil({_to_bd_nullable(arg)})"
+            return (f"_dUnary({_to_double_nullable(arg)}, "
+                    f"v -> Math.ceil(v))")
+        return "Math.ceil(0)"
 
     elif func_name == "decode":
         if len(args_java) < 3:
@@ -12063,39 +12111,22 @@ def _handle_function(func_name, args_java, proc):
             return False
 
         if len(args_java) >= 2:
-            arg0 = args_java[0]
+            arg0 = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
             _scale = args_java[1] if len(args_java) > 1 else "0"
-            # R3: 非リテラル scale の `_toX` は null を返し得る —— Math.pow /
-            # (int) キャストで NPE になるため null→0 に倒す。
-            _scale_int = (f"java.util.Objects.requireNonNullElse(_toInteger({_scale}), 0)"
-                          if not re.match(r'^-?\d+$', _scale.strip()) else _scale)
-            _scale_dbl = (_scale if re.match(r'^-?\d+(\.\d+)?[dDfFlL]?$', _scale.strip())
-                          else f"java.util.Objects.requireNonNullElse(_toDouble({_scale}), 0.0d)")
-            # R3: `_toX` 实参/scale は null を返し得る —— 算術で NPE になるため
-            # null→0 の primitive 形に置き換える（BigDecimal は setScale 経路で
-            # requireNonNullElse 経由にして null 安全化）。
-            if _tox_call_kind(arg0) == "BigDecimal":
-                arg0 = f"java.util.Objects.requireNonNullElse({arg0}, java.math.BigDecimal.ZERO)"
-            _arg0_d = _tox_nullsafe_double(arg0)
-            if _arg0_d is not None:
-                return f"(double) Math.round(({_arg0_d}) * Math.pow(10, {_scale_dbl})) / Math.pow(10, {_scale_dbl})"
+            # R2-P5: ROUND(NULL, n)→NULL / ROUND(x, NULL)→NULL —— `_dRound`/
+            # `_bdRound` が値・scale 双方の null を伝播し、各実引数は一度だけ
+            # 評価される（Math.round の null→0 誤折を廃止）。
+            _scale_d = _to_double_nullable(_scale)
+            _scale_i = (_scale if re.match(r'^-?\d+$', _scale.strip())
+                        else f"_toInteger({_tox_canonical(_scale)})")
             if _is_bd_arg(arg0):
-                return f"({arg0}).setScale((int)({_scale_int}), java.math.RoundingMode.HALF_UP)"
-            # Non-BigDecimal: use Math.round with scale — round(x * 10^n) / 10^n
-            _is_primitive = any(op in arg0 for op in (" / ", " * ", " + ", " - ")) or arg0.endswith("d") or arg0.endswith("f") or arg0.endswith("D")
-            if _is_primitive:
-                return f"(double) Math.round(({arg0}) * Math.pow(10, {_scale_dbl})) / Math.pow(10, {_scale_dbl})"
-            return f"(double) Math.round(Double.parseDouble(String.valueOf({arg0})) * Math.pow(10, {_scale_dbl})) / Math.pow(10, {_scale_dbl})"
+                return f"_bdRound({_to_bd_nullable(arg0)}, {_scale_i})"
+            return f"_dRound({_to_double_nullable(arg0)}, {_scale_d})"
         elif len(args_java) == 1:
-            arg0 = args_java[0]
-            if _tox_call_kind(arg0) == "BigDecimal":
-                arg0 = f"java.util.Objects.requireNonNullElse({arg0}, java.math.BigDecimal.ZERO)"
-            _arg0_d = _tox_nullsafe_double(arg0)
-            if _arg0_d is not None:
-                return f"Math.round({_arg0_d})"
+            arg0 = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
             if _is_bd_arg(arg0):
-                return f"({arg0}).setScale(0, java.math.RoundingMode.HALF_UP)"
-            return f"Math.round({arg0})"
+                return f"_bdRound({_to_bd_nullable(arg0)}, 0)"
+            return f"_dRound({_to_double_nullable(arg0)}, 0.0)"
         return "null"
 
     elif func_name == "to_char":
@@ -12786,6 +12817,21 @@ def _coerce_java_arg(a_java: str, target_type: str, source_type: str = None) -> 
             return f"String.valueOf({a_java})"
     if target_type == "java.sql.Date" and a_java.startswith('"') and a_java.endswith('"'):
         return f"java.sql.Date.valueOf({a_java})"
+    # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — route through
+    # `_toX` for numeric targets (null propagates) instead of passing a
+    # Double where Long/Integer is expected (compile error) or unboxing.
+    _nhk_arg = _nullable_helper_result(a_java)
+    if _nhk_arg is not None:
+        _nh_arg_w = {"long": "_toLong", "Long": "_toLong",
+                     "int": "_toInteger", "Integer": "_toInteger",
+                     "double": "_toDouble", "Double": "_toDouble",
+                     "java.math.BigDecimal": "_toBigDecimal"}.get(target_type)
+        if _nh_arg_w is not None:
+            _nh_arg_same = {"Double": "_toDouble", "Integer": "_toInteger",
+                            "java.math.BigDecimal": "_toBigDecimal"}.get(_nhk_arg)
+            return a_java if _nh_arg_same == _nh_arg_w else f"{_nh_arg_w}({a_java})"
+        if target_type == "String":
+            return f"_strOrNull({a_java})"
     if target_type in ("int", "Integer"):
         if re.search(r'\.getTime\(\)|\.longValue\(\)|[0-9]L\b', a_java):
             return f"(int)({a_java})"
@@ -13052,6 +13098,89 @@ def _tox_nullsafe_double(expr: str) -> str | None:
     return f"((Number) java.util.Objects.requireNonNullElse({expr}, {d})).doubleValue()"
 
 
+# ── R2-P5: NULL-propagating numeric helpers ─────────────────────
+#
+# `_toX` helpers return null on NULL input (R1-P5), but the R3 consumer
+# guards folded that null back to 0 (`requireNonNullElse(..., 0)`), so
+# `NULL + 1` evaluated to 1 and `ROUND(NULL, 2)` to 0 — openGauss ground
+# truth is NULL for both. The `_d*`/`_bd*` helpers below take each operand
+# EXACTLY ONCE (single evaluation, safe for impure operands) and propagate
+# null through the operation. They are emitted per-service on demand via
+# the `_post_need`/`all_body_text` helper blocks.
+
+_NULLABLE_NUM_HELPER_RESULT = {
+    "_dAdd": "Double", "_dSub": "Double", "_dMul": "Double",
+    "_dDiv": "Double", "_dUnary": "Double", "_dBin": "Double",
+    "_dRound": "Double", "_dMod": "Double",
+    "_dTrunc": "Integer", "_dSign": "Integer",
+    "_dChr": "String",
+    "_bdAdd": "java.math.BigDecimal", "_bdSub": "java.math.BigDecimal",
+    "_bdMul": "java.math.BigDecimal", "_bdDiv": "java.math.BigDecimal",
+    "_bdRound": "java.math.BigDecimal", "_bdAbs": "java.math.BigDecimal",
+    "_bdCeil": "java.math.BigDecimal",
+}
+
+def _nullable_helper_result(expr: str) -> str | None:
+    """Return type ("Double"/"Integer"/"String"/"java.math.BigDecimal") when
+    `expr` is a top-level `_d*`/`_bd*` null-propagating helper call, else
+    None. Whole-expression parens are tolerated."""
+    s = (expr or "").strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        whole = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i != len(s) - 1:
+                    whole = False
+                    break
+        if not whole:
+            break
+        s = s[1:-1].strip()
+    for name, rt in _NULLABLE_NUM_HELPER_RESULT.items():
+        if s.startswith(name + "("):
+            return rt
+    return None
+
+
+def _to_double_nullable(expr: str) -> str:
+    """Coerce an emitted operand expression to a NULLABLE `Double` for the
+    `_d*` helpers: `_toDouble(x)` already maps null/empty/"null"→null,
+    Number→doubleValue, String→parse. `_toX`/`_d*` boxed results are reused
+    directly when already Double-typed (avoids `_toDouble(_toDouble(x))`)."""
+    x = _tox_canonical(expr.strip())
+    if _tox_call_kind(x) == "Double" or _nullable_helper_result(x) == "Double":
+        return x
+    return f"_toDouble({x})"
+
+
+def _to_bd_nullable(expr: str) -> str:
+    """Coerce an emitted operand to a NULLABLE `java.math.BigDecimal` for
+    the `_bd*` helpers (`_toBigDecimal` is null-safe and idempotent on
+    BigDecimal inputs)."""
+    x = _tox_canonical(expr.strip())
+    if _tox_call_kind(x) == "BigDecimal" or _nullable_helper_result(x) == "java.math.BigDecimal":
+        return x
+    return f"_toBigDecimal({x})"
+
+
+def _unwrap_nullsafe_tox(expr: str) -> str | None:
+    """Recover the inner `_toX(...)` call from a
+    `requireNonNullElse(_toX(...), 0/0L/0.0d/ZERO)` wrapper emitted by the
+    R3 arg-coercion passes — handlers that now propagate NULL need the
+    nullable form back. Returns None when the shape does not match."""
+    s = (expr or "").strip()
+    m = re.match(
+        r"^java\.util\.Objects\.requireNonNullElse\(\s*(.+?)\s*,\s*"
+        r"(?:0L|0|0\.0d|java\.math\.BigDecimal\.ZERO)\s*\)$", s, re.S)
+    if not m:
+        return None
+    inner = m.group(1).strip()
+    return inner if _tox_call_kind(inner) is not None else None
+
+
 def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     """Coerce a Java expression from source_type to target_type.
 
@@ -13086,6 +13215,21 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
             return f"String.valueOf({expr})"
         if src0 == "Object" and "Timestamp" in tgt0 and _e0 != "null":
             return f"java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({expr}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())"
+        # R2-P5: `_d*`/`_bd*` helpers return NULLABLE boxed values — route
+        # them through `_toX` for boxed numeric targets (null propagates),
+        # `_strOrNull` for String (String.valueOf(null)→"null" is wrong),
+        # and pass through for Object/unknown targets.
+        _nhk0 = _nullable_helper_result(_e0)
+        if _nhk0 is not None:
+            _nh_w = {"Long": "_toLong", "Integer": "_toInteger", "int": "_toInteger",
+                     "Double": "_toDouble", "double": "_toDouble",
+                     "java.math.BigDecimal": "_toBigDecimal"}.get(tgt0)
+            _nh_same = {"Double": "_toDouble", "Integer": "_toInteger",
+                        "java.math.BigDecimal": "_toBigDecimal"}.get(_nhk0)
+            if _nh_w is not None:
+                return _e0 if _nh_same == _nh_w else f"{_nh_w}({_e0})"
+            if tgt0 == "String":
+                return f"_strOrNull({_e0})"
         # R3: `_toX(...)` 结果已是装箱可空值 —— 直接透传或按目标 kind 重包，
         # 避免 `_toLong(_toLong(x))` 双层噪音（单次求值、null 传播不变）。
         _tk0 = _tox_call_kind(_e0)
@@ -13139,6 +13283,16 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
                      "Double": "_toDouble", "java.math.BigDecimal": "_toBigDecimal"}.get(tgt)
             if _want is not None:
                 return expr if _tk == _want[4:] else f"{_want}({expr})"
+        # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — never emit
+        # `.longValue()`/`.doubleValue()` unboxes (NPE); route through `_toX`.
+        _nhk = _nullable_helper_result(expr)
+        if _nhk is not None:
+            _nh_w = {"Long": "_toLong", "Integer": "_toInteger",
+                     "Double": "_toDouble", "java.math.BigDecimal": "_toBigDecimal"}.get(tgt)
+            if _nh_w is not None:
+                _nh_same = {"Double": "_toDouble", "Integer": "_toInteger",
+                            "java.math.BigDecimal": "_toBigDecimal"}.get(_nhk)
+                return expr if _nh_same == _nh_w else f"{_nh_w}({expr})"
         # BigDecimal source -> numeric target
         if src == "java.math.BigDecimal":
             # #144 batch5: 三元/混合 lub（Object : BigDecimal → Object）不能
@@ -13980,8 +14134,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         return f"{left} {cmp_map[op]} {right}"
 
                 if is_bd and op in ("+", "-", "*", "/") and not (left_type.startswith("java.sql.") or right_type.startswith("java.sql.")):
-                    arith_map = {"+": "add", "-": "subtract", "*": "multiply", "/": "divide"}
-                    method = arith_map[op]
+                    # R2-P5: BigDecimal 算術も NULL 伝播 —— `_bd*` helper が
+                    # 各実引数を一度だけ評価し、null をそのまま返す。
+                    _bd_helper = {"+": "_bdAdd", "-": "_bdSub",
+                                  "*": "_bdMul", "/": "_bdDiv"}[op]
 
                     def _bd_operand(x, x_type):
                         # #144 batch5: `var.get()` 的推断类型来自声明（BigDecimal），
@@ -13996,11 +14152,11 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                                 if snake_to_camel(_vn) == _mg.group(1):
                                     _ci = _carrier_inner(str(_vt))
                                     if _ci is not None and "BigDecimal" not in _ci:
-                                        # R3: null→0（算術既定）。`String.valueOf(null)`
-                                        # は "null" パースで NFE になるため _toBigDecimal 経由。
-                                        return (f"java.util.Objects.requireNonNullElse("
-                                                f"_toBigDecimal({_mg.group(1)}.get()), "
-                                                f"java.math.BigDecimal.ZERO)")
+                                        # R2-P5: null 传播 —— `_toBigDecimal` の
+                                        # null を `_bd*` helper がそのまま伝播
+                                        # （requireNonNullElse→ZERO は NULL+1=1
+                                        # の誤折を起こしていた）。
+                                        return f"_toBigDecimal({_mg.group(1)}.get())"
                                     break
                         # 文本含 "BigDecimal" 不等于整体产出 BigDecimal ——
                         # Math.pow()/parseXxx()/.doubleValue() 等原始类型
@@ -14018,22 +14174,22 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             # 需要 BigDecimal 实参 —— 经 String.valueOf 回箱。
                             if (".doubleValue()" in x and "BigDecimal.valueOf" not in x
                                     and "new java.math.BigDecimal" not in x):
-                                return (f"java.util.Objects.requireNonNullElse("
-                                        f"_toBigDecimal({x}), java.math.BigDecimal.ZERO)")
+                                return f"_toBigDecimal({x})"
                             return x
                         if _is_numeric_literal_expr(x):
                             return f"java.math.BigDecimal.valueOf({x})"
                         if x_type == "String" or "_substr(" in x or ".get(" in x:
-                            # R3: null→0（算術既定）。String.valueOf(null)→"null" NFE 回避。
-                            return (f"java.util.Objects.requireNonNullElse("
-                                    f"_toBigDecimal({x}), java.math.BigDecimal.ZERO)")
+                            # R2-P5: null 传播（requireNonNullElse→ZERO 廃止）。
+                            return f"_toBigDecimal({x})"
                         if "?" in x and "null" in x:
                             return _wrap_ternary_nullsafe_bd(x)
-                        return f"java.math.BigDecimal.valueOf({x})"
+                        # R2-P5: `BigDecimal.valueOf(pX)` は null で unbox NPE
+                        # —— `_toBigDecimal` 経由で null 伝播。
+                        return f"_toBigDecimal({x})"
 
                     left = _bd_operand(left, left_type)
                     right = _bd_operand(right, right_type)
-                    return f"{left}.{method}({right})"
+                    return f"{_bd_helper}({left}, {right})"
 
                 if is_bd and op == "||":
                     return f"{left}.toString().concat({right}.toString())"
@@ -14063,21 +14219,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             _left_str = left_type == "String" or left.strip().startswith("_substr(") or _is_string_get(left)
             _right_str = right_type == "String" or right.strip().startswith("_substr(") or _is_string_get(right)
 
-            def _num_operand(x, x_str):
-                x = _tox_canonical(x)
-                if x_str:
-                    return f"({x} != null ? Double.parseDouble(String.valueOf({x})) : 0.0d)"
-                if ".get(" in x and not _is_primitive_producing(x):
-                    return f"((Number) ({x} != null ? {x} : 0.0d)).doubleValue()"
-                if _is_primitive_producing(x):
-                    return f"({x})"
-                if "_substr(" in x and "parseDouble" not in x and ".doubleValue()" not in x and ".longValue()" not in x:
-                    return f"({x} != null ? Double.parseDouble(String.valueOf({x})) : 0.0d)"
-                if _tox_call_kind(x) is not None:
-                    # R3: `_toX` 可空 —— 算术上下文 null→0（与兄弟分支
-                    # `: 0.0d` 兜底一致），requireNonNullElse 单次求值。
-                    return f"java.util.Objects.requireNonNullElse({x}, 0.0d)"
-                return f"((Number) ({x})).doubleValue()"
+            _d_arith_helper = {"+": "_dAdd", "-": "_dSub", "*": "_dMul", "/": "_dDiv"}.get(op)
 
             _is_ts_left = "Timestamp" in left_type or "Timestamp" in left or "java.sql.Date" in left or left_type in ("java.sql.Date", "java.util.Date")
             _is_ts_right = "Timestamp" in right_type or "Timestamp" in right or "java.sql.Date" in right or right_type in ("java.sql.Date", "java.util.Date")
@@ -14088,9 +14230,12 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                               ".getMinute()", ".getSecond()", ".toLocalDate()")
             _left_is_extract = any(left.rstrip().endswith(t) for t in _extract_tails)
             _right_is_extract = any(right.rstrip().endswith(t) for t in _extract_tails)
-            if op in ("+", "-", "*", "/") and not (_is_ts_left or _is_ts_right) and (_left_str or _right_str or ".get(" in left or ".get(" in right):
+            if _d_arith_helper and not (_is_ts_left or _is_ts_right) and (_left_str or _right_str or ".get(" in left or ".get(" in right):
                 # Oracle/Gauss `+` on VARCHAR2 is numeric addition; concat is `||`.
-                return f"({_num_operand(left, _left_str)} {java_op} {_num_operand(right, _right_str)})"
+                # R2-P5: NULL 伝播 —— `_d*` helper が各実引数を一度だけ評価し、
+                # いずれかが null なら結果も null（NULL+1→NULL）。
+                return (f"{_d_arith_helper}({_to_double_nullable(left)}, "
+                        f"{_to_double_nullable(right)})")
             if op == "-" and _is_ts_left and _is_ts_right:
                 if _left_is_extract or _right_is_extract:
                     return f"({left} - {right})"
@@ -14210,6 +14355,16 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     left = f"(Boolean) {_paren_cast_operand(left)}"
                 if "_unsupportedScalarSublink(" in right and not right.strip().startswith("(Boolean)"):
                     right = f"(Boolean) {_paren_cast_operand(right)}"
+            # R2-P5: 箱入り数値同士の `+ - * /` は NULL 伝播 —— 生 `pX + 1`
+            # は unbox で NPE、かつ null→0 誤折だった。`_d*` helper が各
+            # 実引数を一度だけ評価する。String/時刻/Boolean は対象外
+            # （String 側は上の `_d_arith_helper` 分岐、時刻は専用分岐済み）。
+            if (_d_arith_helper and java_op == op
+                    and not any(t in f"{left_type}|{right_type}"
+                                for t in ("String", "Timestamp", "Date", "Time",
+                                          "Boolean", "boolean"))):
+                return (f"{_d_arith_helper}({_to_double_nullable(left)}, "
+                        f"{_to_double_nullable(right)})")
             return f"{left} {java_op} {right}"
         elif key == "UnaryOp":
             operand = _expr_to_java(val.get("expr", {}), proc, all_packages=all_packages)
@@ -14261,7 +14416,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         idx_expr = args_java[0] if args_java else "0"
                         _recv = f"{p.java_name}.get()" if p.is_out else p.java_name
                         if p.java_type.startswith("List<"):
-                            return f"{_recv}.get((int)({idx_expr}) - 1)"
+                            return f"{_recv}.get({_to_int_cast_idx(idx_expr, proc)} - 1)"
                         if "Map<" in p.java_type:
                             # numlist-style Map carrier: elements live under
                             # string keys "1".."n" alongside "count" (#144).
@@ -14274,7 +14429,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             _vjava = f"{_vjava}.get()"
                             var_type = var_type[len("AtomicReference<"):-1]
                         if var_type.startswith("List<"):
-                            return f"{_vjava}.get((int)({idx_expr}) - 1)"
+                            return f"{_vjava}.get({_to_int_cast_idx(idx_expr, proc)} - 1)"
                         if "Map<" in var_type:
                             return f"{_vjava}.get(String.valueOf({idx_expr}))"
 
@@ -14344,6 +14499,35 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         args_java[0] = f"{_box}.valueOf({args_java[0]})"
                     elif _is_primitive_producing(_a0):
                         args_java[0] = f"Double.valueOf({args_java[0]})"
+                # R2-P5: 数値関数の NULL 伝播 —— `_dUnary`/`_dBin`/`_dTrunc`/
+                # `_dMod`/`_dSign`/`_dChr` が null を伝播し、各実引数は一度だけ
+                # 評価される（requireNonNullElse→0 の誤折を廃止）。
+                # greatest/least/max/min は NULL の扱いが方言依存のため
+                # 既存の null→0 セマンティクスを維持する。
+                _d_un = {"sin": "Math.sin", "cos": "Math.cos", "tan": "Math.tan",
+                         "asin": "Math.asin", "acos": "Math.acos", "atan": "Math.atan",
+                         "sqrt": "Math.sqrt", "log": "Math.log", "exp": "Math.exp",
+                         "radians": "Math.toRadians", "degrees": "Math.toDegrees",
+                         "floor": "Math.floor"}
+                _d_bin = {"atan2": "Math.atan2", "power": "Math.pow"}
+                if func_name_lower in _d_un and len(args_java) == 1:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    return (f"_dUnary({_to_double_nullable(_a)}, "
+                            f"v -> {_d_un[func_name_lower]}(v))")
+                if func_name_lower in _d_bin and len(args_java) >= 2:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    _b = _unwrap_nullsafe_tox(args_java[1]) or args_java[1]
+                    return (f"_dBin({_to_double_nullable(_a)}, {_to_double_nullable(_b)}, "
+                            f"(x, y) -> {_d_bin[func_name_lower]}(x, y))")
+                if func_name_lower in ("trunc", "sign", "chr") and len(args_java) == 1:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    _d_name = {"trunc": "_dTrunc", "sign": "_dSign", "chr": "_dChr"}[func_name_lower]
+                    return f"{_d_name}({_to_double_nullable(_a)})"
+                if func_name_lower == "mod" and len(args_java) >= 2:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    _b = _unwrap_nullsafe_tox(args_java[1]) or args_java[1]
+                    return (f"_dMod({_to_double_nullable(_a)}, "
+                            f"{_to_double_nullable(_b)})")
                 if func_name_lower in _NUMERIC_FUNC_NEEDS_DOUBLE_ARGS:
                     coerced = []
                     for i, a_java in enumerate(args_java):
@@ -14935,7 +15119,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             obj_java = _expr_to_java(val.get("object", {}), proc, all_packages=all_packages)
             idx_expr = val.get("lower", val.get("index", {}))
             idx_java = _expr_to_java(idx_expr, proc, all_packages=all_packages)
-            return f"((java.util.List)({obj_java})).get((int)({idx_java}) - 1)"
+            return f"((java.util.List)({obj_java})).get({_to_int_cast_idx(idx_java, proc)} - 1)"
         elif key == "SequenceValue":
             seq_parts = val.get("sequence", [])
             seq_name = "_".join(seq_parts) if isinstance(seq_parts, list) else str(seq_parts)
@@ -15010,9 +15194,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             if pp.name.lower() == str(coll_raw).lower():
                                 coll_type = coll_type or pp.java_type
                                 break
-                    _elem_base = f'((java.util.List)({var_java})).get((int)({idx_java}) - 1)'
+                    _idx_cast = _to_int_cast_idx(idx_java, proc)
+                    _elem_base = f'((java.util.List)({var_java})).get({_idx_cast} - 1)'
                     if "List<" in coll_type and "Map" in coll_type:
-                        return f'{var_java}.get((int)({idx_java}) - 1).get("{field_key}")'
+                        return f'{var_java}.get({_idx_cast} - 1).get("{field_key}")'
                     if coll_type and "Map" not in coll_type and coll_type != "Object":
                         # 元素为自定义 RECORD 类型 — 保留泛型元素类型直接字段访问。
                         # raw cast ((java.util.List) var) 会把元素退化为 Object，
@@ -15021,7 +15206,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         _elem_m = re.search(r'List<\s*([^,>]+)', coll_type)
                         _elem_type = _elem_m.group(1).strip() if _elem_m else ""
                         if _elem_type and "Map" not in _elem_type and _elem_type != "Object":
-                            return f'{var_java}.get((int)({idx_java}) - 1).{snake_to_camel(field_name)}'
+                            return f'{var_java}.get({_idx_cast} - 1).{snake_to_camel(field_name)}'
                         return f'{_elem_base}.{snake_to_camel(field_name)}'
                     # 类型未知 — 经 List 元素 + Map 字段读取
                     return f'((java.util.Map<String, Object>) {_elem_base}).get("{field_key}")'
@@ -17821,6 +18006,45 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        if (a0 == null || a1 == null || a2 == null) return null;")
         lines.append("        return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));")
         lines.append("    }")
+    # R2-P5: NULL 伝播数値 helper —— 各実引数を一度だけ評価し、null を
+    # そのまま返す（requireNonNullElse→0 の誤折を廃止）。
+    if any(t in all_body_text for t in ("_dAdd(", "_dSub(", "_dMul(", "_dDiv(")):
+        lines.append("")
+        lines.append("    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
+        lines.append("    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
+        lines.append("    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
+        lines.append("    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }")
+    if "_dUnary(" in all_body_text or "_dBin(" in all_body_text:
+        lines.append("")
+        lines.append("    private Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
+        lines.append("    private Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }")
+    if "_dRound(" in all_body_text:
+        lines.append("")
+        lines.append("    private Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
+    if "_dMod(" in all_body_text:
+        lines.append("")
+        lines.append("    private Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }")
+    if "_dTrunc(" in all_body_text or "_dSign(" in all_body_text:
+        lines.append("")
+        lines.append("    private Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
+        lines.append("    private Integer _dSign(Double v) { return v == null ? null : Integer.signum(v.intValue()); }")
+    if "_dChr(" in all_body_text:
+        lines.append("")
+        lines.append("    private String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }")
+    if any(t in all_body_text for t in ("_bdAdd(", "_bdSub(", "_bdMul(", "_bdDiv(")):
+        lines.append("")
+        lines.append("    private java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
+        lines.append("    private java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
+        lines.append("    private java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
+        lines.append("    private java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }")
+    if "_bdRound(" in all_body_text or "_bdAbs(" in all_body_text or "_bdCeil(" in all_body_text:
+        lines.append("")
+        lines.append("    private java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
+        lines.append("    private java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }")
+        lines.append("    private java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }")
+    if "_strOrNull(" in all_body_text:
+        lines.append("")
+        lines.append("    private String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }")
 
     # Stubs for known SQL functions that bypass _register_missing_overload
     _known_func_stubs = []
@@ -17988,6 +18212,45 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        if (a0 == null || a1 == null || a2 == null) return null;")
         lines.append("        return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));")
         lines.append("    }")
+    # R2-P5: post-pass が `_d*`/`_bd*`/`_strOrNull` を新規注入した場合の保険
+    # （通常は all_body_text 側で発行済み —— _post_need は snapshot 外のみ）。
+    if any(_post_need(t) for t in ("_dAdd(", "_dSub(", "_dMul(", "_dDiv(")):
+        lines.append("")
+        lines.append("    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
+        lines.append("    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
+        lines.append("    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
+        lines.append("    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }")
+    if _post_need("_dUnary(") or _post_need("_dBin("):
+        lines.append("")
+        lines.append("    private Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
+        lines.append("    private Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }")
+    if _post_need("_dRound("):
+        lines.append("")
+        lines.append("    private Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
+    if _post_need("_dMod("):
+        lines.append("")
+        lines.append("    private Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }")
+    if _post_need("_dTrunc(") or _post_need("_dSign("):
+        lines.append("")
+        lines.append("    private Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
+        lines.append("    private Integer _dSign(Double v) { return v == null ? null : Integer.signum(v.intValue()); }")
+    if _post_need("_dChr("):
+        lines.append("")
+        lines.append("    private String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }")
+    if any(_post_need(t) for t in ("_bdAdd(", "_bdSub(", "_bdMul(", "_bdDiv(")):
+        lines.append("")
+        lines.append("    private java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
+        lines.append("    private java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
+        lines.append("    private java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
+        lines.append("    private java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }")
+    if _post_need("_bdRound(") or _post_need("_bdAbs(") or _post_need("_bdCeil("):
+        lines.append("")
+        lines.append("    private java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
+        lines.append("    private java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }")
+        lines.append("    private java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }")
+    if _post_need("_strOrNull("):
+        lines.append("")
+        lines.append("    private String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }")
 
     for i, method in enumerate(methods):
         if i > 0:

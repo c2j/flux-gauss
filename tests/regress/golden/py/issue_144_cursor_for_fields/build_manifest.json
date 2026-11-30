@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_cursor_for_fields.sql",
+  "package_name": "issue_144_cursor_for_fields",
+  "files": {
+    "Service.java": "8d4378b242ca9b9d",
+    "Mapper.java": "3c105577a0911558",
+    "Mapper.xml": "26d54877304cf09c",
+    "ServiceTest.java": "723e412498c6b926"
+  }
+}

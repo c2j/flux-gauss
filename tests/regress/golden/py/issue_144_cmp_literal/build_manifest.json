@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_cmp_literal.sql",
+  "package_name": "issue_144_cmp_literal",
+  "files": {
+    "Service.java": "b14b42f1ac281015",
+    "Mapper.java": "7d712e77b8ec948a",
+    "Mapper.xml": "fa70ce5d491978f5",
+    "ServiceTest.java": "afd5fd7692e21b91"
+  }
+}

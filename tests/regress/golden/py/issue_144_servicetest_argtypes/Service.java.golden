@@ -18,6 +18,27 @@ public class Issue144ServicetestArgtypesService {
     public Issue144ServicetestArgtypesService(Issue144ServicetestArgtypesMapper issue144ServicetestArgtypesMapper) {
         this.issue144ServicetestArgtypesMapper = issue144ServicetestArgtypesMapper;
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: issue_144_servicetest_argtypes.prc_argtypes_defaults (PROCEDURE) — issue_144_servicetest_argtypes.sql:25-44
     @Transactional
     public void prcArgtypesDefaults(Integer pCnt, Long pParDay, Long pParKind, Long pRate, Double pAmt, java.math.BigDecimal pDec, String pFlag, AtomicReference<String> pResult) {
@@ -25,7 +46,7 @@ public class Issue144ServicetestArgtypesService {
         int _sqlRowCount = 0;
         try {
             pResult.set(null);
-            vCnt = pCnt + pParDay + pParKind;
+            vCnt = _toLong(_dAdd(_dAdd(_toDouble(pCnt), _toDouble(pParDay)), _toDouble(pParKind)));
             _sqlRowCount = issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, vCnt);
             pResult.set("ok");
         } catch (Exception e) { // EXCEPTION handlers — src: issue_144_servicetest_argtypes.sql:25

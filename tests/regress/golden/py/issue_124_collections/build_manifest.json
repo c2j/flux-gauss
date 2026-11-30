@@ -3,9 +3,9 @@
   "fixture": "issue_124_collections.sql",
   "package_name": "issue_124_collections",
   "files": {
-    "Service.java": "673e84d42ea6833b",
+    "Service.java": "ff2961dea248e072",
     "Mapper.java": "cc759fa6fcbf6342",
     "Mapper.xml": "298a88b695800784",
-    "ServiceTest.java": "e95a3b630566d08d"
+    "ServiceTest.java": "eeaa7ba90f66b0ad"
   }
 }

@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_servicetest_argtypes.sql",
+  "package_name": "issue_144_servicetest_argtypes",
+  "files": {
+    "Service.java": "601ef812fde2c5fe",
+    "Mapper.java": "57c8d836301ea98b",
+    "Mapper.xml": "a8c372cebe284674",
+    "ServiceTest.java": "118236762b876014"
+  }
+}

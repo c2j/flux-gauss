@@ -17,9 +17,30 @@ public class Issue108CrossPkgCalleeService {
     public Issue108CrossPkgCalleeService(Issue108CrossPkgCalleeMapper issue108CrossPkgCalleeMapper) {
         this.issue108CrossPkgCalleeMapper = issue108CrossPkgCalleeMapper;
     }
+
+    private Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: fn_calc_bonus (FUNCTION) — issue_108_cross_pkg_callee.sql:1-6
     public Long fnCalcBonus(Long pBase, Long pPct, Long pYears) {
-        return pBase * pPct * pYears;
+        return _toLong(_dMul(_dMul(_toDouble(pBase), _toDouble(pPct)), _toDouble(pYears)));
     }
 
     // Source: prc_get_emp_name (PROCEDURE) — issue_108_cross_pkg_callee.sql:8-13

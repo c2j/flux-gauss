@@ -52,6 +52,30 @@ public class WarpdriverStressTestService {
         return Integer.parseInt(_s);
     }
 
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+
+    private String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }
+
+    private java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+
+    private java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
+    private java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
+    private java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
+
     public Long nextval(String seqName) {
         return warpdriverStressTestMapper.selectNextval(seqName);
     }
@@ -126,7 +150,7 @@ public class WarpdriverStressTestService {
             while (running && _smGuard++ < 10000) {
                 switch (currentState) {
                     case FetchLoop:
-                    /* TODO: gSessionCounter() */ null = /* TODO: gSessionCounter() */ null + 1;
+                    /* TODO: gSessionCounter() */ null = _dAdd(_toDouble(/* TODO: gSessionCounter() */ null), _toDouble(1));
                     pLogId.set(_toLong(this.nextval("seq_log_master")));
                     // CALL sp_autonomous_audit(...)
                     if (java.util.Objects.equals(pMode, "FAST")) {
@@ -221,7 +245,7 @@ public class WarpdriverStressTestService {
             List<Map<String, Object>> blackRecList_6 = warpdriverStressTestMapper.selectSpGotoDeepEscape_10(pBatchId, mainRec);
             if (blackRecList_6 == null) blackRecList_6 = new ArrayList<>();
             for (Map<String, Object> blackRec : blackRecList_6) {
-                vInvalid = vInvalid + 1;
+                vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                 _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_4(pBatchId, mainRec);
                 continue;
             }
@@ -232,7 +256,7 @@ public class WarpdriverStressTestService {
                     vScore = _toInteger(warpdriverStressTestMapper.selectCustomerRisk_1(pBatchId, mainRec, riskRec));
                     if (vScore == null) vScore = 0;
                     if (vScore > ((Number) (riskRec.get("threshold") != null ? riskRec.get("threshold") : 0)).intValue()) {
-                        vInvalid = vInvalid + 1;
+                        vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                         _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_5(pBatchId, mainRec, riskRec);
                         continue;
                     }
@@ -246,7 +270,7 @@ public class WarpdriverStressTestService {
                 vStock = _toInteger(warpdriverStressTestMapper.selectInventory_1(pBatchId, stockRec));
                 if (vStock == null) vStock = 0;
                 if (java.math.BigDecimal.valueOf(vStock).compareTo(java.math.BigDecimal.valueOf(((Number) (stockRec.get("required_qty") != null ? stockRec.get("required_qty") : 0L)).longValue())) < 0) {
-                    vInvalid = vInvalid + 1;
+                    vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                     _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_6(pBatchId, mainRec, stockRec);
                     continue;
                 }
@@ -296,7 +320,7 @@ public class WarpdriverStressTestService {
                     break;
                 } else if (java.util.Objects.equals(pEvent, "TIMEOUT")) {
                     if (vRetry < vMaxRetry) {
-                        vRetry = vRetry + 1;
+                        vRetry = _toInteger(_dAdd(_toDouble(vRetry), _toDouble(1)));
                         _sqlRowCount = warpdriverStressTestMapper.updateOrders_18(pOrderId, pEvent, vRetry);
                         currentState = SpGotoStateMachineState.StatePending;
                         break;
@@ -430,10 +454,10 @@ public class WarpdriverStressTestService {
                 vChildId = (_row.get("v_child_id") != null ? (_row.get("v_child_id") instanceof Number ? ((Number) (_row.get("v_child_id"))).longValue() : java.util.Objects.requireNonNullElse(_toLong(_row.get("v_child_id")), 0L)) : 0L);
             }
             if (!found) { break; }
-            vCount = vCount + this.fnRecursiveTreeCleanup(((Number) (vChildId)).longValue(), pDepth + 1);
+            vCount = _toInteger(_dAdd(_toDouble(vCount), _toDouble(this.fnRecursiveTreeCleanup(((Number) (vChildId)).longValue(), _toInteger(_dAdd(_toDouble(pDepth), _toDouble(1)))))));
             _sqlRowCount = warpdriverStressTestMapper.deleteTreeAttributes(pParentId, pDepth, vChildId);
             _sqlRowCount = warpdriverStressTestMapper.deleteTreeNodes(pParentId, pDepth, vChildId);
-            vCount = vCount + 1;
+            vCount = _toInteger(_dAdd(_toDouble(vCount), _toDouble(1)));
         }
         // cursor v_cur closed
         return vCount;
@@ -448,10 +472,10 @@ public class WarpdriverStressTestService {
         if (java.util.Objects.equals(this.jsonbArrayLength(vArr), 0)) {
             return "{\"error\":\"empty_array\"}";
         }
-        for (int vIdx = 0; vIdx <= this.jsonbArrayLength(vArr) - 1; vIdx++) {
+        for (int vIdx = 0; vIdx <= _dSub(_toDouble(this.jsonbArrayLength(vArr)), _toDouble(1)); vIdx++) {
             vItem = vArr;
-            vNewPrice = java.math.BigDecimal.valueOf((0)).multiply((java.math.BigDecimal.valueOf(1).subtract(pDiscount)));
-            vResult = String.valueOf(vResult + this.jsonbBuildObject("product_id", String.valueOf(0), "original_price", String.valueOf((0)), "discount_rate", String.valueOf(pDiscount), "final_price", String.valueOf((vNewPrice).setScale((int)(2), java.math.RoundingMode.HALF_UP)), "processed_at", String.valueOf(new java.sql.Timestamp(System.currentTimeMillis()))));
+            vNewPrice = _bdMul(_toBigDecimal((0)), (_bdSub(java.math.BigDecimal.valueOf(1), pDiscount)));
+            vResult = String.valueOf(vResult + this.jsonbBuildObject("product_id", String.valueOf(0), "original_price", String.valueOf((0)), "discount_rate", String.valueOf(pDiscount), "final_price", String.valueOf(_bdRound(_toBigDecimal(vNewPrice), 2)), "processed_at", String.valueOf(new java.sql.Timestamp(System.currentTimeMillis()))));
         }
         return this.jsonbBuildObject("items", String.valueOf(vResult), "total_count", String.valueOf(this.jsonbArrayLength(vArr)), "summary_discount", String.valueOf(pDiscount));
     }
@@ -476,7 +500,7 @@ public class WarpdriverStressTestService {
         if (vOrderCnt == null) vOrderCnt = 0;
         vPayCnt = _toInteger(warpdriverStressTestMapper.selectPaymentsCount(pCustomerId));
         if (vPayCnt == null) vPayCnt = 0;
-        return vOrderCnt + vPayCnt;
+        return _toInteger(_dAdd(_toDouble(vOrderCnt), _toDouble(vPayCnt)));
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:801-863

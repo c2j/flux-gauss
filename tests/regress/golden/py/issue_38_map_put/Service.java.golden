@@ -18,6 +18,19 @@ public class Issue38MapPutService {
     public Issue38MapPutService(Issue38MapPutMapper issue38MapPutMapper) {
         this.issue38MapPutMapper = issue38MapPutMapper;
     }
+
+    private Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_issue38_main.proc_do_work (PROCEDURE) — issue_38_map_put.sql:40-61
     public void procDoWork(String pInput, AtomicReference<String> pStatus) {
         pStatus.set(null);
@@ -31,7 +44,7 @@ public class Issue38MapPutService {
             pStatus.set("FAILED");
         } else {
             pkgIssue38Shared.put("out_status", "SUCCESS");
-            pkgIssue38Shared.put("global_counter", ((((Number) (pkgIssue38Shared.get("global_counter") != null ? pkgIssue38Shared.get("global_counter") : 0)).intValue()) + (1)));
+            pkgIssue38Shared.put("global_counter", _dAdd(_toDouble(((Number) (pkgIssue38Shared.get("global_counter") != null ? pkgIssue38Shared.get("global_counter") : 0)).intValue()), _toDouble(1)));
             pStatus.set("SUCCESS");
         }
     }
@@ -44,7 +57,7 @@ public class Issue38MapPutService {
 
     // Source: pkg_issue38_main.proc_increment_counter (PROCEDURE) — issue_38_map_put.sql:75-82
     public void procIncrementCounter() {
-        pkgIssue38Shared.put("global_counter", ((((Number) (pkgIssue38Shared.get("global_counter") != null ? pkgIssue38Shared.get("global_counter") : 0)).intValue()) + (1)));
+        pkgIssue38Shared.put("global_counter", _dAdd(_toDouble(((Number) (pkgIssue38Shared.get("global_counter") != null ? pkgIssue38Shared.get("global_counter") : 0)).intValue()), _toDouble(1)));
         if (((Number) (pkgIssue38Shared.get("global_counter") != null ? pkgIssue38Shared.get("global_counter") : 0)).intValue() > 1000) {
             pkgIssue38Shared.put("out_status", "OVERFLOW");
         }
