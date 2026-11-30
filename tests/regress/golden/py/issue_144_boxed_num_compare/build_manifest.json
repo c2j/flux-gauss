@@ -3,7 +3,7 @@
   "fixture": "issue_144_boxed_num_compare.sql",
   "package_name": "issue_144_boxed_num_compare",
   "files": {
-    "Service.java": "dbd292ef6d2d947c",
+    "Service.java": "8fa475edeb245404",
     "Mapper.java": "e15839e06c9753dc",
     "Mapper.xml": "e4795a8eff24dbe6",
     "ServiceTest.java": "d98532ce73e0dcc2"

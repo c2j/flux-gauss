@@ -3,7 +3,7 @@
   "fixture": "issue_144_promoted_coll_read.sql",
   "package_name": "issue_144_promoted_coll_read",
   "files": {
-    "Service.java": "fd73b1ebc9403b94",
+    "Service.java": "272b7b41b1b9f8a6",
     "Mapper.java": "353a4f243ff30b8a",
     "Mapper.xml": "e12956737d8b795d",
     "ServiceTest.java": "6950fbd7344c8768"

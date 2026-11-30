@@ -31,6 +31,7 @@ public class Issue44IfElsifGotoService {
     private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);

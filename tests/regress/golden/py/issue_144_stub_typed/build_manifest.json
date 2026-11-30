@@ -3,7 +3,7 @@
   "fixture": "issue_144_stub_typed.sql",
   "package_name": "issue_144_stub_typed",
   "files": {
-    "Service.java": "300469ec88c5b950",
+    "Service.java": "96c26edc89f5f13c",
     "Mapper.java": "970340c061ae78d3",
     "Mapper.xml": "579ccc76af1edf4b",
     "ServiceTest.java": "6214a1cc6769088a"

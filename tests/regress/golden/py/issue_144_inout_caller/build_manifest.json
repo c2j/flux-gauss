@@ -3,7 +3,7 @@
   "fixture": "issue_144_inout_caller.sql",
   "package_name": "issue_144_inout_caller",
   "files": {
-    "Service.java": "ebeb249afbd912ce",
+    "Service.java": "45831c12e2f96772",
     "Mapper.java": "84e35cbbed64c6d0",
     "Mapper.xml": "d6a1c2b34ae0a57e",
     "ServiceTest.java": "280cdca21041c217"

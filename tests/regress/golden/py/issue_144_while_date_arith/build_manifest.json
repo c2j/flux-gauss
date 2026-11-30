@@ -3,7 +3,7 @@
   "fixture": "issue_144_while_date_arith.sql",
   "package_name": "issue_144_while_date_arith",
   "files": {
-    "Service.java": "0a7209108d0bf20d",
+    "Service.java": "0ce92d58f09cee98",
     "Mapper.java": "716436ccce4015a5",
     "Mapper.xml": "8f10e68f9a38aa9c",
     "ServiceTest.java": "b99bfcaef409a78b"

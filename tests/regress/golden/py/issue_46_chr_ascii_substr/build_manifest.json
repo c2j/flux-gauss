@@ -3,7 +3,7 @@
   "fixture": "issue_46_chr_ascii_substr.sql",
   "package_name": "issue_46_chr_ascii_substr",
   "files": {
-    "Service.java": "88f8034e81a55a13",
+    "Service.java": "2c7e46825df36b19",
     "Mapper.java": "628ee946a6b339c9",
     "Mapper.xml": "ff1b01095d0c2c4a",
     "ServiceTest.java": "162ee62d8baeac1f"

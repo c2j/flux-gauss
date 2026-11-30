@@ -3,7 +3,7 @@
   "fixture": "pkg_dynamic_xml.sql",
   "package_name": "dynamic_xml",
   "files": {
-    "Service.java": "df3e466b49b32c19",
+    "Service.java": "dcb92190fd848512",
     "Mapper.java": "c8ec71e16954cd2c",
     "Mapper.xml": "4494d1ecb1fa0387",
     "ServiceTest.java": "5104ba181961eff2"

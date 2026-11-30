@@ -3,7 +3,7 @@
   "fixture": "issue_144_servicetest_argtypes.sql",
   "package_name": "issue_144_servicetest_argtypes",
   "files": {
-    "Service.java": "ff7f1c64a41c29b6",
+    "Service.java": "bc7cdf534a1d1a1d",
     "Mapper.java": "57c8d836301ea98b",
     "Mapper.xml": "a8c372cebe284674",
     "ServiceTest.java": "118236762b876014"
