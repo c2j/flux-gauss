@@ -3283,34 +3283,83 @@ def _flush_pending_expr_out_args(proc, lines: list) -> list:
     """Splice recorded expression-call OUT writebacks into the emitted body:
     the temp-carrier declaration goes immediately before the line that uses
     ``tmp``, the write-back immediately after — mirroring the statement-call
-    pre/post emission of `_plan_out_arg`. Lines that cannot be followed by a
-    write-back (``return``/``throw`` — the statement exits the method) still
-    get the declaration but skip the post line, which would be unreachable."""
+    pre/post emission of `_plan_out_arg`.
+
+    R2-P3 (gh_comment 4733650514): ``return``/``throw`` lines used to drop
+    the post write-back entirely (it would be unreachable Java), losing the
+    SQL side effect — the caller's OUT carrier kept its pre-call value while
+    the callee had already written a new one. The return/throw expression
+    is now evaluated into a temp first, the write-back runs, and only then
+    is the temp returned/thrown."""
     pending = getattr(proc, "pending_expr_out_args", None) or []
     if not pending:
         return lines
     proc.pending_expr_out_args = []
-    out = list(lines)
+    # Group entries by target line — several pending calls can share one
+    # return expression (`return f(t1) + g(t2)`); the line must be rewritten
+    # once with ALL write-backs between the eval and the return.
+    by_idx: dict = {}
     for entry in pending:
         tmp = entry.get("tmp", "")
         if not tmp:
             continue
         idx = next(
-            (i for i, l in enumerate(out)
+            (i for i, l in enumerate(lines)
              if re.search(rf'(?<![\w.]){re.escape(tmp)}(?![\w(])', l)),
             None,
         )
         if idx is None:
             continue
-        indent = out[idx][:len(out[idx]) - len(out[idx].lstrip())]
-        pre = [indent + l.lstrip() if l.strip() else l for l in entry.get("pre", [])]
-        stripped = out[idx].strip()
-        post = [] if re.match(r'^(return|throw)\b', stripped) else [
-            indent + l.lstrip() if l.strip() else l for l in entry.get("post", [])
+        by_idx.setdefault(idx, []).append(entry)
+    out = list(lines)
+    offset = 0
+    ret_n = 0
+    for idx in sorted(by_idx):
+        entries = by_idx[idx]
+        line = out[idx + offset]
+        indent = line[:len(line) - len(line.lstrip())]
+        pre = [
+            indent + l.lstrip() if l.strip() else l
+            for e in entries for l in e.get("pre", [])
         ]
-        out[idx:idx] = pre
-        idx += len(pre)
-        out[idx + 1:idx + 1] = post
+        post = [
+            indent + l.lstrip() if l.strip() else l
+            for e in entries for l in e.get("post", [])
+        ]
+        stripped = line.strip()
+        m = re.match(r'^(return|throw)\s+(.+);?\s*$', stripped)
+        if m and m.group(2).strip():
+            kw, expr = m.group(1), m.group(2).strip()
+            if expr.endswith(";"):
+                expr = expr[:-1].rstrip()
+            if kw == "return" and getattr(proc, "is_function", False):
+                ret_t = sql_type_to_java(proc.return_type) if proc.return_type else "Object"
+                ret_n += 1
+                tmp_name = f"_exprOutRet{ret_n}"
+                eval_line = f"{indent}{ret_t} {tmp_name} = {expr};"
+                tail_line = f"{indent}return {tmp_name};"
+            elif kw == "throw":
+                ret_n += 1
+                tmp_name = f"_exprOutThrow{ret_n}"
+                eval_line = (f"{indent}java.lang.RuntimeException {tmp_name} = "
+                             f"(java.lang.RuntimeException) ({expr});")
+                tail_line = f"{indent}throw {tmp_name};"
+            else:
+                eval_line = tail_line = None
+            if eval_line is not None:
+                out[idx + offset:idx + offset + 1] = (
+                    pre + [eval_line] + post + [tail_line]
+                )
+                offset += len(pre) + len(post) + 1
+                continue
+        if re.match(r'^(return|throw)\b', stripped):
+            # Bare `return;`/`throw` or a return we cannot type — the method
+            # exits here, so a trailing write-back would be unreachable.
+            post = []
+        out[idx + offset:idx + offset] = pre
+        offset += len(pre)
+        out[idx + offset + 1:idx + offset + 1] = post
+        offset += len(post)
     return out
 
 

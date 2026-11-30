@@ -1568,16 +1568,25 @@ class TestIssue144R1_ExprOutWriteback:
             f"p_after assignment must come after the write-back, got:\n{svc[:1500]}"
         )
 
-    def test_return_position_skips_unreachable_writeback(self, tmp_path):
+    def test_return_position_evaluates_then_writebacks(self, tmp_path):
+        # R2-P3 (gh_comment 4733650514): the return-position write-back was
+        # dropped as "unreachable", losing the SQL side effect — the caller's
+        # variable kept its pre-call value. The return expression is now
+        # evaluated into a temp, the write-back runs, then the temp returns.
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
         fnc_idx = svc.find("public Long fnc")
         assert fnc_idx != -1
         fnc_body = svc[fnc_idx:]
-        ret_idx = fnc_body.find("return this.bump(")
-        assert ret_idx != -1, f"fnc must return the call result, got:\n{fnc_body[:800]}"
-        assert "pSeed = " not in fnc_body[ret_idx:], (
-            f"no write-back may follow a return statement, got:\n{fnc_body[:800]}"
+        eval_idx = fnc_body.find("= this.bump(")
+        wb_idx = fnc_body.find("pSeed = ", eval_idx)
+        ret_idx = fnc_body.find("return _exprOutRet", wb_idx)
+        assert eval_idx != -1, f"return expr must be evaluated into a temp, got:\n{fnc_body[:800]}"
+        assert wb_idx != -1 and wb_idx > eval_idx, (
+            f"write-back must follow the call evaluation, got:\n{fnc_body[:800]}"
+        )
+        assert ret_idx != -1 and ret_idx > wb_idx, (
+            f"return of the temp must come after the write-back, got:\n{fnc_body[:800]}"
         )
 
 
@@ -1832,6 +1841,40 @@ class TestIssue144R2_CrossTypeOut:
         )
         assert "pDst.set(_toInteger(__out_arg" in svc, (
             f"OUT write-back must coerce via null-safe _toInteger, got:\n{svc[:2500]}"
+        )
+
+
+class TestIssue144R2_ReturnOutWriteback:
+    """R2-P3 (gh_comment 4733650514): OUT/INOUT arguments inside a
+    return/throw-position call had their post-call write-back skipped as
+    "unreachable", so the caller's carrier kept its pre-call value. The
+    return expression is now evaluated into a temp carrier, the write-back
+    runs, and only then is the temp returned/thrown."""
+
+    SQL_FILE = "issue_144_return_out_writeback.sql"
+
+    def test_return_expr_evaluates_into_temp(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
+        assert re.search(
+            r'Long _exprOutRet\d+ = this\.fncSet\(__out_arg\d+\);',
+            svc,
+        ), f"return expression must be captured into a temp, got:\n{svc[:2500]}"
+
+    def test_writeback_runs_before_return(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
+        m = re.search(
+            r'pSrc\.set\(_toInteger\(__out_arg\d+\.get\(\)\)\);\s*\n\s*return _exprOutRet\d+;',
+            svc,
+        )
+        assert m, f"write-back must precede the return of the temp, got:\n{svc[:2500]}"
+
+    def test_bare_return_keeps_unreachable_skip(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
+        assert not re.search(r'return;\s*\n\s*p\w+\.set\(', svc), (
+            f"bare return must not be followed by write-back, got:\n{svc[:2500]}"
         )
 
 

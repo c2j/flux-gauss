@@ -1,0 +1,31 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ReturnOutWritebackMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144ReturnOutWritebackService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ReturnOutWritebackService.class);
+
+    private final Issue144ReturnOutWritebackMapper issue144ReturnOutWritebackMapper;
+
+    public Issue144ReturnOutWritebackService(Issue144ReturnOutWritebackMapper issue144ReturnOutWritebackMapper) {
+        this.issue144ReturnOutWritebackMapper = issue144ReturnOutWritebackMapper;
+    }
+    // Source: pkg_ret_callee.fnc_set (FUNCTION) — issue_144_return_out_writeback.sql:17-21
+    public Long fncSet(AtomicReference<Long> pO) {
+        pO.set(null);
+        pO.set(Long.valueOf(5));
+        return Long.valueOf(6L);
+    }
+
+    // Source: pkg_ret_caller.fnc_drive (FUNCTION) — issue_144_return_out_writeback.sql:31-36
+    public Long fncDrive(AtomicReference<Integer> pSrc) {
+        return 0L;
+    }
+}
