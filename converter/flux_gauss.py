@@ -18907,7 +18907,11 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
             top_level_insert_idx = len(body_lines)
 
         for p in out_params:
-            body_lines.append(f"{p.java_name}.set(null);")
+            # R2-P1 (gh_comment 4733650510): pure OUT params start undefined
+            # in PL/SQL → clear the carrier; INOUT inherits the caller's
+            # value → keep it (clearing would wipe the input).
+            if p.mode and p.mode.upper() == "OUT":
+                body_lines.append(f"{p.java_name}.set(null);")
 
         logic_text = " ".join(proc.java_logic_lines)
 
@@ -19603,7 +19607,8 @@ def _generate_stub_body(proc: ProcedureInfo, out_params: list) -> list:
     for _sr in _stub_reasons:
         lines.append(f"//   Reason: {_sr}")
     for p in out_params:
-        lines.append(f"{p.java_name}.set(null);")
+        if p.mode and p.mode.upper() == "OUT":
+            lines.append(f"{p.java_name}.set(null);")
     if proc.is_function:
         ret_type = sql_type_to_java(proc.return_type) if proc.return_type else "Object"
         lines.append(f"return {_type_default(ret_type)};")

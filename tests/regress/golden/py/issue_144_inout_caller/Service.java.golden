@@ -19,8 +19,6 @@ public class Issue144InoutCallerService {
     }
     // Source: pkg_inout_callee.prc_set (PROCEDURE) — issue_144_inout_caller.sql:14-18
     public void prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum) {
-        pOMsg.set(null);
-        pONum.set(null);
         pOMsg.set("set-" + pIId);
         pONum.set(((Number) (pIId * 10)).longValue());
     }

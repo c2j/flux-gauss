@@ -19,14 +19,12 @@ public class Issue144ExprOutCallService {
     }
     // Source: pkg_expr_helper.bump (FUNCTION) — issue_144_expr_out_call.sql:16-20
     public Long bump(AtomicReference<Long> pX) {
-        pX.set(null);
         pX.set(((Number) ((((Number) (pX.get() != null ? pX.get() : 0L)).longValue()) + (1))).longValue());
         return pX.get();
     }
 
     // Source: pkg_expr_helper.wrap (FUNCTION) — issue_144_expr_out_call.sql:22-26
     public Long wrap(Long pA, AtomicReference<Long> pB) {
-        pB.set(null);
         pB.set(((Number) (pA * 2)).longValue());
         return pB.get();
     }

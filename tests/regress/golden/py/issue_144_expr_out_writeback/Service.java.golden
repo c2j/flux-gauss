@@ -19,7 +19,6 @@ public class Issue144ExprOutWritebackService {
     }
     // Source: pkg_wb_helper.bump (FUNCTION) — issue_144_expr_out_writeback.sql:16-20
     public Long bump(AtomicReference<Long> pX) {
-        pX.set(null);
         pX.set(((Number) ((((Number) (pX.get() != null ? pX.get() : 0L)).longValue()) + (1))).longValue());
         return pX.get();
     }

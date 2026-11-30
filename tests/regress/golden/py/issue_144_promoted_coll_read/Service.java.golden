@@ -29,7 +29,6 @@ public class Issue144PromotedCollReadService {
     }
     // Source: pkg_coll_read.prc_fill (PROCEDURE) — issue_144_promoted_coll_read.sql:17-21
     public void prcFill(AtomicReference<Map<String, Object>> pArr, String pTag) {
-        pArr.set(null);
         // CALL p_arr(...)
         // CALL p_arr(...)
     }

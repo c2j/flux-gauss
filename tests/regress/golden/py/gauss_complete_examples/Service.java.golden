@@ -427,7 +427,6 @@ public class GaussCompleteExamplesService {
         int _loopGuard1 = 0;
         int pCursorIdx = 0;
         List<Map<String, Object>> pCursorResult = null;
-        pMap.set(null);
         pSummary.set(null);
         java.util.Map<String, Object> _row = null;
         while (true) {

@@ -35,7 +35,6 @@ public class Issue144CrossblockDeclService {
         String vRetmsg = null;
         Long vFlag = 0L;
         try {
-            pOMsg.set(null);
             vRetmsg = null;
             vFlag = Long.valueOf(0);
             if (pIId > 0) {

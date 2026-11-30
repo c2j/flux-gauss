@@ -37,7 +37,6 @@ public class Issue144ToxUnboxConsumerService {
     public void prcUnbox(AtomicReference<Long> pOPrice, AtomicReference<Long> pOOut, String pS, Long pN) {
         Long vR = 0L;
         Double vD = 0.0d;
-        pOPrice.set(null);
         pOOut.set(null);
         pOPrice.set(((Number) ((Number) ((double) Math.round(java.util.Objects.requireNonNullElse(_toDouble(pOPrice.get()), 0.0d) * Math.pow(10, 2)) / Math.pow(10, 2))).longValue()).longValue());
         vD = (double) Math.round(java.util.Objects.requireNonNullElse(_toDouble(pS), 0.0d) * Math.pow(10, 1)) / Math.pow(10, 1);

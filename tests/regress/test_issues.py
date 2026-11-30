@@ -1769,6 +1769,36 @@ class TestIssue144R3_ToxUnboxConsumer:
         ) == "Long v = ((Number) (foo(bar))).longValue();"
 
 
+class TestIssue144R2_InOutModes:
+    """R2-P1 (gh_comment 4733650510): IN OUT params are promoted to
+    AtomicReference carriers, but the service-method prologue emitted an
+    unconditional `pX.set(null)` for every is_out param — wiping the input
+    the callee must read (PL/SQL INOUT inherits the caller's value; only
+    pure OUT starts undefined). `p_x := p_x + 1` on input 41 must yield 42,
+    not 1."""
+
+    SQL_FILE = "issue_144_inout_modes.sql"
+
+    def test_inout_entry_does_not_clear_carrier(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutModes"))
+        assert ".set(null)" not in svc, (
+            f"INOUT carriers must keep the caller's value at entry, got:\n{svc[:2000]}"
+        )
+
+    def test_inout_body_reads_input_before_write(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutModes"))
+        # both `IN OUT` and `INOUT` spellings normalize to INOUT and must
+        # read pX.get() for the `p_x + 1` RHS before the write-back .set()
+        assert svc.count("pX.get()") >= 4, (
+            f"INOUT body must read the incoming carrier value, got:\n{svc[:2000]}"
+        )
+        assert "return pX.get();" in svc, (
+            f"INOUT read-before-write must return the updated carrier, got:\n{svc[:2000]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:
