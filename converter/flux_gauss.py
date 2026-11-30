@@ -4213,7 +4213,8 @@ def analyze_procedure(proc: ProcedureInfo, all_packages: dict):
                 default_ast = decl_data.get("default")
                 if default_ast is not None:
                     try:
-                        default_java = _expr_to_java(default_ast, proc)
+                        _decl_bool = (_carrier_inner(java_type) or java_type) in ("Boolean", "boolean")
+                        default_java = _expr_to_java(default_ast, proc, _bool_value=_decl_bool)
                         if java_type.startswith("java.util.List<"):
                             if default_java in ('"{}"', "'{}'"):
                                 default_java = "new java.util.ArrayList<>()"
@@ -4709,7 +4710,8 @@ def _process_statement(stmt: dict, proc: ProcedureInfo, all_packages: dict, dml_
                         default_ast = decl_data.get("default")
                         if default_ast is not None:
                             try:
-                                default_java = _expr_to_java(default_ast, proc)
+                                _decl_bool = (_carrier_inner(java_type) or java_type) in ("Boolean", "boolean")
+                                default_java = _expr_to_java(default_ast, proc, _bool_value=_decl_bool)
                                 if java_type.startswith("java.util.List<"):
                                     if default_java in ('"{}"', "'{}'"):
                                         default_java = "new java.util.ArrayList<>()"
@@ -6502,7 +6504,11 @@ def _process_if(if_data: dict, proc: ProcedureInfo, all_packages: dict, dml_coun
 def _process_return(return_data: dict, proc: ProcedureInfo, all_packages: dict = None):
     expr = return_data.get("expression")
     if expr:
-        java_expr = _expr_to_java(expr, proc, all_packages=all_packages)
+        # R2-P6: BOOLEAN 返回值需要保留 SQL UNKNOWN → Java null。
+        _ret_bool = (proc.is_function and proc.return_type
+                     and sql_type_to_java(proc.return_type) in ("Boolean", "boolean"))
+        java_expr = _expr_to_java(expr, proc, all_packages=all_packages,
+                                  _bool_value=bool(_ret_bool))
         _et = _infer_expr_type(expr, proc)
         proc._raw_return_types.append(_et)
         if proc.is_function and proc.return_type:
@@ -7083,7 +7089,15 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
     target_expr = assign_data.get("target", {})
     target = _expr_to_java(target_expr, proc, as_read=False)
     expression = assign_data.get("expression", {})
-    java_expr = _expr_to_java(expression, proc, all_packages=all_packages)
+    # R2-P6: BOOLEAN 赋值目标需要保留 SQL UNKNOWN → Java null ——
+    # `p_out := (p_x = 1)` 在 p_x 为 NULL 时应写 null 而非 false。
+    _bool_ctx = False
+    if re.fullmatch(r'[A-Za-z_$][\w$]*', target or ""):
+        _tt = _infer_target_type(target, proc)
+        _tt = _carrier_inner(_tt) or _tt
+        _bool_ctx = _tt in ("Boolean", "boolean")
+    java_expr = _expr_to_java(expression, proc, all_packages=all_packages,
+                              _bool_value=_bool_ctx)
 
     if isinstance(target_expr, dict):
         for tk, tv in target_expr.items():
@@ -9602,7 +9616,13 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                 if _exc_var_name and _exc_var_name in _PACKAGE_VARIABLES:
                     _PACKAGE_VAR_WRITTEN.add(_exc_var_name)
                 expr_raw = sv.get("expression", {})
-                expr = _expr_to_java(expr_raw, proc, all_packages=all_packages)
+                _bool_ctx = False
+                if re.fullmatch(r'[A-Za-z_$][\w$]*', target or ""):
+                    _tt = _infer_target_type(target, proc)
+                    _tt = _carrier_inner(_tt) or _tt
+                    _bool_ctx = _tt in ("Boolean", "boolean")
+                expr = _expr_to_java(expr_raw, proc, all_packages=all_packages,
+                                     _bool_value=_bool_ctx)
                 errm_repl = "__SQLERRM__" if in_catch else '""'
                 expr = re.sub(r'\bsqlerrm\b', errm_repl, expr, flags=re.IGNORECASE)
                 expr = re.sub(r'\bsqlcode\b', 'String.valueOf(-1)', expr, flags=re.IGNORECASE)
@@ -13620,8 +13640,12 @@ def _localdate_to_sql_date(expr: str) -> str:
     return f"java.sql.Date.valueOf({inner})"
 
 
-def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_packages: dict = None) -> str:
-    """Convert an AST expression to Java code."""
+def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_packages: dict = None, _bool_value: bool = False) -> str:
+    """Convert an AST expression to Java code.
+
+    `_bool_value` (R2-P6): the expression's value feeds a BOOLEAN-typed slot
+    (assignment/RETURN/declare default), so top-level `=`/`<>` must preserve
+    SQL UNKNOWN as Java null instead of folding to false."""
     if expr is None:
         return "null"
     if isinstance(expr, str):
@@ -13927,6 +13951,15 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 is_bd = ("BigDecimal" in left_type or "BigDecimal" in right_type
                          or _expr_top_is_bd(left) or _expr_top_is_bd(right))
                 is_str = left_type == "String" or right_type == "String"
+
+                # R2-P6: `=`/`<>` 3VL —— 非整数数値/String×数値は `_sqlNum*`
+                # helper（null 伝播 + BigDecimal 正確比較）、impure 実引数は
+                # Supplier 単次評価、値コンテキスト（_bool_value）は UNKNOWN
+                # を null として保持する。
+                if op in ("=", "<>", "!=", "=="):
+                    _cmp3 = _sql3vl_compare(left, right, left_type, right_type, val, op, _bool_value)
+                    if _cmp3 is not None:
+                        return _cmp3
 
                 # #144 batch4d: String 表达式（变量/函数/非数字字面量）×
                 # 非 BigDecimal 数值 —— is_str 的 compareTo 与 Long 分支的
@@ -14848,7 +14881,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     return f"!Boolean.FALSE.equals({inner})"
                 return f"Boolean.FALSE.equals({inner})"
         elif key == "Parenthesized":
-            return f"({_expr_to_java(val, proc, all_packages=all_packages)})"
+            return f"({_expr_to_java(val, proc, all_packages=all_packages, _bool_value=_bool_value)})"
         elif key == "Case":
             # CASE expression (not statement): CASE operand WHEN val THEN result ... ELSE else END
             operand_expr = val.get("operand") or val.get("expression")
@@ -15511,6 +15544,128 @@ def _boxed_num_compare(left: str, right: str, left_type: str, right_type: str, *
         eq = f"java.util.Objects.equals({l2}, {r2})"
         return f"!{eq}" if negated else eq
     return None
+
+
+# ── R2-P6: strict SQL 3VL `=`/`<>` for value & numeric contexts ──────
+#
+# `_sql_eq3vl`/`_num_eq3vl`/`_boxed_num_compare` emit a *boolean* expression
+# that folds UNKNOWN to false — correct in predicate position (IF/WHILE)
+# but wrong when the comparison's value is stored (`p_out := (p_x = 1)`
+# must yield null, not false). `_sql3vl_compare` adds:
+#   ① value context (`_bool_value`) → `_sqlEq3v`/`_sqlNe3v`/`_sqlNumEq3v`/
+#      `_sqlNumNe3v` helpers returning Boolean (UNKNOWN → null);
+#   ② impure operands (service/mapper calls) → Object args evaluated exactly
+#      once at the call (no lambda capture of non-final locals);
+#   ③ Double/Float/BigDecimal/String-numeric → `_sqlNum*` helpers doing an
+#      exact BigDecimal compareTo (scale-insensitive, -0.0 == 0.0, no
+#      reference `==`/`!=` on boxed values, no parseDouble == literal).
+
+_SQL3VL_NONINT_NUM_T = ("Double", "double", "Float", "float",
+                        "java.math.BigDecimal", "BigDecimal")
+_SQL3VL_INT_T = ("Long", "long", "Integer", "int")
+
+
+def _sql3vl_num_cat(expr_java: str, java_type: str) -> str | None:
+    """'num' (non-integral numeric), 'int' (integral numeric) or None —
+    considers both the inferred type and helper-call result shapes
+    (`_dAdd`→Double, `_bdAdd`/`_toBigDecimal`→BigDecimal, `_toDouble`→Double,
+    `_toLong`/`_dTrunc`→integral)."""
+    nh = _nullable_helper_result(expr_java)
+    if nh is not None:
+        if nh in ("Double", "java.math.BigDecimal"):
+            return "num"
+        if nh == "Integer":
+            return "int"
+        return None
+    tk = _tox_call_kind(expr_java)
+    if tk is not None:
+        return "num" if tk in ("Double", "BigDecimal") else "int"
+    if _expr_top_is_bd(expr_java):
+        return "num"
+    t = (java_type or "").strip()
+    inner = _carrier_inner(t)
+    if inner:
+        t = inner
+    if "BigDecimal" in t:
+        return "num"
+    if t in ("Double", "double", "Float", "float"):
+        return "num"
+    if t in _SQL3VL_INT_T:
+        return "int"
+    return None
+
+
+def _sql3vl_int_kind(expr_java: str, java_type: str) -> str | None:
+    """'Long'/'Integer' for integral operands so `Objects.equals` compares
+    equal Java types (literal suffixing), else None."""
+    nh = _nullable_helper_result(expr_java)
+    if nh == "Integer":
+        return "Integer"
+    tk = _tox_call_kind(expr_java)
+    if tk in ("Long", "Integer"):
+        return tk
+    t = (java_type or "").strip()
+    inner = _carrier_inner(t)
+    if inner:
+        t = inner
+    if t in ("Long", "long"):
+        return "Long"
+    if t in ("Integer", "int"):
+        return "Integer"
+    return None
+
+
+def _sql3vl_compare(left: str, right: str, left_type: str, right_type: str,
+                    val: dict, op: str, bool_value: bool) -> str | None:
+    """R2-P6 `=`/`<>`/`!=`/`==` emission. Returns None to keep the legacy
+    path (pure integral/String/temporal comparisons in condition context
+    are already correct)."""
+    if op not in ("=", "<>", "!=", "=="):
+        return None
+    negated = op in ("<>", "!=")
+    l_cat = _sql3vl_num_cat(left, left_type)
+    r_cat = _sql3vl_num_cat(right, right_type)
+    l_ast = val.get("left", {}) if isinstance(val, dict) else {}
+    r_ast = val.get("right", {}) if isinstance(val, dict) else {}
+
+    def _ast_null_lit(n) -> bool:
+        if not (isinstance(n, dict) and "Literal" in n):
+            return False
+        lit = n["Literal"]
+        return lit == "Null" or (isinstance(lit, dict) and "Null" in lit)
+
+    has_null_lit = _ast_null_lit(l_ast) or _ast_null_lit(r_ast)
+    l_numish = l_cat is not None or _is_numeric_literal(l_ast)
+    r_numish = r_cat is not None or _is_numeric_literal(r_ast)
+    # String × numeric → Oracle implicit conversion → numeric compare.
+    is_num = ("num" in (l_cat, r_cat)
+              or (left_type == "String" and r_numish)
+              or (right_type == "String" and l_numish))
+    impure = bool(_IMPURE_EXPR_RE.search(left) or _IMPURE_EXPR_RE.search(right))
+    if is_num:
+        fn = (("_sqlNumNe3v" if negated else "_sqlNumEq3v") if bool_value
+              else ("_sqlNumNe3" if negated else "_sqlNumEq3"))
+        return f"{fn}({left}, {right})"
+    if not bool_value and not impure and not has_null_lit:
+        return None
+    # obj category: suffix integral literals so Objects.equals sees equal
+    # Java types; widen Integer side when the common kind is Long.
+    l_kind = _sql3vl_int_kind(left, left_type)
+    r_kind = _sql3vl_int_kind(right, right_type)
+    kind = "Long" if "Long" in (l_kind, r_kind) else (
+        "Integer" if (l_kind or r_kind) else None)
+    l2, r2 = left, right
+    if kind == "Long":
+        if l_kind == "Integer":
+            l2 = _widen_long_nullsafe(l2)
+        if r_kind == "Integer":
+            r2 = _widen_long_nullsafe(r2)
+    if kind:
+        l2 = _boxed_literal(l2, kind) or l2
+        r2 = _boxed_literal(r2, kind) or r2
+    fn = (("_sqlNe3v" if negated else "_sqlEq3v") if bool_value
+          else ("_sqlNe3" if negated else "_sqlEq3"))
+    return f"{fn}({l2}, {r2})"
 
 
 # Issue #144 batch4a: PL/SQL implicit conversion lets a numeric operand be
@@ -18045,6 +18200,65 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if "_strOrNull(" in all_body_text:
         lines.append("")
         lines.append("    private String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }")
+    # R2-P6: strict SQL 3VL `=`/`<>` helpers — Object 実引数は呼出し時に一度だけ評価、
+    # `_sqlNullish` が NULL/''/'null' を UNKNOWN 扱い、`_sqlNumEq` は
+    # BigDecimal compareTo で scale 非依存・-0.0==0.0・参照比較なし。
+    if any(t in all_body_text for t in ("_sqlEq3(", "_sqlNe3(", "_sqlEq3v(",
+                                        "_sqlNe3v(", "_sqlNumEq3(", "_sqlNumNe3(",
+                                        "_sqlNumEq3v(", "_sqlNumNe3v(")):
+        lines.append("")
+        lines.append("    private static boolean _sqlNullish(Object v) {")
+        lines.append("        if (v == null) return true;")
+        lines.append("        if (v instanceof String) { String s = (String) v; return s.isEmpty() || \"null\".equals(s); }")
+        lines.append("        return false;")
+        lines.append("    }")
+        lines.append("    private static java.math.BigDecimal _sqlToBd(Object v) {")
+        lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
+        lines.append("        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());")
+        lines.append("        if (v instanceof Number) return new java.math.BigDecimal(v.toString());")
+        lines.append("        try { return new java.math.BigDecimal(String.valueOf(v)); }")
+        lines.append("        catch (NumberFormatException e) { return null; }")
+        lines.append("    }")
+        lines.append("    private static Integer _sqlNumCmp(Object a, Object b) {")
+        lines.append("        if (_sqlNullish(a) || _sqlNullish(b)) return null;")
+        lines.append("        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);")
+        lines.append("        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c == 0;")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlEq3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNe3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlEq3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNe3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq3(Object a, Object b) {")
+        lines.append("        return _sqlNumEq(a, b);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumNe3(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c != 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumEq3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c == 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumNe3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c != 0;")
+        lines.append("    }")
 
     # Stubs for known SQL functions that bypass _register_missing_overload
     _known_func_stubs = []
@@ -18251,6 +18465,62 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if _post_need("_strOrNull("):
         lines.append("")
         lines.append("    private String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }")
+    if any(_post_need(t) for t in ("_sqlEq3(", "_sqlNe3(", "_sqlEq3v(",
+                                   "_sqlNe3v(", "_sqlNumEq3(", "_sqlNumNe3(",
+                                   "_sqlNumEq3v(", "_sqlNumNe3v(")):
+        lines.append("")
+        lines.append("    private static boolean _sqlNullish(Object v) {")
+        lines.append("        if (v == null) return true;")
+        lines.append("        if (v instanceof String) { String s = (String) v; return s.isEmpty() || \"null\".equals(s); }")
+        lines.append("        return false;")
+        lines.append("    }")
+        lines.append("    private static java.math.BigDecimal _sqlToBd(Object v) {")
+        lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
+        lines.append("        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());")
+        lines.append("        if (v instanceof Number) return new java.math.BigDecimal(v.toString());")
+        lines.append("        try { return new java.math.BigDecimal(String.valueOf(v)); }")
+        lines.append("        catch (NumberFormatException e) { return null; }")
+        lines.append("    }")
+        lines.append("    private static Integer _sqlNumCmp(Object a, Object b) {")
+        lines.append("        if (_sqlNullish(a) || _sqlNullish(b)) return null;")
+        lines.append("        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);")
+        lines.append("        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c == 0;")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlEq3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNe3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlEq3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNe3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq3(Object a, Object b) {")
+        lines.append("        return _sqlNumEq(a, b);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumNe3(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c != 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumEq3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c == 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumNe3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c != 0;")
+        lines.append("    }")
 
     for i, method in enumerate(methods):
         if i > 0:

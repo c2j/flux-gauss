@@ -25,20 +25,57 @@ public class Issue144BoxedNumCompareService {
         return Long.parseLong(_s);
     }
 
-    private Integer _toInteger(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).intValue();
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
     }
-
-    private Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
     }
     // Source: pkg_boxed.prc (PROCEDURE) — issue_144_boxed_num_compare.sql:19-58
     public void prc(Long pN, String pS) {
@@ -69,11 +106,11 @@ public class Issue144BoxedNumCompareService {
         vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && java.util.Objects.equals(vA, vB)) ? 1: 0))).longValue();
         vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(Long.valueOf(1000)) && java.util.Objects.equals(vA, Long.valueOf(1000))) ? 1: 0))).longValue();
         vR = (long) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull((vI == null ? null : ((Number) (vI)).longValue())) && java.util.Objects.equals(vA, (vI == null ? null : ((Number) (vI)).longValue()))) ? 1: 0));
-        if ((!java.util.Objects.isNull(_toInteger(pS)) && !java.util.Objects.isNull(5) && java.util.Objects.equals(_toInteger(pS), 5))) {
+        if (_sqlNumEq3(pS, 5)) {
             vFlag = Long.valueOf(5);
         }
         vD = 1.5d;
-        if (_toDouble(pS) == vD) {
+        if (_sqlNumEq3(pS, vD)) {
             vFlag = Long.valueOf(8);
         }
         vN2 = _toLong(pS);

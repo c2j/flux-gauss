@@ -1630,10 +1630,17 @@ class TestIssue144R1_BoxedNumCompare:
     def test_to_x_helpers_return_null_not_zero(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # R2-P6: String×numeric compares now route through `_sqlNum*` helpers,
+        # so `_toInteger`/`_toDouble` are no longer emitted here; `_toLong`
+        # still backs the String→NUMBER assignment. Every `_toX` helper that
+        # IS emitted must keep the R1-P5 null (not 0) contract.
+        emitted = []
         for helper in ("_toLong", "_toInteger", "_toDouble"):
             m = re.search(rf'private [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
-            assert m, f"{helper} helper missing from generated service"
-            body = m.group(1)
+            if m:
+                emitted.append((helper, m.group(1)))
+        assert emitted, "expected at least one _toX helper in generated service"
+        for helper, body in emitted:
             assert "return 0" not in body and "return 0L" not in body and "return 0.0d" not in body, (
                 f"{helper} must return null on NULL input (SQL UNKNOWN), got:\n{body}"
             )
@@ -1934,6 +1941,53 @@ class TestIssue144R2_ArithNullProp:
         svc = self._svc(tmp_path)
         assert "return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));" in svc
         assert "private Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f)" in svc
+
+
+class TestIssue144R2_Cmp3vl:
+    """R2-P6 (gh_comment 4733650528): SQL `=`/`<>` is three-valued. Value
+    contexts (BOOLEAN assignment / OUT param / return) must preserve
+    UNKNOWN as Java null (`_sql*3v` helpers); condition contexts use the
+    `_sql*3` boolean forms where UNKNOWN is false. Numeric compares route
+    through BigDecimal compareTo (scale-insensitive, no `==` on boxed
+    Double) and operands are evaluated exactly once via Suppliers."""
+
+    SQL_FILE = "issue_144_cmp_3vl.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "Cmp3vl"))
+
+    def test_value_context_preserves_unknown(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # `p_out := (p_x = 1)` — BOOLEAN OUT carrier gets `_sqlEq3v` → null on UNKNOWN
+        assert "_sqlEq3v(" in svc, (
+            f"BOOLEAN value context must use null-preserving _sqlEq3v, got:\n{svc[:2500]}"
+        )
+        assert "private static Boolean _sqlEq3v" in svc
+        assert "private static boolean _sqlNullish" in svc
+
+    def test_condition_context_uses_boolean_form(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # `IF NULL <> 1` / `IF p_x <> p_x` — UNKNOWN must skip THEN
+        assert "_sqlNe3(" in svc or "_sqlNumNe3(" in svc, (
+            f"condition context must use boolean _sql*3 helpers, got:\n{svc[:2500]}"
+        )
+
+    def test_numeric_compare_uses_bigdecimal(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # `'1.5' = 1.5` / `p_d <> 1.5` — no boxed ==/!= on Double
+        assert "_sqlNumEq3(" in svc, (
+            f"String/Double compare must route through _sqlNumEq3, got:\n{svc[:2500]}"
+        )
+        assert "_sqlNumNe3(" in svc
+        assert "_ba.compareTo(_bb)" in svc
+        assert " pA == pB" not in svc and "!= pB" not in svc
+
+    def test_single_eval_via_object_args(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # impure operands are plain Object args — Java evaluates each exactly once
+        assert "_sqlNe3(this." in svc or "_sqlNumNe3(" in svc
+        assert "Supplier" not in svc
 
 
 # ── Meta: Verify all issue fixtures parse correctly ──────────────

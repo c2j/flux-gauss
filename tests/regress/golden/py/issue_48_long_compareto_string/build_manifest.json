@@ -3,7 +3,7 @@
   "fixture": "issue_48_long_compareto_string.sql",
   "package_name": "issue_48_long_compareto_string",
   "files": {
-    "Service.java": "82855406d3a33239",
+    "Service.java": "c2a1c2c11fa8743e",
     "Mapper.java": "73e518220f707245",
     "Mapper.xml": "a0d4df5d13ed67c3",
     "ServiceTest.java": "d97de8e9a08129bb"

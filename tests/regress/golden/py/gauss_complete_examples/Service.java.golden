@@ -65,6 +65,59 @@ public class GaussCompleteExamplesService {
     private java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
     private java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
     private java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
+    }
     // Source: string_split (FUNCTION) — gauss_complete_examples.sql:5-31
     public List<String> stringSplit(String pString, String pDelimiter) {
         Integer vStart = Integer.valueOf(1);
@@ -139,7 +192,7 @@ public class GaussCompleteExamplesService {
                         vInsertId = (_row.get("bonus_id") != null ? (_row.get("bonus_id") instanceof Number ? ((Number) _row.get("bonus_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("bonus_id")), 0)) : 0);
                         vTotalBonus = _toBigDecimal(_bdAdd(vTotalBonus, vBonusAmt));
                         vProcessed = _toInteger(_dAdd(_toDouble(vProcessed), _toDouble(1)));
-                        if ((!java.util.Objects.isNull(_dMod(_toDouble(vProcessed), _toDouble(100))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(_dMod(_toDouble(vProcessed), _toDouble(100)), 0))) {
+                        if (_sqlNumEq3(_dMod(_toDouble(vProcessed), _toDouble(100)), 0)) {
                             // COMMIT — auto-committed by Spring @Transactional boundary
                         }
                     }
@@ -224,7 +277,7 @@ public class GaussCompleteExamplesService {
                     } else {
                         _sqlRowCount = gaussCompleteExamplesMapper.insertExceptionLog(pTableName, pWhereClause, pOrderBy, vRecId, vRecStatus);
                     }
-                    if ((!java.util.Objects.isNull(_dMod(_toDouble(vRowCount), _toDouble(vBatchSize))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(_dMod(_toDouble(vRowCount), _toDouble(vBatchSize)), 0))) {
+                    if (_sqlNumEq3(_dMod(_toDouble(vRowCount), _toDouble(vBatchSize)), 0)) {
                         // COMMIT — auto-committed by Spring @Transactional boundary
                     }
                 } catch (Exception e) { // OTHERS
@@ -300,7 +353,7 @@ public class GaussCompleteExamplesService {
                 } else {
                     _sqlRowCount = gaussCompleteExamplesMapper.insertScanLog(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vPkId, vStatus);
                 }
-                if ((!java.util.Objects.isNull(_dMod(_toDouble(vRowCount), _toDouble(vBatchCommit))) && !java.util.Objects.isNull(0) && java.util.Objects.equals(_dMod(_toDouble(vRowCount), _toDouble(vBatchCommit)), 0))) {
+                if (_sqlNumEq3(_dMod(_toDouble(vRowCount), _toDouble(vBatchCommit)), 0)) {
                     // COMMIT — auto-committed by Spring @Transactional boundary
                 }
             }

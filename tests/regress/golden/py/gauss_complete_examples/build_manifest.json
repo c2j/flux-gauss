@@ -3,7 +3,7 @@
   "fixture": "gauss_complete_examples.sql",
   "package_name": "gauss_complete_examples",
   "files": {
-    "Service.java": "d8db39f771750cfb",
+    "Service.java": "f70a218aa7b6347d",
     "Mapper.java": "31b720f080ced3c0",
     "Mapper.xml": "470b5c4f00f53f06",
     "ServiceTest.java": "50f708924209c80e"
