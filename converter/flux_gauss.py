@@ -3171,6 +3171,31 @@ def _fresh_out_tmp(proc) -> str:
     return f"__out_arg{n}"
 
 
+_CARRIER_COERCE_HELPER = {
+    "Long": "_toLong",
+    "Integer": "_toInteger",
+    "Double": "_toDouble",
+    "java.math.BigDecimal": "_toBigDecimal",
+    "BigDecimal": "_toBigDecimal",
+}
+
+
+def _coerce_carrier_value(expr: str, src_t: str, dst_t: str) -> str:
+    """Null-safe coercion for OUT-carrier seed/write-back values (R2-P2,
+    gh_comment 4733650511). `_coerce_type` numeric→numeric unboxes
+    (`.longValue()`/`.doubleValue()`), which NPEs on a null INOUT input or
+    on a callee-written NULL; the `_toX` helpers propagate null instead.
+    String targets get a null-safe `String.valueOf` (bare valueOf renders
+    null as "null"); everything else keeps `_coerce_type`."""
+    dt = (dst_t or "").strip()
+    helper = _CARRIER_COERCE_HELPER.get(dt)
+    if helper:
+        return f"{helper}({expr})"
+    if dt == "String" and src_t != "String":
+        return f"({expr} == null ? null : String.valueOf({expr}))"
+    return _coerce_type(expr, src_t, dst_t)
+
+
 def _is_promoted_local_java(raw_java: str, proc, target_inner: str = None) -> bool:
     """True when `raw_java` (as_read=False rendering) names a local var already
     promoted to an AtomicReference carrier — safe to pass bare at an OUT arg
@@ -3208,16 +3233,24 @@ def _plan_out_arg(arg_ast, arg_java: str, proc: ProcedureInfo, target_inner: str
             if p.java_type == target_inner:
                 return arg_java, [], []
             tmp = _fresh_out_tmp(proc)
-            pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>();"]
-            post = [f"{arg_java}.set({_coerce_type(f'{tmp}.get()', target_inner, p.java_type)});"]
+            # R2-P2 (gh_comment 4733650511): INOUT inherits the caller's
+            # current value — seed the temp carrier with arg_java.get()
+            # coerced to the target inner type; pure OUT starts undefined
+            # in PL/SQL → empty carrier.
+            if p.mode and p.mode.upper() == "INOUT":
+                seed = _coerce_carrier_value(f"{arg_java}.get()", p.java_type, target_inner)
+                pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>({seed});"]
+            else:
+                pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>();"]
+            post = [f"{arg_java}.set({_coerce_carrier_value(f'{tmp}.get()', target_inner, p.java_type)});"]
             return tmp, pre, post
     # Caller IN param → plain value; wrap a temp carrier and write the result
     # back into the (assignable) parameter variable.
     for p in proc.parameters:
         if not p.is_out and p.name.lower() == arg_var:
             tmp = _fresh_out_tmp(proc)
-            pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>({_coerce_type(arg_java, p.java_type, target_inner)});"]
-            post = [f"{p.java_name} = {_coerce_type(f'{tmp}.get()', target_inner, p.java_type)};"]
+            pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>({_coerce_carrier_value(arg_java, p.java_type, target_inner)});"]
+            post = [f"{p.java_name} = {_coerce_carrier_value(f'{tmp}.get()', target_inner, p.java_type)};"]
             return tmp, pre, post
     # Local var → _check_call_out_promotions promotes it to a carrier whose
     # inner type IS the target's, so plain transit is correct.
@@ -3227,7 +3260,7 @@ def _plan_out_arg(arg_ast, arg_java: str, proc: ProcedureInfo, target_inner: str
     # OUT write has no caller variable to land in. Explicit type argument —
     # a bare `null`/TODO-stub arg cannot drive diamond inference (#144 batch4c).
     src_t = _infer_expr_type(arg_ast, proc)
-    wrapped = _coerce_type(arg_java, src_t, target_inner)
+    wrapped = _coerce_carrier_value(arg_java, src_t, target_inner)
     return f"new java.util.concurrent.atomic.AtomicReference<{target_inner}>({wrapped})", [], []
 
 

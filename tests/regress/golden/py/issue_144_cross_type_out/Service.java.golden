@@ -1,0 +1,31 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144CrossTypeOutMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144CrossTypeOutService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144CrossTypeOutService.class);
+
+    private final Issue144CrossTypeOutMapper issue144CrossTypeOutMapper;
+
+    public Issue144CrossTypeOutService(Issue144CrossTypeOutMapper issue144CrossTypeOutMapper) {
+        this.issue144CrossTypeOutMapper = issue144CrossTypeOutMapper;
+    }
+    // Source: pkg_cross_callee.prc_take (PROCEDURE) — issue_144_cross_type_out.sql:16-19
+    public void prcTake(AtomicReference<Long> pV) {
+        pV.set(((Number) ((((Number) (pV.get() != null ? pV.get() : 0L)).longValue()) + (1))).longValue());
+    }
+
+    // Source: pkg_cross_caller.prc_drive (PROCEDURE) — issue_144_cross_type_out.sql:29-37
+    public void prcDrive(AtomicReference<Integer> pSrc, AtomicReference<Integer> pDst) {
+        pDst.set(null);
+        // CALL pkg_cross_callee.prc_take(...)
+        // CALL pkg_cross_callee.prc_take(...)
+    }
+}

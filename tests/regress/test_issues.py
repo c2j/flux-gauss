@@ -1799,6 +1799,42 @@ class TestIssue144R2_InOutModes:
         )
 
 
+class TestIssue144R2_CrossTypeOut:
+    """R2-P2 (gh_comment 4733650511): a cross-type OUT/INOUT actual argument
+    (caller carrier inner != callee target inner) got an EMPTY temp
+    AtomicReference — the caller's current value never reached the callee
+    (INOUT 5 arrived as null). INOUT must seed the temp from arg.get()
+    coerced to the target inner; pure OUT stays empty (PL/SQL)."""
+
+    SQL_FILE = "issue_144_cross_type_out.sql"
+
+    def test_inout_actual_seeds_temp_carrier(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
+        assert re.search(
+            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(_toLong\(pSrc\.get\(\)\)\);',
+            svc,
+        ), f"INOUT cross-type temp carrier must be seeded from pSrc.get(), got:\n{svc[:2500]}"
+
+    def test_pure_out_actual_stays_empty(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
+        assert re.search(
+            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(\);',
+            svc,
+        ), f"pure OUT cross-type temp carrier must stay empty, got:\n{svc[:2500]}"
+
+    def test_writeback_uses_nullsafe_coercion(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
+        assert "pSrc.set(_toInteger(__out_arg" in svc, (
+            f"INOUT write-back must coerce via null-safe _toInteger, got:\n{svc[:2500]}"
+        )
+        assert "pDst.set(_toInteger(__out_arg" in svc, (
+            f"OUT write-back must coerce via null-safe _toInteger, got:\n{svc[:2500]}"
+        )
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:
