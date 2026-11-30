@@ -1,0 +1,76 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue145Sem031cEMapper;
+import com.example.demo.service.Issue145Sem031cEService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue145Sem031cEServiceTest {
+
+    @Mock
+    private Issue145Sem031cEMapper issue145Sem031cEMapper;
+
+    @InjectMocks
+    private Issue145Sem031cEService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSem031cERoot_success() {
+        String pIDate = "OK";
+        AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue145Sem031cEMapper.insertSem031cELog(any())).thenReturn(1);
+        service.prcSem031cERoot(pIDate, pOSucceed);
+        assertNotNull(pOSucceed.get());
+        verify(issue145Sem031cEMapper, atLeast(0)).insertSem031cELog(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSem031cERoot_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue145Sem031cEMapper.insertSem031cELog(any())).thenReturn(1);
+        {
+            String pIDate = "BAD";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSem031cERoot(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = "INVALID";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSem031cERoot(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = "00000000";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSem031cERoot(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = null;
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSem031cERoot(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
+    }
+}

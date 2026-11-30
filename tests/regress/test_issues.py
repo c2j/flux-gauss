@@ -2059,6 +2059,96 @@ class TestIssue145Sem:
         assert "Objects.equals(null, java.util.Objects.equals(pAccrualType" not in svc
 
 
+class TestIssue145Sem031c:
+    """issue145-py-sem-031c A/B: bare-name CALL resolution + missing-proc tier.
+
+    A) A bare procedure call (no package qualifier) that the caller's own
+       package does not define must resolve against every package in the
+       conversion closure — covering schema-level procedures such as
+       BIGFUND.PRC_* invoked via search_path — and emit a real
+       cross-service call instead of a silent `// CALL` comment.
+    B) A call whose callee is absent from the whole closure must emit the
+       `_unresolvedProcCall` warn+no-op stub (compilable, never silent)
+       and be listed in the conversion report's dedicated
+       "被调用但闭包缺失" tier (kind=missing_procedure)."""
+
+    CALLEE = "issue_145_sem_031c_callee.sql"
+    CALLER = "issue_145_sem_031c_caller.sql"
+
+    def _out(self, tmp_path):
+        return _run_cli_pipeline([self.CALLEE, self.CALLER], tmp_path)
+
+    def test_bare_call_resolves_to_schema_level_proc(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031cCaller"))
+        assert "bigfundService.prcSem031cCjqsAll(pIDate, pOSucceed);" in svc, (
+            f"bare-name call must emit a real cross-service call, got:\n{svc[:2500]}"
+        )
+        assert "// CALL" not in svc
+
+    def test_missing_callee_emits_stub_not_comment(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031cCaller"))
+        assert '_unresolvedProcCall("prc_sem031c_not_in_closure");' in svc, (
+            f"missing callee must emit the _unresolvedProcCall stub, got:\n{svc[:2500]}"
+        )
+        assert "// CALL" not in svc
+        assert "private static void _unresolvedProcCall" in svc
+        assert "UNRESOLVED-CALL procedure treated as no-op" in svc
+
+    def test_report_lists_missing_procedure_tier(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        report = _read_generated(
+            out_dir, ".fluxgauss/reports/conversion-report-latest.md")
+        assert "被调用但闭包缺失的存储过程" in report, (
+            f"report must contain the missing-procedure tier, got:\n{report[:2000]}"
+        )
+        assert "prc_sem031c_not_in_closure" in report
+        assert "prc_sem031c_cjqs_all" not in report.split("被调用但闭包缺失")[1].split("###")[0], (
+            "resolved bare-name call must NOT appear in the missing tier"
+        )
+
+
+class TestIssue145Sem031cE:
+    """issue145-py-sem-031c E: root-entry business assertions.
+
+    Root procedures (call-graph entries / procedure_filter targets) get:
+    - success-path OUT-param assertions (non-'0' literal analysis decides
+      assertNotNull vs lenient null||"0"),
+    - an errorBranch probe test: guard error literals + INVALID/00000000/null
+      bad inputs must throw or yield non-'0' succeed; branch-less procs abort
+      via assumeTrue instead of false-failing,
+    - success-test String inputs that avoid error-guard literals."""
+
+    FIXTURE = "issue_145_sem_031c_e.sql"
+
+    def _test_src(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.FIXTURE], tmp_path)
+        return _read_generated(out_dir, _test_path(out_dir, "Sem031cE"))
+
+    def test_success_test_asserts_out_param(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        assert "assertNotNull(pOSucceed.get());" in tst, (
+            f"success OUT assert missing, got:\n{tst[:2500]}"
+        )
+
+    def test_success_input_avoids_error_literal(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        success = tst.split("test_prcSem031cERoot_success")[1].split("@Test")[0]
+        assert 'String pIDate = "OK";' in success, (
+            f"success test must use the non-error literal 'OK', got:\n{success[:800]}"
+        )
+
+    def test_error_branch_probe_present(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        assert "test_prcSem031cERoot_errorBranch" in tst
+        eb = tst.split("test_prcSem031cERoot_errorBranch")[1]
+        assert 'String pIDate = "BAD";' in eb, "guard error literal must be probed"
+        assert '"INVALID"' in eb and "null" in eb
+        assert "assumeTrue(__errSeen" in eb
+        assert '!"0".equals(pOSucceed.get())' in eb
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:

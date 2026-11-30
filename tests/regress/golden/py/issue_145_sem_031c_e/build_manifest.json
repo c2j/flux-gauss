@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_145_sem_031c_e.sql",
+  "package_name": "issue_145_sem_031c_e",
+  "files": {
+    "Service.java": "72ec6c4a61548914",
+    "Mapper.java": "3490f6fc02d2210d",
+    "Mapper.xml": "14d86f3defaf3e1b",
+    "ServiceTest.java": "5936684d7f732a3b"
+  }
+}

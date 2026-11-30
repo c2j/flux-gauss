@@ -292,6 +292,7 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.insertSpSavepointHell(any())).thenReturn(1);
         when(warpdriverStressTestMapper.selectAccounts_1(any(), any())).thenReturn(null);
         service.spGotoCleanupMaster(pOrderId, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test

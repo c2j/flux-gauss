@@ -27,6 +27,14 @@ public class WarpdriverStressTestService {
         this.warpdriverStressTestMapper = warpdriverStressTestMapper;
     }
 
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
+
     private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
@@ -209,7 +217,7 @@ public class WarpdriverStressTestService {
                     case FetchLoop:
                     /* TODO: gSessionCounter() */ null = _dAdd(_toDouble(/* TODO: gSessionCounter() */ null), _toDouble(1));
                     pLogId.set(_toLong(this.nextval("seq_log_master")));
-                    // CALL sp_autonomous_audit(...)
+                    _unresolvedProcCall("sp_autonomous_audit");
                     if (java.util.Objects.equals(pMode, "FAST")) {
                         vCurOrdersResult = warpdriverStressTestMapper.selectSpMainOrchestrator_2(pBizDate, pMode, vDate);
                         vCurOrdersIdx = 0;
@@ -249,7 +257,7 @@ public class WarpdriverStressTestService {
                     } else {
                         try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (NoTransactionException e4) { /* no active transaction */ }
                     }
-                    // CALL sp_autonomous_audit(...)
+                    _unresolvedProcCall("sp_autonomous_audit");
                     running = false;
                     break;
                     default:
@@ -261,7 +269,7 @@ public class WarpdriverStressTestService {
             // Rollback
             pTotalAmt.set(java.math.BigDecimal.valueOf(-1));
             /* TODO: gLastErrorCode() */ null = e5.getMessage();
-            // CALL sp_autonomous_audit(...)
+            _unresolvedProcCall("sp_autonomous_audit");
             throw new BusinessException(e5.getMessage());
         }
     }
@@ -481,7 +489,7 @@ public class WarpdriverStressTestService {
             }
             // COMMIT — auto-committed by Spring @Transactional boundary
         } catch (Exception e) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:637
-            // CALL sp_autonomous_audit(...)
+            _unresolvedProcCall("sp_autonomous_audit");
             throw new BusinessException(e.getMessage());
         }
     }

@@ -38,6 +38,7 @@ class Issue44IfElsifGotoServiceTest {
         when(issue44IfElsifGotoMapper.selectTIssue44Orders_1(any())).thenReturn("1");
         when(issue44IfElsifGotoMapper.selectTIssue44OrdersCount_2(any())).thenReturn("1");
         service.procDynamicSqlIfElse(pStatus, pDate, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -54,6 +55,7 @@ class Issue44IfElsifGotoServiceTest {
         when(issue44IfElsifGotoMapper.selectTIssue44Orders_1(any())).thenReturn("1");
         when(issue44IfElsifGotoMapper.selectTIssue44OrdersCount_2(any())).thenReturn("1");
         service.procDynamicSqlIfElsif(pFilter, pMode, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -70,6 +72,7 @@ class Issue44IfElsifGotoServiceTest {
         when(issue44IfElsifGotoMapper.selectTIssue44Orders_1(any())).thenReturn("1");
         when(issue44IfElsifGotoMapper.selectTIssue44OrdersCount_2(any())).thenReturn("1");
         service.procNestedDynamicIf(pType, pSubType, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -85,6 +88,7 @@ class Issue44IfElsifGotoServiceTest {
         when(issue44IfElsifGotoMapper.selectTIssue44Orders_1(any())).thenReturn("1");
         when(issue44IfElsifGotoMapper.selectTIssue44OrdersCount_2(any())).thenReturn("1");
         service.procNonDynamicIfElse(pFlag, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -100,5 +104,6 @@ class Issue44IfElsifGotoServiceTest {
         when(issue44IfElsifGotoMapper.selectTIssue44Orders_1(any())).thenReturn("1");
         when(issue44IfElsifGotoMapper.selectTIssue44OrdersCount_2(any())).thenReturn("1");
         service.procChainedIfWithConcat(pCode, pResult);
+        assertNotNull(pResult.get());
     }
 }

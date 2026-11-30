@@ -30,5 +30,6 @@ class Issue72bMathStringArgsServiceTest {
         AtomicReference<String> pOSucceed = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcMathWall(pOSucceed);
+        assertTrue(pOSucceed.get() == null || "0".equals(pOSucceed.get()), "success path must not report failure (pOSucceed)");
     }
 }

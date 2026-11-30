@@ -20,6 +20,14 @@ public class Issue124CollectionsService {
         this.issue124CollectionsMapper = issue124CollectionsMapper;
     }
 
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
+
     private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
@@ -55,11 +63,11 @@ public class Issue124CollectionsService {
         vCnt = (vNums.get(String.valueOf(vI)) != null ? (vNums.get(String.valueOf(vI)) instanceof Number ? ((Number) (vNums.get(String.valueOf(vI)))).longValue() : java.util.Objects.requireNonNullElse(_toLong(vNums.get(String.valueOf(vI))), 0L)) : 0L);
         vCnt = (long) ((vNums.get("count") != null ? (vNums.get("count") instanceof Number ? ((Number) (vNums.get("count"))).longValue() : java.util.Objects.requireNonNullElse(_toLong(vNums.get("count")), 0L)) : 0L));
         if (/* TODO: implement exists(1) — pkg=v_nums, ret=?, args=[Integer], caller=issue_124_collections.sql:prc_collection_demo */ false) {
-            // CALL v_nums.delete(...)
+            _unresolvedProcCall("v_nums.delete");
         }
-        // CALL v_nums.EXTEND(...)
-        // CALL v_nums.trim(...)
-        // CALL v_nums(...)
+        _unresolvedProcCall("v_nums.EXTEND");
+        _unresolvedProcCall("v_nums.trim");
+        _unresolvedProcCall("v_nums");
         vCnt = (long) (0L);
         vAmt = (vAmt).negate();
         List<Map<String, Object>> _bulkResult_0 = issue124CollectionsMapper.selectEmp(pMode);
@@ -77,9 +85,9 @@ public class Issue124CollectionsService {
         Long vCnt = Long.valueOf(7);
         Map<String, Object> vNums = new HashMap<>();
         Map<String, Object> vRectab = new HashMap<>();
-        // CALL v_nums(...)
-        // CALL v_rectab(...)
-        // CALL v_rectab(...)
+        _unresolvedProcCall("v_nums");
+        _unresolvedProcCall("v_rectab");
+        _unresolvedProcCall("v_rectab");
         vCnt = (vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1)))) != null ? (vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1)))) instanceof Number ? ((Number) (vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1)))))).longValue() : java.util.Objects.requireNonNullElse(_toLong(vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1))))), 0L)) : 0L);
     }
 }

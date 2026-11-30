@@ -31,6 +31,7 @@ class Issue46ChrAsciiSubstrServiceTest {
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procConvertTradeCode(pZqdm, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -60,6 +61,7 @@ class Issue46ChrAsciiSubstrServiceTest {
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procSubstrMixed(pText, pStart, pLen, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -69,5 +71,6 @@ class Issue46ChrAsciiSubstrServiceTest {
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procRangeMapping(pInput, pResult);
+        assertNotNull(pResult.get());
     }
 }

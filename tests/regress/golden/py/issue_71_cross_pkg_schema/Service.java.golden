@@ -16,6 +16,14 @@ public class Issue71CrossPkgSchemaService {
     public Issue71CrossPkgSchemaService(Issue71CrossPkgSchemaMapper issue71CrossPkgSchemaMapper) {
         this.issue71CrossPkgSchemaMapper = issue71CrossPkgSchemaMapper;
     }
+
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
     // Source: PKG_LOG.inst_log (PROCEDURE) — issue_71_cross_pkg_schema.sql:7-10
     public void instLog(String pIMsg) {
         // Auto-generated from stored procedure
@@ -23,6 +31,6 @@ public class Issue71CrossPkgSchemaService {
 
     // Source: PKG_BIZ.do_it (PROCEDURE) — issue_71_cross_pkg_schema.sql:25-28
     public void doIt(String pIMsg) {
-        // CALL PKG_LOG.inst_log(...)
+        _unresolvedProcCall("PKG_LOG.inst_log");
     }
 }
