@@ -18006,6 +18006,17 @@ def _default_for_type(java_type: str) -> str:
     if t.startswith("map<"):
         return "new HashMap<>()"
     if t.startswith("atomicreference"):
+        # #144 R2-P4: a collection carrier (AtomicReference<Map/List<..>>)
+        # must start as an EMPTY collection, not null — PL/SQL collection
+        # locals auto-vivify on first indexed write and indexed reads then
+        # observe an empty collection. A null inner makes every
+        # `carrier.get().get(key)` read NPE.
+        m_ar = re.match(r'^atomicreference<(.+)>$', t, re.IGNORECASE | re.DOTALL)
+        inner = (m_ar.group(1).strip() if m_ar else "")
+        if inner.startswith("map<") or inner.startswith("java.util.map<"):
+            return "new AtomicReference<>(new java.util.HashMap<>())"
+        if inner.startswith("list<") or inner.startswith("java.util.list<"):
+            return "new AtomicReference<>(new java.util.ArrayList<>())"
         return "new AtomicReference<>(null)"
     if "long" in t:
         return "0L"

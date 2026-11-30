@@ -1667,6 +1667,17 @@ class TestIssue144R2_PromotedCollRead:
             f"bare vArr.get(arg) on the carrier must not remain, got:\n{svc[:1500]}"
         )
 
+    def test_collection_local_carrier_starts_empty_not_null(self, tmp_path):
+        # R2-P4 (gh_comment 4733650518): `new AtomicReference<>(null)` made
+        # every `vArr.get().get(key)` read NPE; PL/SQL collection locals
+        # auto-vivify, so the carrier must wrap an empty collection.
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert re.search(
+            r'AtomicReference<Map<String, Object>> vArr = new AtomicReference<>\(new java\.util\.HashMap<>\(\)\);',
+            svc,
+        ), f"collection carrier must init to an empty map, got:\n{svc[:1500]}"
+
 
 class TestIssue144R2_StubCastDiamond:
     """R2-P2: TODO-stubs rendered under a cast inside `new AtomicReference<>()`
