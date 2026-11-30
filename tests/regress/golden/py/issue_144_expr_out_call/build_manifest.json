@@ -3,7 +3,7 @@
   "fixture": "issue_144_expr_out_call.sql",
   "package_name": "issue_144_expr_out_call",
   "files": {
-    "Service.java": "a933192a1172716e",
+    "Service.java": "73184e65f54f636a",
     "Mapper.java": "d2354e40c1f0d06b",
     "Mapper.xml": "3898a453a1e98da4",
     "ServiceTest.java": "124f9f9b4c4d0571"

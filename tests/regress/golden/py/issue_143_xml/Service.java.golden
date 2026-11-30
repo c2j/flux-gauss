@@ -17,7 +17,7 @@ public class Issue143XmlService {
         this.issue143XmlMapper = issue143XmlMapper;
     }
 
-    private String _xmlConcat(Object... parts) {
+    private static String _xmlConcat(Object... parts) {
         // XMLCONCAT 语义：跳过 null 段；全 null 时返回 null
         StringBuilder sb = new StringBuilder();
         boolean any = false;
@@ -27,19 +27,19 @@ public class Issue143XmlService {
         return any ? sb.toString() : null;
     }
 
-    private String _xmlElement(String alias, Object value) {
+    private static String _xmlElement(String alias, Object value) {
         // XMLFOREST item：<alias>escaped-value</alias>；null 值产生空元素
         String text = value == null ? "" : _xmlEscape(String.valueOf(value));
         String name = _xmlEscape(alias);
         return "<" + name + ">" + text + "</" + name + ">";
     }
 
-    private String _xmlEscape(String s) {
+    private static String _xmlEscape(String s) {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 .replace("\"", "&quot;").replace("'", "&apos;");
     }
 
-    private String _extractValue(String xml, String xpath) {
+    private static String _extractValue(String xml, String xpath) {
         // EXTRACTVALUE 语义：对 xml 应用 xpath 取文本；节点缺失/解析失败返回 null
         if (xml == null || xpath == null) return null;
         try {

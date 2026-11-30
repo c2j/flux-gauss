@@ -322,11 +322,11 @@ class TestComparisonTypeCoercion:
             f"Expected type coercion in comparison, got: {result}"
 
     def test_compare_long_vs_bigdecimal(self):
-        """v_long = v_bd -> coerce to BigDecimal compareTo"""
+        """v_long = v_bd -> R2-P6 `_sqlNumEq3` (BigDecimal compareTo inside)"""
         proc = self._make_proc(local_vars={"v_long": "Long", "v_bd": "java.math.BigDecimal"})
         expr = {"BinaryOp": {"left": {"PlVariable": ["v_long"]}, "op": "=", "right": {"PlVariable": ["v_bd"]}}}
         result = fg._expr_to_java(expr, proc)
-        assert "compareTo" in result, f"Expected compareTo for BigDecimal comparison, got: {result}"
+        assert result == "_sqlNumEq3(vLong, vBd)", f"Expected _sqlNumEq3 for mixed numeric comparison, got: {result}"
 
     def test_compare_same_type_no_extra_coercion(self):
         """v_a = v_b (both Integer) -> Objects.equals, no coercion.

@@ -1,0 +1,9 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue144Cmp3vlMapper {
+
+    // No direct DML operations for issue_144_cmp_3vl
+}

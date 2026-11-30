@@ -18,21 +18,28 @@ public class Issue72StringToNumberService {
         this.issue72StringToNumberMapper = issue72StringToNumberMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
 
-    private Double _toDouble(Object v) {
+    private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Double.parseDouble(_s);
     }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_issue72.prc_type_wall (PROCEDURE) — issue_72_string_to_number.sql:8-19
     public void prcTypeWall(String pIDate, AtomicReference<String> pOSucceed) {
         Long vCount = 0L;
@@ -41,7 +48,7 @@ public class Issue72StringToNumberService {
         pOSucceed.set(null);
         vFlag = "1";
         vCount = _toLong(vFlag);
-        vAmt = (long) (((vFlag != null ? java.util.Objects.requireNonNullElse(_toDouble(vFlag), 0.0d) : 0.0d) * (0.5d)));
+        vAmt = _toLong(_dMul(_toDouble(vFlag), _toDouble(0.5d)));
         if (vCount > 0) {
             pOSucceed.set("0");
         }
@@ -55,7 +62,7 @@ public class Issue72StringToNumberService {
         pOSucceed.set(null);
         vStr = "abc";
         vLen = (long) (String.valueOf(pIn).length());
-        vNext = (long) (String.valueOf(vStr).length() + 1);
+        vNext = _toLong(_dAdd(_toDouble(String.valueOf(vStr).length()), _toDouble(1)));
         if (vLen > 0 && vNext > 0) {
             pOSucceed.set("0");
         }

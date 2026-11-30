@@ -20,16 +20,16 @@ public class Issue144PromotedCollReadService {
         this.issue144PromotedCollReadMapper = issue144PromotedCollReadMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
     // Source: pkg_coll_read.prc_fill (PROCEDURE) — issue_144_promoted_coll_read.sql:17-21
     public void prcFill(AtomicReference<Map<String, Object>> pArr, String pTag) {
-        pArr.set(null);
         // CALL p_arr(...)
         // CALL p_arr(...)
     }

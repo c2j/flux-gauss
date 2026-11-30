@@ -17,6 +17,29 @@ public class Issue72bMathStringArgsService {
     public Issue72bMathStringArgsService(Issue72bMathStringArgsMapper issue72bMathStringArgsMapper) {
         this.issue72bMathStringArgsMapper = issue72bMathStringArgsMapper;
     }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }
+    private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }
+
+    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
     // Source: pkg_issue72b.prc_math_wall (PROCEDURE) — issue_72b_math_string_args.sql:7-16
     public void prcMathWall(AtomicReference<String> pOSucceed) {
         String vFlag = null;
@@ -24,8 +47,8 @@ public class Issue72bMathStringArgsService {
         Long vRnd = 0L;
         pOSucceed.set(null);
         vFlag = "-5";
-        vAbs = (long) (Math.abs(vFlag));
-        vRnd = (long) (Math.round(vFlag));
+        vAbs = _toLong(_dUnary(_toDouble(vFlag), v -> Math.abs(v)));
+        vRnd = _toLong(_dRound(_toDouble(vFlag), 0.0));
         pOSucceed.set("0");
     }
 }

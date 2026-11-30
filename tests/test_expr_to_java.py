@@ -223,7 +223,7 @@ class TestExprToJavaFunctionCall:
         result = fg._expr_to_java(
             {"FunctionCall": {"name": ["mod"], "args": [{"ColumnRef": ["x"]}, {"Literal": {"Integer": 2}}]}}, proc,
         )
-        assert "%" in result
+        assert "_dMod(" in result
 
     def test_sqrt(self, proc):
         result = fg._expr_to_java(
@@ -432,12 +432,12 @@ class TestBoxedNumCompare:
             " && !java.util.Objects.equals(vFlag, 1L))")
 
     def test_double_and_float_vars_keep_compareto_path(self):
-        # Intentional divergence from Rust: Double/Float stay on
-        # compareTo/Double.compare because Objects.equals breaks
-        # -0.0 == 0.0 (SQL treats them equal, Double.equals does not).
+        # R2-P6: Double/Float compares route through `_sqlNumEq3`, whose
+        # `_sqlToBd` uses BigDecimal.valueOf + compareTo — still correct for
+        # -0.0 == 0.0 (compareTo ignores zero sign/scale) and NULL-safe.
         proc = self._proc_with(v_dbl="Double", v_flt="Float")
-        assert self._eq("v_dbl", 0, proc) == "Double.compare(vDbl, Double.valueOf(0)) == 0"
-        assert self._eq("v_flt", 0, proc) == "vFlt == Float.valueOf(0)"
+        assert self._eq("v_dbl", 0, proc) == "_sqlNumEq3(vDbl, 0)"
+        assert self._eq("v_flt", 0, proc) == "_sqlNumEq3(vFlt, 0)"
 
     def test_literal_on_left(self):
         proc = self._proc_with(v_flag="Long")
@@ -525,7 +525,7 @@ class TestExprToJavaNoProcContext:
             "right": {"Literal": {"Integer": 2}},
         }}
         result = fg._expr_to_java(expr, None)
-        assert result == "1 + 2"
+        assert result == "_dAdd(_toDouble(1), _toDouble(2))"
 
     def test_binary_op_concat_no_proc(self):
         expr = {"BinaryOp": {

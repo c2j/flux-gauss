@@ -21,7 +21,7 @@ public class Issue41TypeSystemService {
         this.issue41TypeSystemMapper = issue41TypeSystemMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
@@ -30,6 +30,11 @@ public class Issue41TypeSystemService {
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return new java.math.BigDecimal(_s);
     }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
     // Source: pkg_issue41_types.proc_transfer (PROCEDURE) — issue_41_type_system.sql:64-112
     @Transactional
     public void procTransfer(Long pFromAccount, Long pToAccount, java.math.BigDecimal pAmount, java.sql.Date pTransferDate, Boolean pIsUrgent, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
@@ -46,11 +51,11 @@ public class Issue41TypeSystemService {
         if (pIsUrgent) {
             pStatus.set("URGENT TRANSFER");
         }
-        vFromBalance = vFromBalance.subtract(pAmount);
+        vFromBalance = _toBigDecimal(_bdSub(vFromBalance, pAmount));
         _sqlRowCount = issue41TypeSystemMapper.updateTIssue41Account(pFromAccount, pToAccount, pAmount, pTransferDate, pIsUrgent, vFromBalance);
         vToBalance = _toBigDecimal(issue41TypeSystemMapper.selectTIssue41Account_1(pFromAccount, pToAccount, pAmount, pTransferDate, pIsUrgent));
         if (vToBalance == null) vToBalance = java.math.BigDecimal.ZERO;
-        vToBalance = vToBalance.add(pAmount);
+        vToBalance = _toBigDecimal(_bdAdd(vToBalance, pAmount));
         _sqlRowCount = issue41TypeSystemMapper.updateTIssue41Account_1(pFromAccount, pToAccount, pAmount, pTransferDate, pIsUrgent, vToBalance);
         pNewBalance.set(_toBigDecimal(vFromBalance));
         pStatus.set("TRANSFER COMPLETE");
@@ -72,7 +77,7 @@ public class Issue41TypeSystemService {
             if (vBalance.compareTo(pAmount) < 0) {
                 throw new BusinessException("RAISE None");
             }
-            vBalance = vBalance.subtract(pAmount);
+            vBalance = _toBigDecimal(_bdSub(vBalance, pAmount));
             _sqlRowCount = issue41TypeSystemMapper.updateTIssue41Account_2(pAccountId, pAmount, vBalance);
             pNewBalance.set(_toBigDecimal(vBalance));
             pStatus.set("WITHDRAWAL SUCCESS");

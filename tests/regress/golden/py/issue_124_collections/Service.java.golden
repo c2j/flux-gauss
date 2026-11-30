@@ -20,9 +20,24 @@ public class Issue124CollectionsService {
         this.issue124CollectionsMapper = issue124CollectionsMapper;
     }
 
-    private Long _toLong(Object v) {
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
@@ -65,6 +80,6 @@ public class Issue124CollectionsService {
         // CALL v_nums(...)
         // CALL v_rectab(...)
         // CALL v_rectab(...)
-        vCnt = (vNums.get(String.valueOf(vI + 1)) != null ? (vNums.get(String.valueOf(vI + 1)) instanceof Number ? ((Number) (vNums.get(String.valueOf(vI + 1)))).longValue() : java.util.Objects.requireNonNullElse(_toLong(vNums.get(String.valueOf(vI + 1))), 0L)) : 0L);
+        vCnt = (vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1)))) != null ? (vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1)))) instanceof Number ? ((Number) (vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1)))))).longValue() : java.util.Objects.requireNonNullElse(_toLong(vNums.get(String.valueOf(_dAdd(_toDouble(vI), _toDouble(1))))), 0L)) : 0L);
     }
 }

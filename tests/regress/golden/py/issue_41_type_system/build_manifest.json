@@ -3,9 +3,9 @@
   "fixture": "issue_41_type_system.sql",
   "package_name": "issue_41_type_system",
   "files": {
-    "Service.java": "31e5de1b5243d7b1",
+    "Service.java": "f8f3c4662c791db0",
     "Mapper.java": "db925a5f8e358641",
     "Mapper.xml": "a1281756bc2fe987",
-    "ServiceTest.java": "d71e646bf0a24ddf"
+    "ServiceTest.java": "362182dd392ba873"
   }
 }

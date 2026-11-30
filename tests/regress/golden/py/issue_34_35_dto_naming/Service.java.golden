@@ -19,7 +19,7 @@ public class Issue3435DtoNamingService {
         this.issue3435DtoNamingMapper = issue3435DtoNamingMapper;
     }
 
-    private java.math.BigDecimal _toBigDecimal(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
@@ -29,21 +29,28 @@ public class Issue3435DtoNamingService {
         return new java.math.BigDecimal(_s);
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);
     }
 
-    private Integer _toInteger(Object v) {
+    private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Integer.parseInt(_s);
     }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
     // Source: pkg_issue34_order.proc_create_order (PROCEDURE) — issue_34_35_dto_naming.sql:71-114
     @Transactional
     public void procCreateOrder(String pCustomerName, String pProductCode, Integer pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<java.math.BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {
@@ -55,7 +62,7 @@ public class Issue3435DtoNamingService {
             pTotalAmount.set(null);
             pStatusMsg.set(null);
             vOrderId = String.valueOf(issue3435DtoNamingMapper.selectTIssue34OrderMaxOrderId(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy));
-            vAmount = java.math.BigDecimal.valueOf(pQuantity).multiply(pUnitPrice);
+            vAmount = _bdMul(_toBigDecimal(pQuantity), pUnitPrice);
             _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34Order(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, vOrderId, vAmount);
             _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34OrderLog(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, vOrderId);
             pOrderId.set(_toLong(vOrderId));

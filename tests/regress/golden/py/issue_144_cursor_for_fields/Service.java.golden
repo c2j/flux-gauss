@@ -18,6 +18,29 @@ public class Issue144CursorForFieldsService {
     public Issue144CursorForFieldsService(Issue144CursorForFieldsMapper issue144CursorForFieldsMapper) {
         this.issue144CursorForFieldsMapper = issue144CursorForFieldsMapper;
     }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_issue144cf.prc_cursor_fields (PROCEDURE) — issue_144_cursor_for_fields.sql:22-42
     public void prcCursorFields(String pInFundCode) {
         String vCapDate = null;
@@ -32,7 +55,7 @@ public class Issue144CursorForFieldsService {
                 vCapDate = String.valueOf(rDate.get("cap_date"));
                 vDqDate = String.valueOf(rDate.get("withdrawal_date"));
             }
-            vCnt = vCnt + 1;
+            vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(1)));
         }
     }
 }

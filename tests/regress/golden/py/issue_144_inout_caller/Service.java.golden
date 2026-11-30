@@ -17,12 +17,33 @@ public class Issue144InoutCallerService {
     public Issue144InoutCallerService(Issue144InoutCallerMapper issue144InoutCallerMapper) {
         this.issue144InoutCallerMapper = issue144InoutCallerMapper;
     }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_inout_callee.prc_set (PROCEDURE) — issue_144_inout_caller.sql:14-18
     public void prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum) {
-        pOMsg.set(null);
-        pONum.set(null);
         pOMsg.set("set-" + pIId);
-        pONum.set(((Number) (pIId * 10)).longValue());
+        pONum.set(_toLong(_dMul(_toDouble(pIId), _toDouble(10))));
     }
 
     // Source: pkg_inout_caller.prc_drive (PROCEDURE) — issue_144_inout_caller.sql:28-41

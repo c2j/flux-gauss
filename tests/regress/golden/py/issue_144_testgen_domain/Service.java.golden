@@ -20,11 +20,11 @@ public class Issue144TestgenDomainService {
         this.issue144TestgenDomainMapper = issue144TestgenDomainMapper;
     }
 
-    private String _substr(String str, Object pos) {
+    private static String _substr(String str, Object pos) {
         return _substr(str, pos, str.length());
     }
 
-    private String _substr(String str, Object pos, Object len) {
+    private static String _substr(String str, Object pos, Object len) {
         if (str == null) str = "";
         int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));
         int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));
@@ -34,15 +34,16 @@ public class Issue144TestgenDomainService {
         return str.substring(start, end);
     }
 
-    private String _oracleStrReplace(Object a0, Object a1, Object a2) {
+    private static String _oracleStrReplace(Object a0, Object a1, Object a2) {
         // Oracle REPLACE：任一实参 NULL → 结果 NULL（String.replace 对 null 抛 NPE）
         if (a0 == null || a1 == null || a2 == null) return null;
         return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));
     }
 
-    private Long _toLong(Object v) {
+    private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         return Long.parseLong(_s);

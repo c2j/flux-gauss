@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_mapper_arg_fields.sql",
+  "package_name": "issue_144_mapper_arg_fields",
+  "files": {
+    "Service.java": "50b312b6a767e38b",
+    "Mapper.java": "b9367421fa4693d9",
+    "Mapper.xml": "dcde63f87cca9f62",
+    "ServiceTest.java": "828c5d45c42a88a8"
+  }
+}

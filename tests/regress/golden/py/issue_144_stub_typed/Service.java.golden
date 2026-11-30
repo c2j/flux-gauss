@@ -19,6 +19,29 @@ public class Issue144StubTypedService {
     public Issue144StubTypedService(Issue144StubTypedMapper issue144StubTypedMapper) {
         this.issue144StubTypedMapper = issue144StubTypedMapper;
     }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: issue_144_stub_typed.helper_map (PROCEDURE) — issue_144_stub_typed.sql:17-20
     public void helperMap(String pA, AtomicReference<Map<String, Object>> pM) {
         pM.set(null);
@@ -28,7 +51,7 @@ public class Issue144StubTypedService {
     // Source: issue_144_stub_typed.helper_num (PROCEDURE) — issue_144_stub_typed.sql:22-25
     public void helperNum(Long pN, AtomicReference<Long> pOut) {
         pOut.set(null);
-        pOut.set(((Number) (pN * 2)).longValue());
+        pOut.set(_toLong(_dMul(_toDouble(pN), _toDouble(2))));
     }
 
     // Source: issue_144_stub_typed.helper_str (PROCEDURE) — issue_144_stub_typed.sql:27-30

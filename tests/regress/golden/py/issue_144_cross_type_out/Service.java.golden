@@ -1,0 +1,54 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144CrossTypeOutMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144CrossTypeOutService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144CrossTypeOutService.class);
+
+    private final Issue144CrossTypeOutMapper issue144CrossTypeOutMapper;
+
+    public Issue144CrossTypeOutService(Issue144CrossTypeOutMapper issue144CrossTypeOutMapper) {
+        this.issue144CrossTypeOutMapper = issue144CrossTypeOutMapper;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    // Source: pkg_cross_callee.prc_take (PROCEDURE) — issue_144_cross_type_out.sql:16-19
+    public void prcTake(AtomicReference<Long> pV) {
+        pV.set(_toLong(_dAdd(_toDouble(((Number) (pV.get() != null ? pV.get() : 0L)).longValue()), _toDouble(1))));
+    }
+
+    // Source: pkg_cross_caller.prc_drive (PROCEDURE) — issue_144_cross_type_out.sql:29-37
+    public void prcDrive(AtomicReference<Integer> pSrc, AtomicReference<Integer> pDst) {
+        pDst.set(null);
+        // CALL pkg_cross_callee.prc_take(...)
+        // CALL pkg_cross_callee.prc_take(...)
+    }
+}

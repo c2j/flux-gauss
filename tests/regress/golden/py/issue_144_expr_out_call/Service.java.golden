@@ -17,17 +17,38 @@ public class Issue144ExprOutCallService {
     public Issue144ExprOutCallService(Issue144ExprOutCallMapper issue144ExprOutCallMapper) {
         this.issue144ExprOutCallMapper = issue144ExprOutCallMapper;
     }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_expr_helper.bump (FUNCTION) — issue_144_expr_out_call.sql:16-20
     public Long bump(AtomicReference<Long> pX) {
-        pX.set(null);
-        pX.set(((Number) ((((Number) (pX.get() != null ? pX.get() : 0L)).longValue()) + (1))).longValue());
+        pX.set(_toLong(_dAdd(_toDouble(((Number) (pX.get() != null ? pX.get() : 0L)).longValue()), _toDouble(1))));
         return pX.get();
     }
 
     // Source: pkg_expr_helper.wrap (FUNCTION) — issue_144_expr_out_call.sql:22-26
     public Long wrap(Long pA, AtomicReference<Long> pB) {
-        pB.set(null);
-        pB.set(((Number) (pA * 2)).longValue());
+        pB.set(_toLong(_dMul(_toDouble(pA), _toDouble(2))));
         return pB.get();
     }
 
@@ -47,6 +68,6 @@ public class Issue144ExprOutCallService {
     public Long fncRet(Long pN) {
         Long vOut = 0L;
         vOut = Long.valueOf(0);
-        return /* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:fnc_ret */ null + pN;
+        return _toLong(_dAdd(_toDouble(/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:fnc_ret */ null), _toDouble(pN)));
     }
 }
