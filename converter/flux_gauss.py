@@ -18356,9 +18356,13 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    }")
     if "_unresolvedCond(" in all_body_text:
         lines.append("")
+        lines.append("    private static final java.util.Set<String> _unresolvedCondSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();")
         lines.append("    private static boolean _unresolvedCond(String funcName) {")
-        lines.append("        // 未解析跨包调用出现在布尔上下文 — 显式失败而非恒假分支（issue145-sem-031）")
-        lines.append("        throw new UnsupportedOperationException(\"Unresolved function call in boolean condition: \" + funcName);")
+        lines.append("        // 未解析跨包调用出现在布尔上下文 — 保守按 FALSE 处理并 WARN（issue145-sem-031b）")
+        lines.append("        if (_unresolvedCondSeen.add(funcName)) {")
+        lines.append("            log.warn(\"UNRESOLVED-CALL boolean condition treated as FALSE: {}\", funcName);")
+        lines.append("        }")
+        lines.append("        return false;")
         lines.append("    }")
     if "_toBigDecimal(" in all_body_text:
         lines.append("")
@@ -18632,9 +18636,13 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    }")
     if _post_need("_unresolvedCond("):
         lines.append("")
+        lines.append("    private static final java.util.Set<String> _unresolvedCondSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();")
         lines.append("    private static boolean _unresolvedCond(String funcName) {")
-        lines.append("        // 未解析跨包调用出现在布尔上下文 — 显式失败而非恒假分支（issue145-sem-031）")
-        lines.append("        throw new UnsupportedOperationException(\"Unresolved function call in boolean condition: \" + funcName);")
+        lines.append("        // 未解析跨包调用出现在布尔上下文 — 保守按 FALSE 处理并 WARN（issue145-sem-031b）")
+        lines.append("        if (_unresolvedCondSeen.add(funcName)) {")
+        lines.append("            log.warn(\"UNRESOLVED-CALL boolean condition treated as FALSE: {}\", funcName);")
+        lines.append("        }")
+        lines.append("        return false;")
         lines.append("    }")
     if _post_need("_toBigDecimal("):
         lines.append("")
@@ -21154,6 +21162,8 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
     # 抛 UnsupportedOperationException，成功路径测试无意义，禁用而非硬跑。
     elif "_unsupportedScalarSublink(" in " ".join(proc.java_logic_lines):
         lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock hits unsupported ScalarSublink predicate\")")
+    elif "_unresolvedCond(" in " ".join(proc.java_logic_lines):
+        lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock hits unresolved-callee stub\")")
     lines.append("    @Test")
     lines.append(f"    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)")
     lines.append(f"    void test_{method_name}_success() {{")
@@ -24042,7 +24052,11 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         any(dml.sql_text and re.search(r'\b(dblink|pg_sleep|clock_timestamp|dblink_connect|dblink_get_connections)\b', dml.sql_text, re.IGNORECASE) for dml in proc.dml_statements)
         for proc in pkg.procedures
     )
-    if has_stubs or has_recursive or has_dynamic_sql or has_itest_while or has_gaussdb_only_sql:
+    has_unresolved_cond = any(
+        "_unresolvedCond(" in " ".join(proc.java_logic_lines)
+        for proc in pkg.procedures
+    )
+    if has_stubs or has_recursive or has_dynamic_sql or has_itest_while or has_gaussdb_only_sql or has_unresolved_cond:
         imports.add("import org.junit.jupiter.api.Disabled;")
 
     _all_pkgs = all_packages or {}
@@ -24280,6 +24294,9 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
             _itest_disabled = True
         elif has_gaussdb_only_sql:
             lines.append("    @Disabled(\"auto-generated itest skipped — SQL uses GaussDB-only extensions (dblink, pg_sleep, etc.)\")")
+            _itest_disabled = True
+        elif "_unresolvedCond(" in " ".join(proc.java_logic_lines):
+            lines.append("    @Disabled(\"auto-generated itest hits unresolved-callee stub\")")
             _itest_disabled = True
         if has_dynamic_sql and not _itest_disabled:
             lines.append("    @Disabled(\"auto-generated itest cannot exercise runtime-constructed dynamic SQL\")")

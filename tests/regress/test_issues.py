@@ -1998,9 +1998,10 @@ class TestIssue145Sem:
        entry lands on the state covering the loop body.
     2) %ROWTYPE cursor rows: the mapper returns a flat column map, so the
        row carrier must bind `_row` directly — no `r_get_*` nested unwrap.
-    3) Unresolved cross-package calls in boolean context must fail loudly
-       (`_unresolvedCond`) instead of degrading to a constant-false branch;
-       active DML must still reach the mapper. Searched CASE statements
+    3) Unresolved cross-package calls in boolean context must emit the
+       conservative `_unresolvedCond` stub (WARN once + return false, never
+       throw) instead of a constant-false branch; active DML must still
+       reach the mapper. Searched CASE statements
        (`CASE WHEN <predicate>`) must test the predicate, not compare a
        null operand (constant-false `Objects.equals(null, ...)`)."""
 
@@ -2030,15 +2031,25 @@ class TestIssue145Sem:
         assert '_row.get("r_get' not in svc
         assert 'rGetData.get("a")' in svc
 
-    def test_unresolved_call_fails_loudly(self, tmp_path):
-        svc = self._svc(tmp_path)
+    def test_unresolved_call_warns_and_defaults_false(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031"))
         assert '_unresolvedCond("fnc_missing")' in svc, (
             f"unresolved call in boolean context must emit _unresolvedCond, got:\n{svc[:2500]}"
         )
         assert "private static boolean _unresolvedCond" in svc
+        # issue145-sem-031b: conservative stub — WARN once + return false, never throw
+        assert "UNRESOLVED-CALL boolean condition treated as FALSE" in svc
+        assert "return false;" in svc
+        assert "Unresolved function call in boolean condition" not in svc
         assert "Objects.equals(null" not in svc
         # the active DML inside the IF branch still reaches the mapper
         assert "updatePrcUnresolvedCond" in svc or "UPDATE" in svc or "Mapper" in svc
+        # generated unit test must be marked Disabled (unresolved-callee)
+        test_src = _read_generated(out_dir, _test_path(out_dir, "Sem031"))
+        assert "unresolved-callee" in test_src, (
+            f"unresolved-callee stub must mark the generated test @Disabled, got:\n{test_src[:1500]}"
+        )
 
     def test_searched_case_uses_predicate(self, tmp_path):
         svc = self._svc(tmp_path)

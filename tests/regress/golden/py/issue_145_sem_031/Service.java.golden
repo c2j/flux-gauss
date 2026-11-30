@@ -22,9 +22,13 @@ public class Issue145Sem031Service {
         this.issue145Sem031Mapper = issue145Sem031Mapper;
     }
 
+    private static final java.util.Set<String> _unresolvedCondSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static boolean _unresolvedCond(String funcName) {
-        // 未解析跨包调用出现在布尔上下文 — 显式失败而非恒假分支（issue145-sem-031）
-        throw new UnsupportedOperationException("Unresolved function call in boolean condition: " + funcName);
+        // 未解析跨包调用出现在布尔上下文 — 保守按 FALSE 处理并 WARN（issue145-sem-031b）
+        if (_unresolvedCondSeen.add(funcName)) {
+            log.warn("UNRESOLVED-CALL boolean condition treated as FALSE: {}", funcName);
+        }
+        return false;
     }
     // Source: pkg_sem031.prc_goto_row (PROCEDURE) — issue_145_sem_031.sql:13-42
     public void prcGotoRow(String pIDate, AtomicReference<String> pOSucceed) {
