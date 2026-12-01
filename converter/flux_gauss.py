@@ -4796,6 +4796,7 @@ def _process_get_diagnostics(stmt_data: dict, proc: ProcedureInfo):
         var_java = snake_to_camel(var_name)
 
         if diag_item == "RowCount":
+            proc._needs_rowcount_var = True
             var_type = proc.local_vars.get(var_name, "Integer")
             if var_type == "int":
                 proc.java_logic_lines.append(f"{var_java} = _sqlRowCount;")
@@ -10968,6 +10969,23 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                         _dc.sql_fragment = re.sub(rf'\${_k}(?!\d)', _uph, _dc.sql_fragment)
                 if _marks:
                     _bind_off += max(_marks)
+            # #152：片段内的 ${vFuncExprN}（集合元素动态列名）若与基础模板
+            # 已有占位符携带相同的 Java 取值表达式，则别名复用基础占位符
+            # —— 不新增 mapper 参数（新增会触发局部变量声明回滚检查），
+            # 片段谓词因此可以合法落进 <if> 而非被静默丢弃。
+            _dot_map = getattr(proc, "_dot_access_exprs", {}) or {}
+            _base_used = set(re.findall(r'\$\{(\w+)\}', sql_text))
+            for _dc in dynamic_conditions:
+                def _alias_ph(m):
+                    _name = m.group(1)
+                    _expr = _dot_map.get(_name)
+                    if _expr is None or _name in _base_used:
+                        return m.group(0)
+                    for _b in _base_used:
+                        if _dot_map.get(_b) == _expr:
+                            return "${" + _b + "}"
+                    return m.group(0)
+                _dc.sql_fragment = re.sub(r'\$\{(\w+)\}', _alias_ph, _dc.sql_fragment)
             _dc_refs = set()
             for dc in dynamic_conditions:
                 _dc_refs.update(re.findall(r'[#\$]\{(\w+)', dc.sql_fragment))
@@ -18052,6 +18070,11 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
         formatted_base = "\n".join(f"    {line}" for line in base_sql.split("\n")) if base_sql else ""
 
         local_var_names = {snake_to_camel(v) for v in proc.local_vars}
+        # #152：标识符位置集合元素访问的 ${vFuncExprN} 占位符是 dot-access
+        # 实参（proc._dot_access_exprs 携带等价 Java 表达式、mapper 调用
+        # 已携带该参数），不是越界局部变量引用 —— 不参与拒绝判定。
+        _dot_access_names = set(getattr(proc, "_dot_access_exprs", {}).keys())
+
         def _is_valid_condition(dc):
             frag = dc.sql_fragment.strip()
             if frag == "," or frag == ", ":
@@ -18059,6 +18082,8 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
             if re.search(r'\$\d+', frag):
                 return False
             for lv in local_var_names:
+                if lv in _dot_access_names:
+                    continue
                 if re.search(rf'#\{{{lv}\b', frag) or re.search(rf'\$\{{{lv}\b', frag):
                     return False
             return True
