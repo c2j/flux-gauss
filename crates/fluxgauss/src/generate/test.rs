@@ -475,13 +475,34 @@ fn extract_mock_fields_from_sql(sql_text: &str) -> Vec<(String, String)> {
 /// Python `_key_cast`/`_extra_keys`/`_tmpl_value` 对偶 — `_rowTmpl` 模板：
 /// 扫 java_logic_lines 的 `.get("k")`/`.getOrDefault("k")` 键（保序），
 /// 以及 `(Type) x.get("k")` 强转决定值类型。
-fn extract_row_template_keys(pkg: &PackageInfo) -> (Vec<String>, std::collections::HashMap<String, String>) {
+fn extract_row_template_keys(
+    pkg: &PackageInfo,
+) -> (Vec<String>, std::collections::HashMap<String, String>, std::collections::HashMap<String, String>) {
     let cast_re = regex::Regex::new(
-        r#"\((Map<String, ?Object>|String|java\.sql\.Timestamp|java\.sql\.Date|Number)\)\s*\(?\s*[\w.]+\.get(?:OrDefault)?\("(\w+)""#,
+        r#"\((Map<String, ?Object>|String|java\.sql\.Timestamp|java\.sql\.Date|java\.util\.List|Number)\)\s*\(?\s*[\w.]+\.get(?:OrDefault)?\("(\w+)""#,
     )
     .unwrap();
     let get_re = regex::Regex::new(r#"\.get(?:OrDefault)?\("(\w+)""#).unwrap();
     let mut key_cast: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // Demo mvn 0F/0E: guard comparisons `Objects.equals(vX, "LIT")` decide
+    // whether the success path is reachable — the row template must use the
+    // compared literal for the backing map key (snake_case of the var).
+    let eq_re = regex::Regex::new(r#"Objects\.equals\(\s*([\w.]+)\s*,\s*"([^"]*)"\s*\)"#).unwrap();
+    let mut key_literal: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let var_snake = |var: &str| -> String {
+        let mut out = String::new();
+        for (i, ch) in var.chars().enumerate() {
+            if ch.is_uppercase() {
+                if i > 0 {
+                    out.push('_');
+                }
+                out.extend(ch.to_lowercase());
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    };
     let mut extra_keys: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for p in &pkg.procedures {
@@ -489,6 +510,11 @@ fn extract_row_template_keys(pkg: &PackageInfo) -> (Vec<String>, std::collection
             for m in cast_re.captures_iter(line) {
                 let k = m[2].to_string();
                 key_cast.entry(k).or_insert_with(|| m[1].to_string());
+            }
+            for m in eq_re.captures_iter(line) {
+                let whole = m[1].to_string();
+                let var = whole.rsplit('.').next_back().unwrap_or(&whole).trim().to_string();
+                key_literal.entry(var_snake(&var)).or_insert_with(|| m[2].to_string());
             }
             for m in get_re.captures_iter(line) {
                 let k = m[1].to_string();
@@ -498,12 +524,21 @@ fn extract_row_template_keys(pkg: &PackageInfo) -> (Vec<String>, std::collection
             }
         }
     }
-    (extra_keys, key_cast)
+    (extra_keys, key_cast, key_literal)
 }
 
-fn row_tmpl_value(key: &str, key_cast: &std::collections::HashMap<String, String>) -> String {
+fn row_tmpl_value(
+    key: &str,
+    key_cast: &std::collections::HashMap<String, String>,
+    key_literal: &std::collections::HashMap<String, String>,
+) -> String {
+    // Guard literal first: keeps `Objects.equals` success branches reachable.
+    if let Some(lit) = key_literal.get(key) {
+        return format!("\"{}\"", escape_java_string(lit));
+    }
     match key_cast.get(key).map(String::as_str) {
         Some(c) if c.contains("Map") => "new java.util.HashMap<String,Object>()".to_string(),
+        Some(c) if c.contains("List") => "java.util.List.of(\"1\")".to_string(),
         Some("String") => "\"1\"".to_string(),
         Some(c) if c.contains("Timestamp") => "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")".to_string(),
         Some(c) if c.contains("Date") => "java.sql.Date.valueOf(\"2024-01-01\")".to_string(),
@@ -727,10 +762,12 @@ fn mock_cross_service_calls(pkg: &PackageInfo, sorted_injections: &[(&String, &S
 fn mock_all_mapper_methods(mapper_name: &str, pkg: &PackageInfo) -> Vec<String> {
     // Python `_mock_all_mapper_methods` 对偶：先发 `_rowTmpl` 模板行
     // （extra .get("k") 键 + 强转感知值），再逐 DML 发 when() mock。
-    let (extra_keys, key_cast) = extract_row_template_keys(pkg);
+    let (extra_keys, key_cast, key_literal) = extract_row_template_keys(pkg);
     let tmpl_puts: Vec<String> = extra_keys
         .iter()
-        .map(|k| format!("_rowTmpl.put(\"{}\", {});", escape_java_string(k), row_tmpl_value(k, &key_cast)))
+        .map(|k| {
+            format!("_rowTmpl.put(\"{}\", {});", escape_java_string(k), row_tmpl_value(k, &key_cast, &key_literal))
+        })
         .collect();
     let mut lines = vec![format!(
         "        var _rowTmpl = new java.util.HashMap<String,Object>();{}",
