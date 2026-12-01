@@ -32,8 +32,8 @@ class Issue145Sem031cEServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue145Sem031cEMapper.insertSem031cELog(any())).thenReturn(1);
         service.prcSem031cERoot(pIDate, pOSucceed);
-        assertNotNull(pOSucceed.get());
         verify(issue145Sem031cEMapper, atLeast(0)).insertSem031cELog(any());
+        assertNotNull(pOSucceed.get());
     }
 
     @Test

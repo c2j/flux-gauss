@@ -44,7 +44,7 @@ public class Issue60InstrCaseWhenService {
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }
     // Source: pkg_issue60_instr.proc_case_instr_when_zero (PROCEDURE) — issue_60_instr_case_when.sql:20-45
     public void procCaseInstrWhenZero(String pFileName, AtomicReference<String> pResult) {
         String vFileName = null;

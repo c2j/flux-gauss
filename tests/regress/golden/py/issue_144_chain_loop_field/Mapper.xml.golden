@@ -13,7 +13,7 @@
 
     <!-- Source: issue_144_chain_loop_field.sql:58-58 — pkg_issue144cols.prc_move_cols.insertPrcMoveCols -->
     <insert id="insertPrcMoveCols">
-        insert into ${vTargetTable} (${vColumns}) select ${vColumns} from ${vSourceTable} where INST_NUM = #{pIInstNum, jdbcType=NUMERIC, javaType=Long} AND INST_DATA_DATE = ' AND '::#{pIDataDate, jdbcType=VARCHAR, javaType=String} || #{vDiffColumn, jdbcType=VARCHAR, javaType=String} || '= '' || #{vDiffValue, jdbcType=VARCHAR, javaType=String} || '''
+        insert into __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name vTargetTable */ (${vColumns}) select ${vColumns} from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name vSourceTable */ where INST_NUM = #{pIInstNum, jdbcType=NUMERIC, javaType=Long} AND INST_DATA_DATE = ' AND '::#{pIDataDate, jdbcType=VARCHAR, javaType=String} || #{vDiffColumn, jdbcType=VARCHAR, javaType=String} || '= '' || #{vDiffValue, jdbcType=VARCHAR, javaType=String} || '''
     </insert>
 
 </mapper>

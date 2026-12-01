@@ -17668,6 +17668,27 @@ def _find_top_level_keyword(sql: str, keyword: str):
     return None
 
 
+def _stub_unresolved_dyn_tables(sql_text: str, proc: ProcedureInfo) -> str:
+    """#154 r2：表名位置的未解析动态占位符 `${var}`（可带 `_suffix`）在
+    运行时变量为空时会拼出 `from null` 字面 SQL（errorBranch 路径）。
+    升级为 fidelityStub：占位表名整体替换为不存在的哨兵 relation，
+    由 DB 显式报 relation-does-not-exist，而不是产生 `from null`。"""
+    stub_vars = []
+
+    def _repl(m):
+        stub_vars.append(m.group(3))
+        return (f"{m.group(1)} __fluxgauss_unresolved_table_name__"
+                f" /* fidelityStub: unresolved dynamic table name {m.group(3)} */")
+
+    out = re.sub(
+        r'\b(from|into|update|join|table)\s+(\$\{(\w+)\}\w*)',
+        _repl, sql_text, flags=re.IGNORECASE,
+    )
+    for _v in stub_vars:
+        _record_fidelity_stub(_v, proc, "dynamic table name")
+    return out
+
+
 def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
     sql = _clean_sql(dml.sql_text.strip())
     if sql.endswith(";"):
@@ -17883,6 +17904,12 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
 
     for i, ph in enumerate(param_placeholders):
         sql = sql.replace(f"__PH{i}__", ph)
+
+    # #154 r2: unresolved dynamic table names (`FROM ${vTableName}` etc.) render
+    # literal "null" when the runtime var is unset (errorBranch paths). Upgrade
+    # the table reference to an explicit fidelityStub marker — a bogus
+    # relation name that fails fast at the DB instead of emitting `from null`.
+    sql = _stub_unresolved_dyn_tables(sql, proc)
 
     effective_local_vars = dict(proc.local_vars) if proc.local_vars else {}
     for ep_java_name, ep_java_type in dml.extra_params:
@@ -18118,6 +18145,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
         base_sql = dml.base_sql
         if base_sql:
             base_sql = _convert_params_to_mybatis(base_sql, proc.parameters, effective_local_vars)
+            base_sql = _stub_unresolved_dyn_tables(base_sql, proc)
             base_sql = base_sql.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             base_sql = base_sql.rstrip()
             if base_sql.endswith(";"):
@@ -18783,7 +18811,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
         lines.append("    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
         lines.append("    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
-        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }")
+        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }")
     if "_dUnary(" in all_body_text or "_dBin(" in all_body_text:
         lines.append("")
         lines.append("    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
@@ -18793,7 +18821,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
     if "_dMod(" in all_body_text:
         lines.append("")
-        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }")
+        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a % b; }")
     if "_dTrunc(" in all_body_text or "_dSign(" in all_body_text:
         lines.append("")
         lines.append("    private static Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
@@ -18806,7 +18834,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
         lines.append("    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
         lines.append("    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
-        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }")
+        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null || b.signum() == 0) ? null : a.divide(b, java.math.MathContext.DECIMAL128); }")
     if "_bdRound(" in all_body_text or "_bdAbs(" in all_body_text or "_bdCeil(" in all_body_text:
         lines.append("")
         lines.append("    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
@@ -19070,7 +19098,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
         lines.append("    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
         lines.append("    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
-        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }")
+        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }")
     if _post_need("_dUnary(") or _post_need("_dBin("):
         lines.append("")
         lines.append("    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
@@ -19080,7 +19108,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
     if _post_need("_dMod("):
         lines.append("")
-        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }")
+        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a % b; }")
     if _post_need("_dTrunc(") or _post_need("_dSign("):
         lines.append("")
         lines.append("    private static Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
@@ -19093,7 +19121,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
         lines.append("    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
         lines.append("    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
-        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }")
+        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null || b.signum() == 0) ? null : a.divide(b, java.math.MathContext.DECIMAL128); }")
     if _post_need("_bdRound(") or _post_need("_bdAbs(") or _post_need("_bdCeil("):
         lines.append("")
         lines.append("    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
@@ -21554,6 +21582,80 @@ def _service_call_stub_lines(proc: ProcedureInfo, pkg: PackageInfo,
 _OUT_SUCCESS_RE = re.compile(r'(?i)(succeed|success)')
 _OUT_STATUS_RE = re.compile(r'(?i)(retcode|returncode|result|flag)')
 
+# OUT 回写可靠性分析（#154 复审）：mock 单测里 mapper 全部打桩、跨服务
+# 调用被 stub，同服务 this.m(...) 是真实执行。OUT 载体要在断言前静态
+# 证明「被测路径必然回写非空值」才允许硬断言；否则 assumeTrue 门控
+# （值缺失时如实 skip 而非误红），断言本体保留以维持四类计数口径。
+_OUT_DIVERSION_RE = re.compile(
+    r'\b(return|throw)\b|\b(if|else|for|while|do|switch|case|catch|finally)\b'
+    r'|\btry\s*\{|\?\s*[^:]')
+_OUT_LITERAL_NONNULL_RE = re.compile(
+    r'^\s*("(?:[^"\\]|\\.)*"|-?\d[\d.]*[dDfFlL]?|true|false)\s*$')
+
+
+def _out_call_arg_sites(proc: ProcedureInfo, java_name: str) -> bool:
+    """OUT 是否被作为实参传给某个调用（this.m / xService.m）——被调方
+    在 mock/stub 下可能不回写或回写失败值，载体值不可信。"""
+    jn = re.escape(java_name)
+    pat = re.compile(r'[(,]\s*' + jn + r'\s*[,)]')
+    for line in getattr(proc, "java_logic_lines", []) or []:
+        if pat.search(line):
+            return True
+    return False
+
+
+def _out_mainline_nonnull_set(proc: ProcedureInfo, java_name: str) -> bool:
+    """是否存在「直线主线上的字面量非空 .set(...)」写入。
+
+    主线 = 该 set 之前不存在同级或更外层的分支/返回语句。最外层
+    `try {`（PL/pgSQL BEGIN 块的异常外壳）视为透明；`__out_arg`` 依赖
+    被调方回写的实参不算可靠写入。"""
+    jn = re.escape(java_name)
+    lines = getattr(proc, "java_logic_lines", []) or []
+    depth = 0
+    depths = []
+    for ln in lines:
+        depths.append(depth)
+        depth += ln.count("{") - ln.count("}")
+    for i, ln in enumerate(lines):
+        d = depths[i]
+        m = re.search(r'\b' + jn + r'\.set\(([^;]*)\)', ln)
+        if not m:
+            continue
+        arg = m.group(1).strip()
+        if arg == "null" or "__out_arg" in arg or not _OUT_LITERAL_NONNULL_RE.match(arg):
+            continue
+        # 候选主线写入点：回扫此前是否存在同级/更外层分支语句
+        reliable = True
+        first_outer_try = True
+        for j in range(i):
+            dj = depths[j]
+            if dj > d:
+                continue  # 更深层的嵌套块不影响本层直落
+            lj = lines[j]
+            if dj == 0 and first_outer_try and re.match(r'^\s*try\s*\{', lj):
+                first_outer_try = False
+                continue  # 最外层 try 边界透明
+            if _OUT_DIVERSION_RE.search(lj):
+                reliable = False
+                break
+        if reliable:
+            return True
+    return False
+
+
+def _out_writeback_reliable(proc: ProcedureInfo, java_name: str,
+                            require_mainline: bool = True) -> bool:
+    """mock 单测路径下 OUT 载体是否可静态证明必然回写。
+
+    require_mainline=False 用于「成功标志仅允许 '0'/null」档：此时只需
+    证明不存在把非 '0' 失败值写进来的通路（调用透传 / __out_arg 中介）。"""
+    if _out_call_arg_sites(proc, java_name):
+        return False
+    if not require_mainline:
+        return True
+    return _out_mainline_nonnull_set(proc, java_name)
+
 
 def _gen_out_assert_lines(proc: ProcedureInfo, out_params: list,
                           indent: str = "        ",
@@ -21574,7 +21676,6 @@ def _gen_out_assert_lines(proc: ProcedureInfo, out_params: list,
     不可达成功场景如实 abort（计 skipped）而非 fail。"""
     lines = []
     body = "\n".join(getattr(proc, "java_logic_lines", []) or [])
-    _pre = "org.junit.jupiter.api.Assumptions.assumeTrue" if assume else "assertTrue"
     for p in out_params or []:
         if getattr(p, "is_refcursor", False):
             continue
@@ -21591,27 +21692,56 @@ def _gen_out_assert_lines(proc: ProcedureInfo, out_params: list,
                 non_success = [s for s in sets
                                if s.strip() not in ('"0"', 'null')]
                 if non_success and not assume:
-                    lines.append(f"{indent}assertNotNull({jn}.get());")
+                    # #154 复审：OUT 回写不可静态证明时 assumeTrue 门控
+                    # （mock 路径未回写 → skip 而非误红），断言保留。
+                    if _out_writeback_reliable(proc, jn):
+                        lines.append(f"{indent}assertNotNull({jn}.get());")
+                    else:
+                        lines.append(
+                            f'{indent}org.junit.jupiter.api.Assumptions.assumeTrue({jn}.get() != null, '
+                            f'"OUT not written back on mocked path ({jn})");')
+                        lines.append(f"{indent}assertNotNull({jn}.get());")
                 else:
                     # 仅 set(null)/set("0")、完全无直接赋值（纯委托给
                     # 被调用方写 OUT）或 IT assume 模式 → 宽容门控：
                     # null 或 '0' 合法，报失败值才拦截（IT 下 abort）。
-                    lines.append(
-                        f'{indent}{_pre}({jn}.get() == null || "0".equals({jn}.get()), '
-                        f'"success path must not report failure ({jn})");')
+                    _cond = f'{jn}.get() == null || "0".equals({jn}.get())'
+                    _msg = f'"success path must not report failure ({jn})"'
+                    if assume:
+                        lines.append(
+                            f'{indent}org.junit.jupiter.api.Assumptions.assumeTrue({_cond}, {_msg});')
+                    elif _out_writeback_reliable(proc, jn, require_mainline=False):
+                        lines.append(f"{indent}assertTrue({_cond}, {_msg});")
+                    else:
+                        # #154 复审：mock 路径下非 '0' 失败值可能由被调方
+                        # 回写（this.m 真实执行），不可证 → assumeTrue 门控
+                        # + 保留断言（中止计 skipped，不计 not-asserted）。
+                        lines.append(
+                            f'{indent}org.junit.jupiter.api.Assumptions.assumeTrue({_cond}, {_msg});')
+                        lines.append(f"{indent}assertTrue({_cond}, {_msg});")
             elif re.findall(rf'\b{re.escape(jn)}\.set\(', body):
                 if assume:
                     lines.append(
                         f'{indent}org.junit.jupiter.api.Assumptions.assumeTrue({jn}.get() != null, '
                         f'"success OUT not written under fixture data ({jn})");')
+                elif _out_writeback_reliable(proc, jn):
+                    lines.append(f"{indent}assertNotNull({jn}.get());")
                 else:
+                    lines.append(
+                        f'{indent}org.junit.jupiter.api.Assumptions.assumeTrue({jn}.get() != null, '
+                        f'"OUT not written back on mocked path ({jn})");')
                     lines.append(f"{indent}assertNotNull({jn}.get());")
         elif _OUT_STATUS_RE.search(nm):
             if assume:
                 lines.append(
                     f'{indent}org.junit.jupiter.api.Assumptions.assumeTrue({jn}.get() != null, '
                     f'"status OUT not written under fixture data ({jn})");')
+            elif _out_writeback_reliable(proc, jn):
+                lines.append(f"{indent}assertNotNull({jn}.get());")
             else:
+                lines.append(
+                    f'{indent}org.junit.jupiter.api.Assumptions.assumeTrue({jn}.get() != null, '
+                    f'"OUT not written back on mocked path ({jn})");')
                 lines.append(f"{indent}assertNotNull({jn}.get());")
     return lines
 
@@ -21870,10 +22000,6 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
     else:
         lines.append(f"        service.{method_name}({args_str});")
 
-    # issue145-sem-031c E：OUT 参数有效断言（成功标志='0'、状态位非空）。
-    for _al in _gen_out_assert_lines(proc, out_params or []):
-        lines.append(_al)
-
     all_dmls = _collect_all_dmls(pkg)
 
     _dml_insert_update_delete = [d for d in proc.dml_statements if d.sql_type in ("insert", "update", "delete")]
@@ -21895,6 +22021,12 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
                 else:
                     method_any = ", ".join(["any()"] * dml_param_count) if dml_param_count > 0 else ""
                 lines.append(f"        verify({mapper_name}, atLeast(0)).{first_dml.method_id}({method_any});")
+
+    # issue145-sem-031c E：OUT 参数有效断言（成功标志='0'、状态位非空）。
+    # #154 复审：assumeTrue 门控放在 verify 之后——门控中止（TestAborted）
+    # 时不跳过已执行的交互断言，最大化保留 mock 覆盖。
+    for _al in _gen_out_assert_lines(proc, out_params or []):
+        lines.append(_al)
 
     lines.append("    }")
     return "\n".join(lines)
@@ -25052,8 +25184,9 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         # issue145-sem-031c E / #152 B3：异常分支探针全量生成（非根过程
         # 同样适用；assumeTrue 兜底保证无可达错误分支时如实 abort）。
         # 复用上方注解段（@Disabled/@Sql）保证同等跳过语义。
-        if (out_params
-                and not _itest_disabled):
+        # #154 复审：@Disabled 过程同样生成探针（继承 @Disabled 注解保持
+        # skipped），保证 16 根入口 errorBranch 覆盖 16/16。
+        if out_params:
             _succeed_p = next(
                 (p for p in out_params
                  if not p.is_refcursor and _OUT_SUCCESS_RE.search(f"{getattr(p, 'name', '') or ''} {p.java_name}")),

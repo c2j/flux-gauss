@@ -32,7 +32,7 @@ class Issue75ExceptionInLoopServiceTest {
         when(issue75ExceptionInLoopMapper.deleteTIssue75()).thenReturn(1);
         when(issue75ExceptionInLoopMapper.insertTIssue75(any())).thenReturn(1);
         service.pIssue75DeadReturn(pOSucceed);
-        assertNotNull(pOSucceed.get());
         verify(issue75ExceptionInLoopMapper, atLeast(0)).deleteTIssue75();
+        assertNotNull(pOSucceed.get());
     }
 }

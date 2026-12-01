@@ -5,7 +5,7 @@
 
     <!-- Source: pkg_string_helper_coercion.sql:26-26 — string_helper_coercion.func_for_dynamic_to_json.selectFuncForDynamicToJson -->
     <select id="selectFuncForDynamicToJson" parameterType="string" resultType="java.util.LinkedHashMap">
-        SELECT * FROM ${pTableName}
+        SELECT * FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */
         <where>
             <if test="pWhereClause != null">AND ${pWhereClause}</if>
         </where>

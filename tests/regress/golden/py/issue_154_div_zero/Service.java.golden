@@ -1,0 +1,58 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue154DivZeroMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue154DivZeroService {
+    private static final Logger log = LoggerFactory.getLogger(Issue154DivZeroService.class);
+
+    private final Issue154DivZeroMapper issue154DivZeroMapper;
+
+    public Issue154DivZeroService(Issue154DivZeroMapper issue154DivZeroMapper) {
+        this.issue154DivZeroMapper = issue154DivZeroMapper;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }
+
+    private static Double _dMod(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a % b; }
+    // Source: pkg_div_zero.fnc_div (FUNCTION) — issue_154_div_zero.sql:15-18
+    public Long fncDiv(Long pA, Long pB) {
+        return _toLong(_dDiv(_toDouble(pA), _toDouble(pB)));
+    }
+
+    // Source: pkg_div_zero.fnc_mod_zero (FUNCTION) — issue_154_div_zero.sql:19-22
+    public Long fncModZero(Long pA, Long pB) {
+        return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));
+    }
+
+    // Source: pkg_div_zero.fnc_div_mixed (FUNCTION) — issue_154_div_zero.sql:23-26
+    public Long fncDivMixed(Long pA, Integer pB) {
+        return _toLong(_dDiv(_toDouble(pA), _toDouble(pB)));
+    }
+}

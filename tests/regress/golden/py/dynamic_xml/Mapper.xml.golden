@@ -23,7 +23,7 @@
 
     <!-- Source: pkg_dynamic_xml.sql:118-118 — pkg_dynamic_xml.proc_conditional_update.updateProcConditionalUpdate -->
     <update id="updateProcConditionalUpdate">
-        UPDATE ${pTableName}
+        UPDATE __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */
         <where>
             <if test="true">AND id = #{pId}</if>
         </where>
@@ -36,7 +36,7 @@
 
     <!-- Source: pkg_dynamic_xml.sql:135-135 — pkg_dynamic_xml.proc_mixed_logic.insertProcMixedLogic -->
     <insert id="insertProcMixedLogic" parameterType="string">
-        insert into ${pTableName}_hist select * from ${pTableName}
+        insert into __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ select * from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */
     </insert>
 
     <!-- Source: pkg_dynamic_xml.sql:137-137 — pkg_dynamic_xml.proc_mixed_logic.insertAuditLog -->
@@ -46,7 +46,7 @@
 
     <!-- Source: pkg_dynamic_xml.sql:142-142 — pkg_dynamic_xml.proc_mixed_logic.deleteProcMixedLogic -->
     <delete id="deleteProcMixedLogic" parameterType="string">
-        delete from ${pTableName} where create_time &lt; current_date - 30
+        delete from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ where create_time &lt; current_date - 30
     </delete>
 
     <!-- Source: pkg_dynamic_xml.sql:144-144 — pkg_dynamic_xml.proc_mixed_logic.insertAuditLog_1 -->

@@ -39,7 +39,7 @@ public class Issue144StmtCallOutService {
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }
     // Source: issue_144_stmt_call_out.helper_proc (PROCEDURE) — issue_144_stmt_call_out.sql:19-22
     public void helperProc(String pA, String pB, AtomicReference<String> pOut) {
         pOut.set(null);
