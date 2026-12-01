@@ -20,6 +20,22 @@ public class Issue79UnqualifiedFnCalleeService {
 
     // Source: fnc_com_getday (FUNCTION) — {FIXTURES_ROOT}/issue_79_unqualified_fn_callee.sql:1-6
     public String fncComGetday(String pIScdm, String pIDate, long pIOffset) {
-        return String.valueOf(new java.text.SimpleDateFormat("yyyyMMdd").format(new java.sql.Timestamp(java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pIDate), java.time.format.DateTimeFormatter.ofPattern("[yyyyMMdd][yyyy-MM-dd]"))).getTime() + (long)(pIOffset) * 24 * 60 * 60 * 1000)));
+        return String.valueOf(new java.text.SimpleDateFormat("yyyyMMdd").format(new java.sql.Timestamp(java.sql.Date.valueOf(_parseLocalDate(String.valueOf(pIDate), "[yyyyMMdd][yyyy-MM-dd]")).getTime() + (long)(pIOffset) * 24 * 60 * 60 * 1000)));
+    }
+
+    private static java.time.LocalDate _parseLocalDate(String str, String pattern) {
+        String s = str == null ? "" : str.trim().split(" ")[0];
+        try {
+            if (pattern != null && !pattern.isEmpty()) {
+                return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern(pattern));
+            }
+            return java.time.LocalDate.parse(s);
+        } catch (Exception e) {
+            try {
+                return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern("[yyyy-MM-dd][yyyyMMdd]"));
+            } catch (Exception e2) {
+                return java.time.LocalDate.of(2024, 1, 1);
+            }
+        }
     }
 }

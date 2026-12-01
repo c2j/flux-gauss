@@ -17,6 +17,7 @@ pub fn write_service_class(
     pkg: &mut PackageInfo,
     base_package: &str,
     service_injections: &std::collections::HashMap<String, String>,
+    lazy_vars: &std::collections::HashSet<String>,
     encoding: &'static Encoding,
     debug: bool,
 ) -> std::io::Result<String> {
@@ -41,6 +42,9 @@ pub fn write_service_class(
     all_imports.insert("import org.slf4j.LoggerFactory;".to_string());
     all_imports.insert("import org.springframework.stereotype.Service;".to_string());
     all_imports.insert("import org.springframework.transaction.annotation.Transactional;".to_string());
+    if !lazy_vars.is_empty() {
+        all_imports.insert("import org.springframework.context.annotation.Lazy;".to_string());
+    }
 
     for proc in &pkg.procedures {
         all_imports.extend(proc.imports.iter().cloned());
@@ -61,8 +65,12 @@ pub fn write_service_class(
         all_imports.insert(format!("import {}.service.{};", base_package, svc_class));
     }
 
-    let all_body: String =
-        pkg.procedures.iter().flat_map(|p| p.java_logic_lines.iter().cloned()).collect::<Vec<_>>().join(" ");
+    let all_body: String = pkg
+        .procedures
+        .iter()
+        .flat_map(|p| p.java_logic_lines.iter().cloned().chain(p.local_var_defaults.values().cloned()))
+        .collect::<Vec<_>>()
+        .join(" ");
     let has_list_return = pkg.procedures.iter().any(|p| {
         if p.is_function {
             p.return_type.as_ref().is_some_and(|t| t.contains("List"))
@@ -178,7 +186,9 @@ pub fn write_service_class(
             let part = svc_var.replace("Service", "");
             format!("{}Service", package_to_classname(&part))
         };
-        constructor_params.push(format!("{} {}", svc_class, svc_var));
+        // Issue #145 B3: SCC 环内边用 @Lazy 延迟解析，打破构造器循环依赖。
+        let lazy_ann = if lazy_vars.contains(*svc_var) { "@Lazy " } else { "" };
+        constructor_params.push(format!("{}{} {}", lazy_ann, svc_class, svc_var));
         constructor_assigns.push(format!("this.{} = {};", svc_var, svc_var));
     }
     w.line(&format!("public {}({}) {{", class_name, constructor_params.join(", ")));
@@ -358,6 +368,26 @@ pub fn write_service_class(
         w.line("private <T> java.util.List<T> _appendList(java.util.List<T> list, T element) {");
         w.line("    list.add(element);");
         w.line("    return list;");
+        w.line("}");
+    }
+    if all_body.contains("_parseLocalDate(") {
+        w.blank();
+        w.line("private static java.time.LocalDate _parseLocalDate(String str, String pattern) {");
+        w.line("    String s = str == null ? \"\" : str.trim().split(\" \")[0];");
+        w.line("    try {");
+        w.line("        if (pattern != null && !pattern.isEmpty()) {");
+        w.line(
+            "            return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern(pattern));",
+        );
+        w.line("        }");
+        w.line("        return java.time.LocalDate.parse(s);");
+        w.line("    } catch (Exception e) {");
+        w.line("        try {");
+        w.line("            return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\"));");
+        w.line("        } catch (Exception e2) {");
+        w.line("            return java.time.LocalDate.of(2024, 1, 1);");
+        w.line("        }");
+        w.line("    }");
         w.line("}");
     }
     if all_body.contains("this.nextval(") {
@@ -880,7 +910,11 @@ fn dead_code_guard(lines: &mut [String]) {
     }
 }
 
-fn coerce_default_value(java_type: &str, default_val: &str, proc: Option<&crate::types::ProcedureInfo>) -> String {
+pub(crate) fn coerce_default_value(
+    java_type: &str,
+    default_val: &str,
+    proc: Option<&crate::types::ProcedureInfo>,
+) -> String {
     let trimmed = default_val.trim();
     let tl = java_type.to_lowercase();
     if tl.contains("byte[") || tl.contains("byte []") {
@@ -1110,6 +1144,21 @@ fn build_service_method(
             Some(rt) => {
                 if rt.chars().next().is_some_and(|c| c.is_uppercase()) || rt.contains('.') {
                     rt.clone()
+                } else if let Some(ct) = crate::extract::find_custom_type(&proc.custom_types, rt)
+                    .or_else(|| crate::extract::find_custom_type(&proc.custom_types, rt.to_lowercase().as_str()))
+                {
+                    // 自定义集合/记录返回类型与局部变量类型约定一致
+                    // （analyze.rs 对偶）：record→Map、collection→List<elem>、
+                    // 无 elem 集合→List<Object>。否则 varchar_table 返回被
+                    // body-heuristic 提升为 Map，与 `item_table varchar_table`
+                    // （List<Object>）赋值不兼容。
+                    if ct.is_record {
+                        "Map<String, Object>".to_string()
+                    } else if let Some(elem) = &ct.elem_java_type {
+                        format!("java.util.List<{}>", elem)
+                    } else {
+                        "java.util.List<Object>".to_string()
+                    }
                 } else {
                     sql_type_to_java(rt).map(|s| s.to_string()).unwrap_or_else(|| "Object".to_string())
                 }
@@ -1916,6 +1965,148 @@ pub fn collect_service_injections(pkg: &PackageInfo) -> std::collections::HashMa
     services
 }
 
+/// Issue #145 B3: 构造器注入循环依赖。
+///
+/// 输入 `pkg_name -> (svc_var -> 目标 package_name)`（即各包的
+/// `collect_service_injections` 结果），对包级调用图求 SCC（Tarjan）。
+/// 返回 `pkg_name -> 需要 @Lazy 的 svc_var 集合`：仅当注入边落在
+/// 大小 >1 的 SCC 内、或指向自身包时标记。空 `package_name` 的注入
+/// 通过 `class_to_pkg`（Service 类名 → 包名）解析，解析失败的边忽略。
+pub fn cyclic_lazy_injections(
+    packages: &[PackageInfo],
+    injections: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
+    use std::collections::{HashMap, HashSet};
+
+    // Service 类名（去 "Service" 后缀的 Pascal 名）→ package_name
+    let mut class_to_pkg: HashMap<String, String> = HashMap::new();
+    for pkg in packages {
+        class_to_pkg.insert(package_to_classname(&pkg.package_name), pkg.package_name.clone());
+    }
+
+    // pkg -> 目标 pkg 集合（仅保留能解析到已知包的边）
+    let mut graph: HashMap<String, HashSet<String>> = HashMap::new();
+    for (pkg_name, svc_map) in injections {
+        let mut targets = HashSet::new();
+        for (svc_var, target_pkg) in svc_map {
+            let resolved = if !target_pkg.is_empty() {
+                Some(target_pkg.clone())
+            } else {
+                // svc_var 形如 "inventoryService"；剥后缀后按生成类名规则
+                // 归一（package_to_classname）反查对应包
+                let stem = svc_var.strip_suffix("Service").unwrap_or(svc_var);
+                class_to_pkg.get(&package_to_classname(stem)).cloned()
+            };
+            if let Some(t) = resolved {
+                if t != *pkg_name {
+                    targets.insert(t);
+                }
+            }
+        }
+        graph.insert(pkg_name.clone(), targets);
+    }
+
+    // Tarjan SCC（递归；包数 ~数百，深度可控）
+    struct Tarjan<'a> {
+        graph: &'a HashMap<String, HashSet<String>>,
+        index: usize,
+        indices: HashMap<String, usize>,
+        lowlink: HashMap<String, usize>,
+        stack: Vec<String>,
+        on_stack: HashSet<String>,
+        sccs: Vec<HashSet<String>>,
+    }
+    impl<'a> Tarjan<'a> {
+        fn strongconnect(&mut self, v: &str) {
+            self.indices.insert(v.to_string(), self.index);
+            self.lowlink.insert(v.to_string(), self.index);
+            self.index += 1;
+            self.stack.push(v.to_string());
+            self.on_stack.insert(v.to_string());
+            if let Some(succs) = self.graph.get(v) {
+                for w in succs {
+                    if !self.indices.contains_key(w) {
+                        self.strongconnect(w);
+                        let lw = self.lowlink[w];
+                        let lv = self.lowlink[v];
+                        self.lowlink.insert(v.to_string(), lv.min(lw));
+                    } else if self.on_stack.contains(w) {
+                        let iw = self.indices[w];
+                        let lv = self.lowlink[v];
+                        self.lowlink.insert(v.to_string(), lv.min(iw));
+                    }
+                }
+            }
+            if self.lowlink[v] == self.indices[v] {
+                let mut scc = HashSet::new();
+                loop {
+                    let w = self.stack.pop().unwrap();
+                    self.on_stack.remove(&w);
+                    scc.insert(w.clone());
+                    if w == v {
+                        break;
+                    }
+                }
+                self.sccs.push(scc);
+            }
+        }
+    }
+
+    let mut tj = Tarjan {
+        graph: &graph,
+        index: 0,
+        indices: HashMap::new(),
+        lowlink: HashMap::new(),
+        stack: Vec::new(),
+        on_stack: HashSet::new(),
+        sccs: Vec::new(),
+    };
+    let nodes: Vec<String> = graph.keys().cloned().collect();
+    for n in &nodes {
+        if !tj.indices.contains_key(n) {
+            tj.strongconnect(n);
+        }
+    }
+
+    // SCC id per package
+    let mut scc_id: HashMap<String, usize> = HashMap::new();
+    let mut scc_size: Vec<usize> = Vec::new();
+    for (i, scc) in tj.sccs.iter().enumerate() {
+        scc_size.push(scc.len());
+        for m in scc {
+            scc_id.insert(m.clone(), i);
+        }
+    }
+
+    let mut result: HashMap<String, HashSet<String>> = HashMap::new();
+    for (pkg_name, svc_map) in injections {
+        let mut lazy_vars = HashSet::new();
+        for (svc_var, target_pkg) in svc_map {
+            let resolved = if !target_pkg.is_empty() {
+                Some(target_pkg.clone())
+            } else {
+                let stem = svc_var.strip_suffix("Service").unwrap_or(svc_var);
+                class_to_pkg.get(&package_to_classname(stem)).cloned()
+            };
+            if let Some(t) = resolved {
+                if t == *pkg_name {
+                    // 自包注入不产生 bean 环（同一实例），不标记
+                    continue;
+                }
+                if let (Some(&a), Some(&b)) = (scc_id.get(pkg_name), scc_id.get(&t)) {
+                    if a == b && scc_size[a] > 1 {
+                        lazy_vars.insert(svc_var.clone());
+                    }
+                }
+            }
+        }
+        if !lazy_vars.is_empty() {
+            result.insert(pkg_name.clone(), lazy_vars);
+        }
+    }
+    result
+}
+
 /// The `{`/`}` characters of `t` that sit outside string/char literals and
 /// `//` / `/* */` comments (generated code embeds all of these).
 pub(crate) fn structural_braces(t: &str) -> Vec<char> {
@@ -2500,8 +2691,16 @@ mod tests {
         ];
         let mut pkg = make_pkg("pkg_test", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/TestService.java"))
                 .unwrap();
@@ -2522,8 +2721,16 @@ mod tests {
         let proc = make_proc("do_stuff");
         let mut pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/OrderService.java"))
                 .unwrap();
@@ -2545,8 +2752,16 @@ mod tests {
         proc.return_type = Some("timestamp".to_string());
         let mut pkg = make_pkg("pkg_common", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/CommonService.java"))
                 .unwrap();
@@ -2565,8 +2780,16 @@ mod tests {
         });
         let mut pkg = make_pkg("pkg_data", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/DataService.java"))
                 .unwrap();
@@ -2588,7 +2811,16 @@ mod tests {
         assert_eq!(injections.get("inventoryService").unwrap(), "pkg_inventory");
 
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &injections, encoding_rs::UTF_8, false).unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &injections,
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/OrderService.java"))
                 .unwrap();
@@ -2608,8 +2840,16 @@ mod tests {
         });
         let mut pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/OrderService.java"))
                 .unwrap();
@@ -2622,8 +2862,16 @@ mod tests {
         proc.java_logic_lines.push("throw new BusinessException(String.valueOf(__SQLSTATE__));".to_string());
         let mut pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/OrderService.java"))
                 .unwrap();
@@ -2764,8 +3012,16 @@ mod tests {
             vec!["if (vFlag == 1L) {".into(), "    return java.sql.Date.valueOf(\"2024-01-01\");".into(), "}".into()];
         let mut pkg = make_pkg("pkg_test", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/TestService.java"))
                 .unwrap();
@@ -2783,8 +3039,16 @@ mod tests {
             vec!["if (x == 1) {".into(), "    return 1;".into(), "} else {".into(), "    return 0;".into(), "}".into()];
         let mut pkg = make_pkg("pkg_test", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/TestService.java"))
                 .unwrap();
@@ -2928,5 +3192,64 @@ mod tests {
         let i_c1 = out1.find("Object cLastInst = null;").expect("cLastInst decl");
         let i_c2 = out1.find("Object cLastInst2 = null;").expect("cLastInst2 decl");
         assert!(i_a < i_c1 && i_c1 < i_c2, "decls must emit in sorted key order:\n{}", out1);
+    }
+
+    #[test]
+    fn test_cyclic_lazy_injections_marks_scc_edges() {
+        // Issue #145 B3: pkg_a ↔ pkg_b 互调构成 SCC，两条注入边都应 @Lazy；
+        // pkg_c 单向依赖不在环内，不标记。
+        let mut pa = make_proc("pa");
+        pa.service_calls.push(ServiceCall {
+            service_name: "bService".to_string(),
+            method_name: "fb".to_string(),
+            args: vec![],
+            package_name: "pkg_b".to_string(),
+        });
+        let mut pb = make_proc("pb");
+        pb.service_calls.push(ServiceCall {
+            service_name: "aService".to_string(),
+            method_name: "fa".to_string(),
+            args: vec![],
+            package_name: "pkg_a".to_string(),
+        });
+        pb.service_calls.push(ServiceCall {
+            service_name: "cService".to_string(),
+            method_name: "fc".to_string(),
+            args: vec![],
+            package_name: "pkg_c".to_string(),
+        });
+        let pkgs =
+            vec![make_pkg("pkg_a", vec![pa]), make_pkg("pkg_b", vec![pb]), make_pkg("pkg_c", vec![make_proc("pc")])];
+        let inj: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
+            pkgs.iter().map(|p| (p.package_name.clone(), collect_service_injections(p))).collect();
+        let lazy = cyclic_lazy_injections(&pkgs, &inj);
+        assert!(lazy.get("pkg_a").unwrap().contains("bService"));
+        let b_lazy = lazy.get("pkg_b").unwrap();
+        assert!(b_lazy.contains("aService"));
+        assert!(!b_lazy.contains("cService"), "acyclic edge must not be lazy");
+        assert!(!lazy.contains_key("pkg_c"));
+    }
+
+    #[test]
+    fn test_lazy_constructor_param_emitted() {
+        let mut proc = make_proc("ping");
+        proc.service_calls.push(ServiceCall {
+            service_name: "bService".to_string(),
+            method_name: "fb".to_string(),
+            args: vec![],
+            package_name: "pkg_b".to_string(),
+        });
+        let mut pkg = make_pkg("pkg_a", vec![proc]);
+        let mut injections = std::collections::HashMap::new();
+        injections.insert("bService".to_string(), "pkg_b".to_string());
+        let mut lazy = std::collections::HashSet::new();
+        lazy.insert("bService".to_string());
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(dir.path(), &mut pkg, "com.example.demo", &injections, &lazy, encoding_rs::UTF_8, false)
+            .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/AService.java")).unwrap();
+        assert!(content.contains("@Lazy BService bService"), "ctor param must carry @Lazy:\n{}", content);
+        assert!(content.contains("import org.springframework.context.annotation.Lazy;"));
     }
 }

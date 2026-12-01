@@ -23,4 +23,8 @@ public interface ComplexClearingPkgMapper {
     int updateAccount(@Param("pOp") String pOp, @Param("pOldRec") Map<String, Object> pOldRec, @Param("pNewRec") Map<String, Object> pNewRec, @Param("pCascade") Boolean pCascade);
     // {FIXTURES_ROOT}/complex_clearing_pkg.sql:380 — complex_clearing_pkg.handle_account_change
     Integer selectTradeRecord_3(@Param("pOp") String pOp, @Param("pOldRec") Map<String, Object> pOldRec, @Param("pNewRec") Map<String, Object> pNewRec, @Param("pCascade") Boolean pCascade);
+    // {FIXTURES_ROOT}/complex_clearing_pkg.sql:423 — complex_clearing_pkg.handle_ddl_event
+    int updateHandleDdlEvent(@Param("pTag") String pTag, @Param("pObjectName") String pObjectName, @Param("pObjectType") String pObjectType, @Param("pCommand") String pCommand);
+    // {FIXTURES_ROOT}/complex_clearing_pkg.sql:423 — complex_clearing_pkg.handle_ddl_event
+    int updateHandleDdlEvent_1(@Param("pTag") String pTag, @Param("pObjectName") String pObjectName, @Param("pObjectType") String pObjectType, @Param("pCommand") String pCommand);
 }

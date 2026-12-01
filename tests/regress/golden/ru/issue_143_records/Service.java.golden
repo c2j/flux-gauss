@@ -39,7 +39,7 @@ public class Issue143recService {
     // Source: pkg_issue143rec.prc_collection_count (PROCEDURE) — {FIXTURES_ROOT}/issue_143_records.sql:29-35
     public void prcCollectionCount() {
         Long vCnt = ((Number)(0L)).longValue();
-        java.util.List<Object> vNums = new java.util.ArrayList<>();
+        java.util.List<Long> vNums = new java.util.ArrayList<>();
         vCnt = Long.valueOf(((java.util.List<?>) vNums).size());
     }
 }

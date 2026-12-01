@@ -1116,18 +1116,29 @@ fn phase3_generate(
 
     let total = analyzed.packages.len();
     let all_packages: Vec<_> = analyzed.packages.clone();
+    // Issue #145 B3: 预计算全量包级注入图与 SCC，构造器循环依赖边标 @Lazy。
+    let all_injections: std::collections::HashMap<String, std::collections::HashMap<String, String>> = analyzed
+        .packages
+        .iter()
+        .map(|p| (p.package_name.clone(), crate::generate::service::collect_service_injections(p)))
+        .collect();
+    let lazy_injections = crate::generate::service::cyclic_lazy_injections(&analyzed.packages, &all_injections);
     for (idx, pkg) in analyzed.packages.iter_mut().enumerate() {
         let n = idx + 1;
         crate::progress::progress_bar("Generate", n, total, &pkg.package_name);
 
-        let service_injections = crate::generate::service::collect_service_injections(pkg);
+        let empty_inj = std::collections::HashMap::new();
+        let service_injections = all_injections.get(&pkg.package_name).unwrap_or(&empty_inj);
+        let empty_lazy = std::collections::HashSet::new();
+        let lazy_vars = lazy_injections.get(&pkg.package_name).unwrap_or(&empty_lazy);
 
         // Service class first — it populates extra_mapper_methods for nextval/currval stubs
         match crate::generate::service::write_service_class(
             output_dir,
             pkg,
             &base_package,
-            &service_injections,
+            service_injections,
+            lazy_vars,
             encoding,
             debug,
         ) {
@@ -1165,7 +1176,7 @@ fn phase3_generate(
         analyzed.warnings.extend(crate::generate::mapper::mapper_param_mismatches(pkg, &mapper_stmts));
 
         if let Err(e) =
-            crate::generate::test::write_service_test(output_dir, pkg, &base_package, &service_injections, encoding)
+            crate::generate::test::write_service_test(output_dir, pkg, &base_package, service_injections, encoding)
         {
             errors.push(ConversionError::Io {
                 path: pkg.package_name.clone(),
@@ -1180,7 +1191,7 @@ fn phase3_generate(
                 output_dir,
                 pkg,
                 &base_package,
-                &service_injections,
+                service_injections,
                 &all_packages,
                 sm,
                 encoding,

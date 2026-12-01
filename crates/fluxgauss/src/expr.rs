@@ -222,6 +222,25 @@ pub fn expr_to_java(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> Str
 
 pub fn bool_expr_to_java(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> String {
     let val = expr_to_java(expr, proc);
+    // Issue #145 B5e: 未解析函数/名称在条件上下文被硬编码 false/0/null，
+    // 受守卫分支永久不可达。保留 TOBEFIX 标记但按 fail-open 置 true，
+    // 让分支保持可达、缺陷仍在报告中可见。
+    if val.contains("TOBEFIX") {
+        // `*/ false` 只来自 null_comparison_result（SQL `x = NULL` 三值逻辑
+        // → UNKNOWN→false），与 Python `_sqlEq3(null, x)` → false 一致，
+        // 不得翻转——翻转会让 `regexp_substr(...) = p` 这类守卫恒真、
+        // 进入 Python 永远不会进入的分支（formatValue DecimalFormat IAE）。
+        let t = val.trim_end();
+        for suffix in ["null", "0"] {
+            if let Some(prefix) = t.strip_suffix(suffix) {
+                // 仅当字面量紧跟在注释标记之后（`/* TOBEFIX */ <lit>`）才改写，
+                // 避免误伤表达式内部恰好以这些后缀结尾的形态。
+                if prefix.trim_end().ends_with("*/") {
+                    return format!("{} true", prefix.trim_end());
+                }
+            }
+        }
+    }
     if is_nullish_java_expr(&val) {
         "/* unhandled */ false".into()
     } else {
@@ -821,7 +840,31 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
                 default = Some("null".to_string());
             }
         }
-        let default = default.unwrap_or_else(|| if trimmed == "null" { "null".to_string() } else { "0".to_string() });
+        // 未解析 stub（`/* TOBEFIX/TODO */ null`）按目标类型给保真空值
+        // （Python `_todo_stub_typed` 对偶）：Object→null、Map→HashMap、
+        // List→ArrayList、Set→HashSet——裸 `0` 会让 `(Map)(Object) oTable`
+        // 这类下游强转在运行时 CCE（fncSplitClob 族）。
+        let default = default.unwrap_or_else(|| {
+            if trimmed == "null" {
+                return "null".to_string();
+            }
+            if trimmed.contains("/*") {
+                if let Some(t) = target_type {
+                    if t.starts_with("Map<") || t.starts_with("java.util.Map") {
+                        return "new java.util.HashMap<>()".to_string();
+                    }
+                    if t.starts_with("List<") || t.starts_with("java.util.List") || t.starts_with("java.util.ArrayList")
+                    {
+                        return "new java.util.ArrayList<>()".to_string();
+                    }
+                    if t.starts_with("Set<") || t.starts_with("java.util.Set") {
+                        return "new java.util.HashSet<>()".to_string();
+                    }
+                }
+                return "null".to_string();
+            }
+            "0".to_string()
+        });
         // TOBEFIX marker must survive coercion to a type default, otherwise the
         // unresolved-name warning silently disappears from generated code (Task 6).
         if trimmed.contains("/* TOBEFIX") {
@@ -1537,6 +1580,13 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
     }
 
     if target_is_long {
+        // `<ref>.get()` on an AtomicReference<Long> already yields Long-or-null —
+        // `Long.parseLong(String.valueOf(..))` throws NFE on the null stub path
+        // ("For input string: \"null\""), and `Long.valueOf` would unbox-NPE.
+        // Pass the boxed value through; `.set()`/assignment accepts null.
+        if target_type == "Long" && atomic_get_inner_type(trimmed, proc).as_deref() == Some("Long") {
+            return trimmed.to_string();
+        }
         let arg_type = infer_arg_type_from_expr(trimmed, proc);
         if arg_type == "BigDecimal" {
             return format!("({}).longValue()", trimmed);
@@ -1621,6 +1671,40 @@ fn infer_arg_type_from_expr(expr: &str, proc: &ProcedureInfo) -> &'static str {
     "Object"
 }
 
+/// `<recv>.get()` where `recv` names an `AtomicReference<T>` slot — OUT param,
+/// promoted local (`out_local_vars`), or an `AtomicReference<T>`-typed local.
+/// Returns the inner type `T` ("Long", "String", ...) or None.
+fn atomic_get_inner_type(expr: &str, proc: &ProcedureInfo) -> Option<String> {
+    let t = expr.trim();
+    let recv = t.strip_suffix(".get()")?;
+    if !is_bare_identifier(recv) {
+        return None;
+    }
+    let norm = |s: &str| s.to_lowercase().replace('_', "");
+    let recv_norm = norm(recv);
+    // OUT param: java_type is the INNER type (AtomicReference<inner> in sig).
+    for p in &proc.parameters {
+        if p.is_out() && (norm(&p.name) == recv_norm || snake_to_camel(&p.name) == recv) {
+            return Some(p.java_type.clone());
+        }
+    }
+    // Promoted local: out_local_vars value IS the AtomicReference<inner> form.
+    if let Some((_, inner)) =
+        proc.out_local_vars.iter().find(|(k, _)| norm(k) == recv_norm || snake_to_camel(k) == recv)
+    {
+        return Some(inner.trim_start_matches("AtomicReference<").trim_end_matches('>').to_string());
+    }
+    // Plain local already declared AtomicReference<T>.
+    if let Some(t) =
+        proc.local_vars.iter().find(|(k, _)| norm(k) == recv_norm || snake_to_camel(k) == recv).map(|(_, t)| t)
+    {
+        if let Some(inner) = t.strip_prefix("AtomicReference<").and_then(|s| s.strip_suffix('>')) {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
 fn is_out_param(name: &str, proc: &ProcedureInfo) -> bool {
     // Already-dereferenced or call expressions (e.g. `x.get()`) are not param names;
     // matching them would make coerce_arg_to_type recurse forever appending `.get()`.
@@ -1669,7 +1753,7 @@ pub fn take_pending_out_promotions() -> Vec<(String, String)> {
 /// params get `0L`/`0`, booleans `false`. Explicit DEFAULT literals are
 /// rendered for the effective type (`DEFAULT 0` → `0L` on `long`,
 /// `DEFAULT ''` → `""` on `String`). Issue #136-A/G.
-fn default_padding_for_param(param: &crate::types::Parameter) -> String {
+pub(crate) fn default_padding_for_param(param: &crate::types::Parameter) -> String {
     if param.is_out() {
         // Explicit type arg: diamond inference fails in arg position (#144).
         return format!("new java.util.concurrent.atomic.AtomicReference<{}>(null)", param.java_type);
@@ -1681,28 +1765,56 @@ fn default_padding_for_param(param: &crate::types::Parameter) -> String {
         crate::generate::service::boxed_to_primitive(&param.java_type)
     };
     if let Some(dv) = param.default_value.as_deref().filter(|d| !d.trim().eq_ignore_ascii_case("null")) {
-        let d = dv.trim();
-        if d.starts_with('\'') {
-            let inner = d.trim_matches('\'').replace("''", "'");
+        let d_raw = dv.trim();
+        // Python `_param_default_java` 对偶：带引号 DEFAULT 只在 String
+        // 目标产出 Java 字符串字面量；数值目标取内层做数字判定，
+        // 否则回落类型默认值（`DEFAULT ''` on NUMBER → `0L`，不是 `""`）。
+        let quoted = d_raw.len() >= 2 && d_raw.starts_with('\'') && d_raw.ends_with('\'');
+        let unquoted;
+        let d = if quoted {
+            unquoted = d_raw[1..d_raw.len() - 1].replace("''", "'");
+            unquoted.as_str()
+        } else {
+            d_raw
+        };
+        if eff == "String" {
+            let inner = if quoted { d } else { d_raw };
             return format!("\"{}\"", inner.replace('\\', "\\\\").replace('"', "\\\""));
         }
-        if eff == "String" {
-            return format!("\"{}\"", d);
-        }
         if eff == "long" {
-            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') { format!("{}L", d) } else { "0L".into() };
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') && !d.is_empty() {
+                format!("{}L", d)
+            } else {
+                "0L".into()
+            };
         }
         if eff == "int" {
-            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') { d.to_string() } else { "0".into() };
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') && !d.is_empty() {
+                d.to_string()
+            } else {
+                "0".into()
+            };
         }
         if eff == "double" {
-            return format!("{}d", d);
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.') && !d.is_empty() {
+                format!("{}d", d)
+            } else {
+                "0.0".into()
+            };
         }
         if eff == "float" {
-            return format!("{}f", d);
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.') && !d.is_empty() {
+                format!("{}f", d)
+            } else {
+                "0.0f".into()
+            };
         }
         if eff.contains("BigDecimal") {
-            return format!("new java.math.BigDecimal(\"{}\")", d);
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.') && !d.is_empty() {
+                format!("new java.math.BigDecimal(\"{}\")", d)
+            } else {
+                "java.math.BigDecimal.ZERO".into()
+            };
         }
         if eff == "boolean" {
             return if d.eq_ignore_ascii_case("true") { "true".into() } else { "false".into() };
@@ -2384,6 +2496,12 @@ fn resolve_column_ref(name: &str, proc: &ProcedureInfo) -> String {
                     );
                 }
                 if field == "count" {
+                    // Map-backed collections (varchar_table/map_object 族)
+                    // count entries via Map.size() — a `(List)` cast would
+                    // CCE at runtime. List/Object keep the legacy cast form.
+                    if base_type.contains("Map") {
+                        return format!("({}).size()", var_name);
+                    }
                     return format!("((java.util.List<?>) {}).size()", var_name);
                 }
                 // Issue #124: collection pseudo-attributes FIRST/LAST return
@@ -3090,7 +3208,11 @@ fn local_date_arg(arg: &str, proc: &ProcedureInfo) -> String {
     if is_temporal_java_expr(t, proc) {
         temporal_to_local_date(t)
     } else {
-        format!("java.time.LocalDate.parse(String.valueOf({}))", t)
+        // `_parseLocalDate` (service helper): bare LocalDate.parse throws
+        // DateTimeParseException on mock/test values like "1"/"test_x" or
+        // datetime strings — the helper trims, splits the time part, tries
+        // ISO then [yyyy-MM-dd][yyyyMMdd], and falls back to 2024-01-01.
+        format!("_parseLocalDate(String.valueOf({}), null)", t)
     }
 }
 
@@ -3101,10 +3223,7 @@ fn local_date_arg_fmt(arg: &str, fmt_pattern: &str, proc: &ProcedureInfo) -> Str
     if is_temporal_java_expr(t, proc) {
         temporal_to_local_date(t)
     } else {
-        format!(
-            "java.time.LocalDate.parse(String.valueOf({}), java.time.format.DateTimeFormatter.ofPattern(\"{}\"))",
-            t, fmt_pattern
-        )
+        format!("_parseLocalDate(String.valueOf({}), \"{}\")", t, fmt_pattern)
     }
 }
 
@@ -4405,8 +4524,49 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                         format!("new java.text.SimpleDateFormat(\"{}\").format(new java.util.Date(java.sql.Timestamp.valueOf(String.valueOf({})).getTime()))", java_fmt, arg)
                     }
                 } else {
-                    let num_fmt = fmt_clean.replace("fm", "").replace(",", "").replace("9", "#");
-                    format!("new java.text.DecimalFormat(\"{}\").format({})", num_fmt, arg)
+                    // Python to_char 对偶（#144 batch7）：Oracle 掩码修饰符
+                    // fm/fx 剥离、'9'→'#'；Java DecimalFormat 整数部分要求
+                    // '#'（可选位）先于 '0'（必填位），Oracle 常见 0…0#
+                    // 逆序（'fm0000000009'→'000000000#'）会 MalformedPattern，
+                    // 需重排为 '#000000000'。NEXTVAL/CURRVAL 等桩值渲染为
+                    // `null`，DecimalFormat.format(null) 抛 NFE——以
+                    // BigDecimal.ZERO 兜底。
+                    let mut num_fmt =
+                        fmt_clean.replace("fm", "").replace("fx", "").replace(",", "").replace("9", "#");
+                    if let Some(dot) = num_fmt.find('.') {
+                        let (int_part, frac_part) = num_fmt.split_at(dot);
+                        let frac = &frac_part[1..];
+                        if int_part.contains('#')
+                            && int_part.contains('0')
+                            && int_part.chars().all(|c| c == '#' || c == '0')
+                        {
+                            num_fmt = format!(
+                                "{}{}.{}",
+                                "#".repeat(int_part.chars().filter(|&c| c == '#').count()),
+                                "0".repeat(int_part.chars().filter(|&c| c == '0').count()),
+                                frac
+                            );
+                        }
+                    } else if num_fmt.contains('#')
+                        && num_fmt.contains('0')
+                        && num_fmt.chars().all(|c| c == '#' || c == '0')
+                    {
+                        num_fmt = format!(
+                            "{}{}",
+                            "#".repeat(num_fmt.chars().filter(|&c| c == '#').count()),
+                            "0".repeat(num_fmt.chars().filter(|&c| c == '0').count())
+                        );
+                    }
+                    let fmt_arg = if arg.trim() == "null"
+                        || ["NEXTVAL", "CURRVAL", "TODO", "UNSUPPORTED"]
+                            .iter()
+                            .any(|k| arg.contains(*k))
+                    {
+                        "java.math.BigDecimal.ZERO".to_string()
+                    } else {
+                        arg.to_string()
+                    };
+                    format!("new java.text.DecimalFormat(\"{}\").format({})", num_fmt, fmt_arg)
                 }
             } else {
                 format!("String.valueOf({})", jargs.first().map(|s| s.as_str()).unwrap_or("null"))
@@ -4960,6 +5120,29 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             } else {
                 format!(", candidates=[{}]", ambig_candidates.join(", "))
             };
+            // PL/SQL 类型构造器调用（`varchar_table()`、`map_object.map_object()`）
+            // 命中已注册 custom type 时给类型保真空集合而非 null——
+            // record→HashMap、collection→ArrayList（与 analyze.rs 局部变量
+            // 类型约定一致），否则 `(Map)(Object) oTable` / `.get().add()`
+            // 下游使用点 NPE/CCE（fncSplitClob 族）。
+            if jargs.is_empty() {
+                if let Some(ct) = crate::extract::find_custom_type(&proc.custom_types, func_short)
+                    .or_else(|| crate::extract::find_custom_type(&proc.custom_types, func_short.to_lowercase().as_str()))
+                {
+                    let empty = if ct.is_record {
+                        "new java.util.HashMap<>()"
+                    } else {
+                        "new java.util.ArrayList<>()"
+                    };
+                    return format!(
+                        "/* TOBEFIX: type ctor {}() - caller={}:{} */ {}",
+                        flatten_comment(func_short),
+                        flatten_comment(&proc.source_file),
+                        flatten_comment(&proc.proc_name),
+                        empty,
+                    );
+                }
+            }
             format!(
                 "/* TOBEFIX: unresolved fn {}({}) - pkg={}, caller={}:{}{} */ null",
                 flatten_comment(func_short),

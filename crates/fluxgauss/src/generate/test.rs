@@ -157,6 +157,18 @@ fn build_success_test(
     let mut param_values: Vec<String> = Vec::new();
     let mut param_args: Vec<String> = Vec::new();
 
+    // Issue #145 B1: 同名 overload（如 addData 的 long/Long、Object/String
+    // 变体）会让实参类型同时命中多个签名而产生歧义。仅当本包存在同名
+    // 重载时，对每个实参按本 proc 的服务签名类型显式强转消歧。
+    let method_overloaded = pkg.procedures.iter().filter(|q| java_method_name(&q.proc_name) == method_name).count() > 1;
+    let cast_arg = |arg: &str, ty: &str| -> String {
+        if method_overloaded {
+            format!("({}) {}", ty, arg)
+        } else {
+            arg.to_string()
+        }
+    };
+
     for p in &proc.parameters {
         if p.is_out() {
             if p.is_refcursor() {
@@ -178,12 +190,25 @@ fn build_success_test(
                         ref_var,
                         crate::generate::service::populated_record_fixture(&pairs)
                     ));
-                    param_args.push(ref_var);
+                    param_args.push(cast_arg(&ref_var, "AtomicReference<Object>"));
                     continue;
                 }
             }
-            param_values.push(format!("AtomicReference<{}> {} = new AtomicReference<>(null);", inner_type, ref_var));
-            param_args.push(ref_var);
+            // 集合型 OUT 参（PL/SQL 表/嵌套表 → List/Map）须以空集合初始化——
+            // 过程体会 `p.get().add/.set(i,…)` 原地写入，null 种子必 NPE
+            // （mtGenSerials pOMtSerials 族）。
+            let seed = if inner_type.contains("List<") || inner_type.contains("java.util.List") {
+                "new java.util.ArrayList<>()".to_string()
+            } else if inner_type.contains("Map<") || inner_type.contains("java.util.Map") {
+                "new java.util.HashMap<>()".to_string()
+            } else if inner_type.contains("Set<") || inner_type.contains("java.util.Set") {
+                "new java.util.HashSet<>()".to_string()
+            } else {
+                "null".to_string()
+            };
+            param_values
+                .push(format!("AtomicReference<{}> {} = new AtomicReference<>({});", inner_type, ref_var, seed));
+            param_args.push(cast_arg(&ref_var, &format!("AtomicReference<{}>", inner_type)));
         } else {
             // Issue #136 batch-4 F5: a `DEFAULT NULL` param is the PL
             // "argument not passed" sentinel — the generated test must
@@ -195,8 +220,11 @@ fn build_success_test(
             } else {
                 domain_test_value(proc, pkg, &p.java_type, &p.name, &p.sql_type, p.default_value.as_deref())
             };
-            param_values.push(format!("{} {} = {};", p.java_type, snake_to_camel(&p.name), val));
-            param_args.push(snake_to_camel(&p.name));
+            let arg_name = snake_to_camel(&p.name);
+            param_values.push(format!("{} {} = {};", p.java_type, arg_name, val));
+            // IN 形参按服务签名类型（in_param_signature_type，可能为
+            // long/int 等原始类型）强转，使重载解析唯一命中本 proc。
+            param_args.push(cast_arg(&arg_name, crate::generate::service::in_param_signature_type(p, proc)));
         }
     }
 
@@ -888,6 +916,29 @@ fn domain_test_value(
             }
         }
     }
+    // Python `_domain_test_value` step1 `_eq` 对偶（#144 batch7）：
+    // Objects.equals / .equals 字面量比较采样——与 asList 同一循环位次，
+    // 先于 date-prefix 与消费分析。
+    let jtl_base = java_type.split('<').next().unwrap_or(java_type).trim();
+    let is_str_param = matches!(jtl_base, "String" | "Object" | "java.lang.String");
+    if is_str_param {
+        let esc = regex::escape(&jn);
+        let bjn = format!(r"\b{}", esc);
+        let eq_res = [
+            format!(r#"Objects\.equals\(\s*{}\s*,\s*"([^"]+)"\s*\)"#, bjn),
+            format!(r#"Objects\.equals\(\s*"([^"]+)"\s*,\s*{}\s*\)"#, bjn),
+            format!(r#"String\.valueOf\(\s*{}\s*\)\.equals\(\s*"([^"]+)"\s*\)"#, bjn),
+            format!(r#"{}\.equals\(\s*"([^"]+)"\s*\)"#, bjn),
+            format!(r#""([^"]+)"\.equals\(\s*{}\s*\)"#, bjn),
+        ];
+        for line in &proc.java_logic_lines {
+            for pat in &eq_res {
+                if let Some(c) = regex::Regex::new(pat).unwrap().captures(line) {
+                    return format!("\"{}\"", &c[1]);
+                }
+            }
+        }
+    }
     // 2. Date-prefix usage: `to_date(x || '-01')` in logic lines or defaults.
     //    The Rust engine renders concat as `.concat(String.valueOf("-01"))`.
     //    Scan the whole pkg: a param may be validated inside a cross-called
@@ -909,24 +960,29 @@ fn domain_test_value(
             return "\"2024-01\"".to_string();
         }
     }
-    // Issue #136 batch-4 F6: a String param consumed by a numeric parse in
-    // the generated body (`TO_NUMBER` lowers to `new BigDecimal(p)`,
-    // `Long.parseLong(p)`, ...) must receive a numeric literal — the generic
-    // "test_p_x" placeholder throws NumberFormatException at test runtime.
-    // The param must appear INSIDE the parse call's argument list — a mere
-    // same-line co-occurrence with `BigDecimal(` is not enough (dynamic-SQL
-    // builders legitimately mix identifiers and numeric calls).
-    let jtl = java_type.to_lowercase();
-    if (jtl == "string" || jtl == "object") && !proc.param_rowtype_fields.contains_key(&param_name.to_lowercase()) {
-        let parse_re = regex::Regex::new(&format!(
-            r#"(?:BigDecimal|Long\.parseLong|Integer\.parseInt|Double\.parseDouble|Float\.parseFloat|Short\.parseShort|Byte\.parseByte|Long\.decode|Integer\.decode)\s*\((?:[^()]|\([^()]*\))*\b{}\b"#,
-            regex::escape(&jn)
-        ))
-        .unwrap();
-        for line in &proc.java_logic_lines {
-            if parse_re.is_match(line) {
-                return "\"1\"".to_string();
-            }
+    // Issue #136 batch-4 F6 + #144 batch7 对偶（Python `_domain_test_value`
+    // step 2.5）：String/Object 形参的取值由消费方式决定——
+    //   数值化消费（parse*/valueOf/_to*/BigDecimal）→ "20240101"
+    //     （同时满足 long/double/BigDecimal 解析与 yyyymmdd 日期形态，
+    //     长度足够 substr(len-2) 类消费；"1"/"test_x" 必抛 NFE）；
+    //   Timestamp.valueOf → ISO 时间戳；LocalDate/LocalDateTime.parse
+    //     （可带 ofPattern）→ 按 pattern 形态给日期字面量；
+    //   Date.valueOf → "2024-01-01"；_parseDate("fmt",…) → fmt 驱动。
+    // 实参判定用括号配对扫描（任意嵌套深度）——Rust 代码生成把参数
+    // 包在 String.valueOf/substring/concat 多层括号里，Python 的
+    // `[^()]*` 直参正则会漏（pISecurityId 族）。
+    if is_str_param && !proc.param_rowtype_fields.contains_key(&param_name.to_lowercase()) {
+        let body = proc_consumption_body(proc);
+        if let Some(v) = consumption_literal(&body, &jn) {
+            return v;
+        }
+        // 跨过程转发消费：形参原样传入 `this.otherProc(...)`，由被调方
+        // 对应形参做数值/时间解析（prcCalcStdstlPrice → prcGetIndexPrice
+        // 的 pISecurityId 族）。递归跟随 this 调用，visited 防环。
+        let mut visited = std::collections::HashSet::new();
+        visited.insert((proc.proc_name.clone(), param_name.to_lowercase()));
+        if let Some(v) = forwarded_consumption(proc, pkg, &jn, &mut visited) {
+            return v;
         }
     }
     // Review #129 B3: record-typed params (Map<String,Object>) must get a
@@ -1061,16 +1117,21 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
     // Python `_default_test_value` 对偶：string/object 共用一组关键词；
     // "date" 名给完整日期字面量（P1 日期字面量类型对齐）。
     if tl.contains("string") || tl == "object" {
+        // #144 batch7 对偶：Oracle VARCHAR2 日期参数惯例 YYYYMMDD——
+        // 过程体普遍 substr(x,5,2)/to_date(x,'YYYYMMDD')，ISO 形态会让
+        // substr(5,2)="-0"/parseLong 崩溃。
         if nl.contains("date") {
-            return "\"2024-01-01\"".to_string();
+            return "\"20240101\"".to_string();
         }
         if ["list", "ids", "task_list", "id_list", "values"].iter().any(|kw| nl.contains(kw)) {
             return "\"1,2,3\"".to_string();
         }
+        // Python `_default_test_value` 关键词集（#144 batch7 扩充：
+        // num/type/kind/status/freq/mode 等枚举/标志名 → "1"）。
         if [
             "flag",
             "amount",
-            "seqno",
+            "seq",
             "interfaceseq",
             "operflag",
             "stepno",
@@ -1079,6 +1140,12 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
             "qty",
             "price",
             "total",
+            "num",
+            "type",
+            "kind",
+            "status",
+            "freq",
+            "mode",
         ]
         .iter()
         .any(|kw| nl.contains(kw))
@@ -1087,6 +1154,377 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
         }
     }
     format!("\"test_{}\"", param_name)
+}
+
+/// Find `callee(` occurrences in `line` (callees include the open paren);
+/// for each, extract the text inside the matching close paren with
+/// string/char-literal awareness. Returns the inner text of the first call
+/// whose argument list contains `\bparam\b` at any nesting depth.
+fn call_inner_text(line: &str, callees: &[&str], param: &str) -> Option<String> {
+    let param_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(param))).unwrap();
+    let bytes = line.as_bytes();
+    for callee in callees {
+        let mut search_from = 0usize;
+        while let Some(rel) = line[search_from..].find(callee) {
+            let open = search_from + rel + callee.len();
+            let mut depth = 1i32;
+            let mut j = open;
+            let mut in_str = false;
+            let mut in_chr = false;
+            let mut esc = false;
+            while j < bytes.len() && depth > 0 {
+                let c = bytes[j];
+                if in_str {
+                    if esc {
+                        esc = false;
+                    } else if c == b'\\' {
+                        esc = true;
+                    } else if c == b'"' {
+                        in_str = false;
+                    }
+                } else if in_chr {
+                    if esc {
+                        esc = false;
+                    } else if c == b'\\' {
+                        esc = true;
+                    } else if c == b'\'' {
+                        in_chr = false;
+                    }
+                } else {
+                    match c {
+                        b'"' => in_str = true,
+                        b'\'' => in_chr = true,
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                let inner = &line[open..j - 1];
+                if param_re.is_match(inner) {
+                    return Some(inner.to_string());
+                }
+            }
+            search_from = open;
+        }
+    }
+    None
+}
+
+/// Extract a date format pattern from a call's inner argument text:
+/// prefers `ofPattern("...")`, falls back to the first string literal
+/// (`_parseDate("fmt", ...)` 首参). Returns None when absent.
+fn extract_call_pattern(inner: &str) -> Option<String> {
+    let of_re = regex::Regex::new(r#"ofPattern\("([^"]*)"\)"#).unwrap();
+    if let Some(c) = of_re.captures(inner) {
+        return Some(c[1].to_string());
+    }
+    let lit_re = regex::Regex::new(r#""([^"]*)""#).unwrap();
+    lit_re.captures(inner).map(|c| c[1].to_string())
+}
+
+/// Python `_parseDate` fmt 驱动取值：fmt 含 '-' → ISO 日期；含 '/' →
+/// 斜杠日期；否则 yyyymmdd 紧凑形态。
+fn fmt_driven_date_literal(fmt: &str) -> String {
+    if fmt.contains('-') {
+        "\"2024-01-01\"".to_string()
+    } else if fmt.contains('/') {
+        "\"2024/01/01\"".to_string()
+    } else {
+        "\"20240101\"".to_string()
+    }
+}
+
+/// Temporal parse 消费（LocalDate/LocalDateTime/LocalTime/Instant/…）：
+/// LocalTime 给时刻字面量；其余按 pattern 形态给日期（带时间 pattern 时
+/// 补时间部分，LocalDateTime/Instant/OffsetDateTime/ZonedDateTime 需要）。
+fn temporal_parse_literal(line: &str, fmt: &str) -> String {
+    if line.contains("LocalTime.parse(") {
+        return "\"00:00:00\"".to_string();
+    }
+    let has_time = fmt.contains('H')
+        || fmt.contains('h')
+        || fmt.contains('m')
+        || fmt.contains('s')
+        || fmt.contains('S')
+        || fmt.contains('a');
+    if line.contains("LocalDate.parse(") && !has_time {
+        return fmt_driven_date_literal(fmt);
+    }
+    // LocalDateTime/Instant/OffsetDateTime/ZonedDateTime 或含时间 pattern
+    if fmt.is_empty() || fmt.contains('-') {
+        "\"2024-01-01T00:00:00\"".to_string()
+    } else if fmt.contains('/') {
+        "\"2024/01/01 00:00:00\"".to_string()
+    } else {
+        "\"20240101000000\"".to_string()
+    }
+}
+
+/// Body scanned for param-consumption analysis: java_logic_lines plus every
+/// local-var initializer in BOTH forms — the raw default and the coerced form
+/// the service actually emits (`coerce_default_value`, e.g. a NUMBER local
+/// `to_number(pX)` becomes `Long.parseLong(String.valueOf(pX))` only at
+/// emission). Iterate local_vars × defaults exactly like service.rs — the key
+/// spaces differ (defaults keyed by lowercased var name).
+fn proc_consumption_body(proc: &crate::types::ProcedureInfo) -> Vec<String> {
+    let mut body = proc.java_logic_lines.clone();
+    for (var_name, var_type) in &proc.local_vars {
+        if let Some(default) = proc.local_var_defaults.get(var_name) {
+            body.push(default.clone());
+            body.push(crate::generate::service::coerce_default_value(var_type, default, Some(proc)));
+        }
+    }
+    // Defaults without a local_vars entry still get scanned raw.
+    for default in proc.local_var_defaults.values() {
+        body.push(default.clone());
+    }
+    body
+}
+
+/// Python `_domain_test_value` step 2.5 对偶：String/Object 形参的取值由
+/// 消费方式决定——
+///   数值化消费（parse*/valueOf/_to*/BigDecimal）→ "20240101"
+///     （同时满足 long/double/BigDecimal 解析与 yyyymmdd 日期形态，
+///     长度足够 substr(len-2) 类消费；"1"/"test_x" 必抛 NFE）；
+///   Timestamp.valueOf → ISO 时间戳；LocalDate/LocalDateTime.parse
+///     （可带 ofPattern）→ 按 pattern 形态给日期字面量；
+///   Date.valueOf → "2024-01-01"；_parseDate("fmt",…) → fmt 驱动。
+/// Callee strings must be complete `name(` tokens — a bare "Long.parse"
+/// prefix lands mid-identifier and the paren scan never closes.
+fn consumption_literal(body: &[String], jn: &str) -> Option<String> {
+    const NUMERIC_FNS: &[&str] = &[
+        "Double.parseDouble(",
+        "Double.valueOf(",
+        "Float.parseFloat(",
+        "Float.valueOf(",
+        "Long.parseLong(",
+        "Long.valueOf(",
+        "Long.decode(",
+        "Integer.parseInt(",
+        "Integer.valueOf(",
+        "Integer.decode(",
+        "Short.parseShort(",
+        "Short.valueOf(",
+        "Byte.parseByte(",
+        "Byte.valueOf(",
+        "_toLong(",
+        "_toInteger(",
+        "_toDouble(",
+        "_toFloat(",
+        "_toBigDecimal(",
+        "new java.math.BigDecimal(",
+        "BigDecimal.valueOf(",
+    ];
+    for line in body {
+        if call_inner_text(line, NUMERIC_FNS, jn).is_some() {
+            return Some("\"20240101\"".to_string());
+        }
+    }
+    for line in body {
+        if call_inner_text(line, &["Timestamp.valueOf("], jn).is_some() {
+            return Some("\"2024-01-01 00:00:00\"".to_string());
+        }
+    }
+    for line in body {
+        if let Some(inner) = call_inner_text(
+            line,
+            &[
+                "LocalDateTime.parse(",
+                "LocalTime.parse(",
+                "Instant.parse(",
+                "OffsetDateTime.parse(",
+                "ZonedDateTime.parse(",
+                "LocalDate.parse(",
+            ],
+            jn,
+        ) {
+            let fmt = extract_call_pattern(&inner).unwrap_or_default();
+            return Some(temporal_parse_literal(line, &fmt));
+        }
+    }
+    for line in body {
+        if call_inner_text(line, &["Date.valueOf("], jn).is_some() {
+            return Some("\"2024-01-01\"".to_string());
+        }
+    }
+    for line in body {
+        if let Some(inner) = call_inner_text(line, &["_parseDate("], jn) {
+            let fmt = extract_call_pattern(&inner).unwrap_or_default();
+            return Some(fmt_driven_date_literal(&fmt));
+        }
+    }
+    None
+}
+
+/// Cross-proc consumption: the param is forwarded verbatim into a
+/// `this.<method>(...)` call and the callee's parameter at the same position
+/// is itself consumed numerically/temporally (prcCalcStdstlPrice →
+/// prcGetIndexPrice's pISecurityId family). Recurses through further `this`
+/// calls; `visited` keys on (proc_name, lowercased param name) to break cycles.
+fn forwarded_consumption(
+    proc: &crate::types::ProcedureInfo,
+    pkg: &PackageInfo,
+    jn: &str,
+    visited: &mut std::collections::HashSet<(String, String)>,
+) -> Option<String> {
+    let param_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(jn))).unwrap();
+    let body = proc_consumption_body(proc);
+    for line in &body {
+        for (callee_name, args_inner) in call_sites(line) {
+            let args = split_top_level_args(&args_inner);
+            for (idx, arg) in args.iter().enumerate() {
+                if !param_re.is_match(arg) {
+                    continue;
+                }
+                for callee in pkg.procedures.iter().filter(|c| java_method_name(&c.proc_name) == callee_name) {
+                    let Some(cparam) = callee.parameters.get(idx) else {
+                        continue;
+                    };
+                    if cparam.is_out() {
+                        continue;
+                    }
+                    let cjn = snake_to_camel(&cparam.name);
+                    if !visited.insert((callee.proc_name.clone(), cparam.name.to_lowercase())) {
+                        continue;
+                    }
+                    let cbody = proc_consumption_body(callee);
+                    if let Some(v) = consumption_literal(&cbody, &cjn) {
+                        return Some(v);
+                    }
+                    if let Some(v) = forwarded_consumption(callee, pkg, &cjn, visited) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract `(method_name, inner_args)` for every call site in `line` whose
+/// receiver is `this` or absent — `this.foo(...)`, `foo(...)`. Calls on other
+/// receivers (`mapper.x(`, `service.y(`, `String.valueOf(`) are skipped.
+fn call_sites(line: &str) -> Vec<(String, String)> {
+    let call_re = regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
+    let mut out = Vec::new();
+    for caps in call_re.captures_iter(line) {
+        let m = caps.get(1).unwrap();
+        let before = line[..m.start()].trim_end();
+        let ok = before.ends_with("this.")
+            || !(before.ends_with('.') || before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if !ok {
+            continue;
+        }
+        // `(` position = end of the whole match minus the `(`.
+        let whole = caps.get(0).unwrap();
+        let open = whole.end() - 1;
+        if let Some(inner) = paren_inner_at(line, open) {
+            out.push((m.as_str().to_string(), inner));
+        }
+    }
+    out
+}
+
+/// Text inside the paren group opened at byte `open` (which must be `(`),
+/// respecting string/char literals and nested parens.
+fn paren_inner_at(line: &str, open: usize) -> Option<String> {
+    let bytes = line.as_bytes();
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 1i32;
+    let mut j = open + 1;
+    let mut in_str = false;
+    let mut in_chr = false;
+    let mut esc = false;
+    while j < bytes.len() && depth > 0 {
+        let c = bytes[j];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if in_chr {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'\'' {
+                in_chr = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'\'' => in_chr = true,
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+        }
+        j += 1;
+    }
+    if depth == 0 {
+        Some(line[open + 1..j - 1].to_string())
+    } else {
+        None
+    }
+}
+
+/// Split call arguments on top-level commas (depth 0 across
+/// parens/brackets/braces, string/char literals skipped).
+fn split_top_level_args(inner: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut in_chr = false;
+    let mut esc = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if in_chr {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'\'' {
+                in_chr = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'\'' => in_chr = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => {
+                    args.push(inner[start..i].trim().to_string());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() || !args.is_empty() {
+        args.push(tail.to_string());
+    }
+    args
 }
 
 /// A mapper method is a count query when "count" appears as a standalone
@@ -1538,12 +1976,14 @@ mod tests {
         // Issue #136 batch-4 F6 (case d): `fnc_decimal(p_value VARCHAR2)`
         // lowers `TO_NUMBER(p_value)` to `new BigDecimal(pValue)` — the
         // generic "test_p_value" placeholder throws NumberFormatException.
-        // A String param consumed by a numeric parse must get "1".
+        // A String param consumed by a numeric parse must get a parseable
+        // literal — #144 batch7 parity: "20240101" (also satisfies
+        // yyyymmdd date shape and substr(len-2) consumers).
         let mut proc = make_proc("fnc_decimal");
         proc.java_logic_lines.push("return (new java.math.BigDecimal(pValue)).longValue();".into());
         let pkg = make_pkg("pkg_x", vec![]);
         let val = domain_test_value(&proc, &pkg, "String", "p_value", "varchar2", None);
-        assert_eq!(val, "\"1\"");
+        assert_eq!(val, "\"20240101\"");
         // A String param NOT consumed numerically keeps the placeholder.
         proc.java_logic_lines.clear();
         proc.java_logic_lines.push("return String.valueOf(pValue);".into());
@@ -1552,5 +1992,51 @@ mod tests {
         // Numeric params already get numeric literals.
         let val = domain_test_value(&proc, &pkg, "Long", "p_num", "number", None);
         assert!(val.ends_with('L') || val.parse::<i64>().is_ok() || val.contains("BigDecimal"), "got: {}", val);
+    }
+
+    #[test]
+    fn test_domain_test_value_consumption_analysis() {
+        // #144 batch7 parity: String param consumed by Long.parseLong nested
+        // inside String.valueOf/substring wrappers still gets "20240101" —
+        // the paren-aware scanner sees through arbitrary nesting (the old
+        // `[^()]*` regex missed pISecurityId-family shapes → NFE).
+        let mut proc = make_proc("fnc_parse");
+        proc.java_logic_lines.push("vX = Long.parseLong(String.valueOf(String.valueOf(pVal).trim()));".into());
+        let pkg = make_pkg("pkg_x", vec![]);
+        let val = domain_test_value(&proc, &pkg, "String", "p_val", "varchar2", None);
+        assert_eq!(val, "\"20240101\"");
+
+        // Timestamp.valueOf consumer → ISO datetime literal.
+        proc.java_logic_lines.clear();
+        proc.java_logic_lines.push("vX = java.sql.Timestamp.valueOf(String.valueOf(pVal));".into());
+        let val = domain_test_value(&proc, &pkg, "String", "p_val", "varchar2", None);
+        assert_eq!(val, "\"2024-01-01 00:00:00\"");
+
+        // LocalDate.parse with ofPattern → pattern-shaped date literal.
+        proc.java_logic_lines.clear();
+        proc.java_logic_lines.push("vX = _parseLocalDate(String.valueOf(pVal), \"[yyyyMMdd][yyyy-MM-dd]\");".into());
+        // _parseLocalDate is a service helper, not a parse consumer — falls
+        // through to default_test_value; *val* name has no keyword hit.
+        let val = domain_test_value(&proc, &pkg, "String", "p_val", "varchar2", None);
+        assert_eq!(val, "\"test_pVal\"");
+
+        // equals-literal sampling (Python step1 `_eq`): String param gets
+        // the compared literal.
+        proc.java_logic_lines.clear();
+        proc.java_logic_lines.push("if (java.util.Objects.equals(pMode, \"REPLACE\")) { }".into());
+        let val = domain_test_value(&proc, &pkg, "String", "p_mode", "varchar2", None);
+        assert_eq!(val, "\"REPLACE\"");
+    }
+
+    #[test]
+    fn test_default_test_value_string_keywords() {
+        // #144 batch7 parity: *date* names → YYYYMMDD; expanded keyword set.
+        assert_eq!(default_test_value("String", "pBizDate"), "\"20240101\"");
+        assert_eq!(default_test_value("String", "pMode"), "\"1\"");
+        assert_eq!(default_test_value("String", "pKind"), "\"1\"");
+        assert_eq!(default_test_value("String", "pStatus"), "\"1\"");
+        assert_eq!(default_test_value("String", "pFreq"), "\"1\"");
+        assert_eq!(default_test_value("String", "pNum"), "\"1\"");
+        assert_eq!(default_test_value("String", "pOther"), "\"test_pOther\"");
     }
 }

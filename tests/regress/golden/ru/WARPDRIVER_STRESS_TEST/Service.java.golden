@@ -80,7 +80,7 @@ public class WarpdriverStressTestService {
         boolean running = true;
         int _smGuard = 0;
         java.util.List<Object> vCurOrders = new java.util.ArrayList<>();
-        java.sql.Date vDate = java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pBizDate), java.time.format.DateTimeFormatter.ofPattern("[yyyy-MM-dd][yyyyMMdd][yyyy-M-d]")));
+        java.sql.Date vDate = java.sql.Date.valueOf(_parseLocalDate(String.valueOf(pBizDate), "[yyyy-MM-dd][yyyyMMdd][yyyy-M-d]"));
         java.util.List<Map<String, Object>> vItemTab = new java.util.ArrayList<>();
         Object v_cur_orders = null;
         try {
@@ -174,6 +174,7 @@ public class WarpdriverStressTestService {
                         try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (Exception _tx) {}
                     }
                     this.spAutonomousAudit("ORCH_END", String.valueOf(String.valueOf(String.valueOf("Total=").concat(String.valueOf(vSum))).concat(String.valueOf("|Items="))).concat(String.valueOf(vIdx)));
+                    running = false;
                     break;
                     default:
                     running = false;
@@ -262,7 +263,7 @@ public class WarpdriverStressTestService {
     public void spGotoSkipLogic(String pReportType, String pBizDate, AtomicReference<String> pContent) {
         String vDetail = "";
         String vHeader = null;
-        java.sql.Date vDate = java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pBizDate), java.time.format.DateTimeFormatter.ofPattern("[yyyy-MM-dd][yyyyMMdd][yyyy-M-d]")));
+        java.sql.Date vDate = java.sql.Date.valueOf(_parseLocalDate(String.valueOf(pBizDate), "[yyyy-MM-dd][yyyyMMdd][yyyy-M-d]"));
         vHeader = String.valueOf(String.valueOf(String.valueOf("=== 清算报告 (").concat(String.valueOf(pBizDate))).concat(String.valueOf(") ==="))).concat(String.valueOf(String.valueOf((char)(10))));
         if (!(java.util.Objects.equals(String.valueOf(pReportType).toUpperCase(), "SUMMARY"))) {
             // for rec in query: (       SELECT region_code,              COUNT(*) AS cnt,              SUM(settle_amount) AS amt,              AVG(fee_rate) AS avg_fee       FROM settlement       WHERE settle_date = v_date       GROUP BY region_code       HAVING COUNT(*) > 10       ORDER BY amt DESC     )
@@ -452,6 +453,7 @@ public class WarpdriverStressTestService {
                 pFinalState.set(String.valueOf(vState));
                 warpdriverStressTestMapper.insertStateTransitions_1(pOrderId,  pEvent,  vState);
                 // COMMIT;
+                running = false;
                 break;
                 default:
                 running = false;
@@ -616,6 +618,22 @@ public class WarpdriverStressTestService {
             if (key instanceof Integer) return node.get((Integer) key).asText();
             return node.get(String.valueOf(key)).asText();
         } catch (Exception e) { return null; }
+    }
+
+    private static java.time.LocalDate _parseLocalDate(String str, String pattern) {
+        String s = str == null ? "" : str.trim().split(" ")[0];
+        try {
+            if (pattern != null && !pattern.isEmpty()) {
+                return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern(pattern));
+            }
+            return java.time.LocalDate.parse(s);
+        } catch (Exception e) {
+            try {
+                return java.time.LocalDate.parse(s, java.time.format.DateTimeFormatter.ofPattern("[yyyy-MM-dd][yyyyMMdd]"));
+            } catch (Exception e2) {
+                return java.time.LocalDate.of(2024, 1, 1);
+            }
+        }
     }
 
     public Long nextval(String seqName) {

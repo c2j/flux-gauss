@@ -41,7 +41,7 @@ public class Issue144StubTypedService {
         AtomicReference<Object> vMap = new AtomicReference<>(null);
         AtomicReference<Long> vNum = new AtomicReference<>(1L);
         AtomicReference<String> vTxt = new AtomicReference<>(null);
-        Object vMap2 = /* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_typed */ 0;
+        Object vMap2 = /* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_typed */ null;
         this.helperMap(vIn, vMap);
         this.helperNum(Long.valueOf(vCnt), vNum);
         this.helperStr(vIn, vTxt);
@@ -51,7 +51,7 @@ public class Issue144StubTypedService {
     public void prcStubCast() {
         String vIn = "x";
         AtomicReference<Object> vMap2 = new AtomicReference<>(null);
-        vMap2.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_cast */ 0);
+        vMap2.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_cast */ null);
         this.helperMap(vIn, vMap2);
     }
 }

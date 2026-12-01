@@ -28,7 +28,7 @@ class CollReadServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcFill_success() {
-        AtomicReference<java.util.List<Long>> pArr = new AtomicReference<>(null);
+        AtomicReference<java.util.List<Long>> pArr = new AtomicReference<>(new java.util.ArrayList<>());
         String pTag = "test_pTag";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcFill(pArr, pTag);
