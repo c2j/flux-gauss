@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.33] - 2026-12-01
+
+### Fixed
+- issue #144 OUT/IN OUT carrier matrix (both engines) — the decision of where an OUT argument is read, written back, or promoted is now explicit at every call-site shape: statement-level `CALL`, expression-position calls (with pre/post write-back), `PERFORM`, and `return`/`throw` positions evaluate the callee result before writing the carrier; `IN OUT` mode normalizes to `INOUT` and the entry carrier no longer clears the incoming argument; cross-type `OUT`/`INOUT` carriers are seeded from the argument's semantics instead of a blank default; promoted collection carriers unwrap before a parameterized `.get(key)` read and before the skip path
+- issue #144 NULL semantics — SQL three-valued logic at value and predicate positions: `=` / `<>` fold to UNKNOWN (→ `null` in value context, no branch taken in `IF`) with boxed-numeric strict equality, and numeric comparisons route through `BigDecimal.compareTo` instead of `Objects.equals`; arithmetic and `ROUND` now propagate NULL rather than substituting `requireNonNullElse(…, 0)`; `_toX` helpers are static with nullable returns, and their consumption points are classified (null guard vs. propagation) at unboxing sites so `mvn test` no longer regresses
+- issue #144 real-corpus compile convergence (verify16: 16 procedure roots, 567 extracted fragments, both engines) — call-site reconciliation, nested-dead-code pruning, missing-return tail handling, `Object` numeric coercion, comparison/argument casts, parenthesized compound RHS casts, `WHILE`-condition date/number arithmetic, `char` literals resolved by code point in `_toX`, collection local carriers initialized empty rather than `null`, scalar `RECORD` field reads typed, and same-file multi-package inputs merged into one `Service` with cross-package calls rendered as `this.f(...)`
+- issue #144 extraction and binding — dedup keys in `merge_package_info` / extraction use the full overload signature (not the bare name), `@Param` names dedupe on the exact name, named-cursor `FOR` loop variables register as `Map`, SQL literals are masked before fragment filtering, and dynamic SQL record fields emit `#{root_field}` + `root.get(...)` placeholders
+- issue #143 — full review-feedback fix set (records / sublink / xml repro fixtures added)
+- demo integration tests — itest fixture and schema generation converged so the L0 demo gate runs from generated output alone
+
+### Added
+- `scripts/dual_engine_diff.sh` cross-engine divergence harness, wired as a budgeted CI job (known divergences counted, `ENGINE_FAIL` and `file_set` deltas now affect the exit code); budget currently raised 700 → 750 → 800 → 1400 while the #144 NULL/3VL and seeding-semantics changes are ported engine-to-engine — it is expected to fall back once Rust and Python converge
+- 24 regression fixtures under `tests/regress/fixtures/issue_144_*.sql` (plus 3 for `issue_143`) with synced `ru` goldens, and `tests/regress/test_compile_gate.py` (generated-project `mvn compile` gate that no longer silently skips in CI)
+
+### Known issues
+- Python engine: GOTO-derived state machines exit on the first pass (`SplitTradeStep3ShService.prcTrdHzByfund` and 3 more, 2 of them business roots) — tracked in #146, which also records that the same root cause is present in the Rust output (entry SELECTs still fire there)
+- Both engines: generated integration tests carry zero executable assertions and skip the non-terminating-loop cases (`#150` Python / `#148` Rust); silent semantic degradation is tracked separately (`#152` Python / `#149` Rust), along with `#147` / `#151` for Rust config and closure gaps
+
 ## [0.6.32] - 2026-11-26
 
 ### Fixed
