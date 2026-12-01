@@ -18,6 +18,14 @@ public class OrderService {
         this.orderMapper = orderMapper;
     }
 
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
+
     private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
@@ -39,9 +47,9 @@ public class OrderService {
     @Transactional
     public void createOrder(Long pUserId, Long pProductId, Integer pQty) {
         int _sqlRowCount = 0;
-        // CALL pkg_inventory.reserve_stock(...)
+        _unresolvedProcCall("pkg_inventory.reserve_stock");
         _sqlRowCount = orderMapper.insertTOrders(pUserId, pProductId, pQty);
-        // PERFORM pkg_common . log_operation ( 'ORDER' , 'CREATE' , 0 )
+        _unresolvedProcCall("PERFORM pkg_common.log_operation");
     }
 
     // Source: pkg_order.cancel_order (PROCEDURE) — pkg_order.sql:14-29
@@ -56,10 +64,10 @@ public class OrderService {
         _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
         vProductId = (_row.get("product_id") != null ? (_row.get("product_id") instanceof Number ? ((Number) (_row.get("product_id"))).longValue() : java.util.Objects.requireNonNullElse(_toLong(_row.get("product_id")), 0L)) : 0L);
         vQty = (_row.get("qty") != null ? (_row.get("qty") instanceof Number ? ((Number) _row.get("qty")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("qty")), 0)) : 0);
-        // CALL pkg_inventory.release_stock(...)
+        _unresolvedProcCall("pkg_inventory.release_stock");
         _sqlRowCount = orderMapper.updateTOrders(pOrderId);
-        // PERFORM pkg_common . log_operation ( 'ORDER' , 'CANCEL' , p_order_id )
-        // PERFORM pkg_common . send_notification ( 'SMS' , 'Order cancelled' )
+        _unresolvedProcCall("PERFORM pkg_common.log_operation");
+        _unresolvedProcCall("PERFORM pkg_common.send_notification");
     }
 
     // Source: pkg_order.get_order_detail (PROCEDURE) — pkg_order.sql:31-40
@@ -69,9 +77,9 @@ public class OrderService {
 
     // Source: pkg_order.batch_create_orders (PROCEDURE) — pkg_order.sql:42-51
     public void batchCreateOrders(Long pUserId, String pItems) {
-        // CALL pkg_order.create_order(...)
-        // PERFORM pkg_common . log_operation ( 'ORDER' , 'BATCH_CREATE' , p_user_id )
-        // PERFORM pkg_common . send_notification ( 'EMAIL' , 'Batch order created' )
+        _unresolvedProcCall("pkg_order.create_order");
+        _unresolvedProcCall("PERFORM pkg_common.log_operation");
+        _unresolvedProcCall("PERFORM pkg_common.send_notification");
     }
 
     // Source: pkg_order.complete_order (PROCEDURE) — pkg_order.sql:53-61
@@ -79,7 +87,7 @@ public class OrderService {
     public void completeOrder(Long pOrderId) {
         int _sqlRowCount = 0;
         _sqlRowCount = orderMapper.updateTOrders_1(pOrderId);
-        // PERFORM pkg_common . log_operation ( 'ORDER' , 'COMPLETE' , p_order_id )
-        // PERFORM pkg_common . send_notification ( 'EMAIL' , 'Order completed' )
+        _unresolvedProcCall("PERFORM pkg_common.log_operation");
+        _unresolvedProcCall("PERFORM pkg_common.send_notification");
     }
 }

@@ -24,6 +24,14 @@ public class GaussCompleteExamplesService {
         this.gaussCompleteExamplesMapper = gaussCompleteExamplesMapper;
     }
 
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
+
     private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
@@ -131,12 +139,12 @@ public class GaussCompleteExamplesService {
         }
         vEnd = (String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1);
         while (vEnd > 0) {
-            // CALL v_array(...)
+            _unresolvedProcCall("v_array");
             vIdx = _toInteger(_dAdd(_toDouble(vIdx), _toDouble(1)));
             vStart = _toInteger(_dAdd(_toDouble(vEnd), _toDouble(String.valueOf(pDelimiter).length())));
             vEnd = (String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1);
         }
-        // CALL v_array(...)
+        _unresolvedProcCall("v_array");
         return vArray;
     }
 
@@ -520,8 +528,8 @@ public class GaussCompleteExamplesService {
         java.util.Map<String, Object> _row = null;
         while (true) {
             if (++_loopGuard1 > 1000) { break; }
-            // CALL map_object.ad_item(...)
-            // CALL map_object.ad_item(...)
+            _unresolvedProcCall("map_object.ad_item");
+            _unresolvedProcCall("map_object.ad_item");
             vLevel = /* TODO: funcGetFrameDate() */ null;
             vLevel = /* TODO: funcGetFrameDate() */ null + "-sss";
             found = pCursorIdx < (pCursorResult != null ? pCursorResult.size() : 0);
@@ -550,9 +558,9 @@ public class GaussCompleteExamplesService {
         List<Map<String, Object>> vCursor1 = new java.util.ArrayList<>();
         List<Map<String, Object>> vCursor2 = new java.util.ArrayList<>();
         String vResult = null;
-        // CALL proc_get_raw_cursor(...)
-        // CALL proc_enhance_cursor(...)
-        // CALL proc_consume_cursor(...)
-        // CALL DBE_OUTPUT.PRINT_LINE(...)
+        _unresolvedProcCall("proc_get_raw_cursor");
+        _unresolvedProcCall("proc_enhance_cursor");
+        _unresolvedProcCall("proc_consume_cursor");
+        _unresolvedProcCall("DBE_OUTPUT.PRINT_LINE");
     }
 }

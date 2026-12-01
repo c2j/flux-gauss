@@ -31,7 +31,7 @@ class WarpdriverStressTestServiceTest {
     void test_spAutonomousAudit_success() {
         String pAction = "test_pAction";
         String pDetail = "test_pDetail";
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -98,7 +98,7 @@ class WarpdriverStressTestServiceTest {
         String pSql = "test_pSql";
         Long pParam1 = 100L;
         String pParam2 = "test_pParam2";
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -168,7 +168,7 @@ class WarpdriverStressTestServiceTest {
         String pMode = "FAST";
         AtomicReference<java.math.BigDecimal> pTotalAmt = new AtomicReference<>(null);
         AtomicReference<Long> pLogId = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -234,7 +234,7 @@ class WarpdriverStressTestServiceTest {
     void test_spGotoCleanupMaster_success() {
         Long pOrderId = 1L;
         AtomicReference<String> pResult = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -292,6 +292,7 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.insertSpSavepointHell(any())).thenReturn(1);
         when(warpdriverStressTestMapper.selectAccounts_1(any(), any())).thenReturn(null);
         service.spGotoCleanupMaster(pOrderId, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -299,7 +300,7 @@ class WarpdriverStressTestServiceTest {
     void test_spGotoLoopPurge_success() {
         Integer pRetentionDays = 1;
         AtomicReference<Integer> pDeletedCnt = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -365,7 +366,7 @@ class WarpdriverStressTestServiceTest {
         String pReportType = "1";
         String pBizDate = "2024-01-01";
         AtomicReference<String> pContent = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -430,7 +431,7 @@ class WarpdriverStressTestServiceTest {
     void test_spGotoDeepEscape_success() {
         Long pBatchId = 1L;
         AtomicReference<Integer> pInvalidCnt = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -498,7 +499,7 @@ class WarpdriverStressTestServiceTest {
         Long pOrderId = 1L;
         String pEvent = "SUBMIT";
         AtomicReference<String> pFinalState = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -564,7 +565,7 @@ class WarpdriverStressTestServiceTest {
     void test_spDynamicSchedulerDispatch_success() {
         String pTaskList = "1,2,3";
         String pJobPrefix = "test_pJobPrefix";
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -631,7 +632,7 @@ class WarpdriverStressTestServiceTest {
     void test_fnRecursiveTreeCleanup_success() {
         Long pParentId = 1L;
         Integer pDepth = 0;
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -698,7 +699,7 @@ class WarpdriverStressTestServiceTest {
     void test_fnArrayJsonbProcessor_success() {
         String pItems = "test_pItems";
         java.math.BigDecimal pDiscount = new java.math.BigDecimal("99.99");
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -765,7 +766,7 @@ class WarpdriverStressTestServiceTest {
         Long pCustomerId = 1L;
         AtomicReference<Map<String, Object>> pCurOrders = new AtomicReference<>(null);
         AtomicReference<Map<String, Object>> pCurPayments = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
@@ -832,7 +833,7 @@ class WarpdriverStressTestServiceTest {
         Long pAccountId = 1L;
         java.math.BigDecimal pAmount = new java.math.BigDecimal("99.99");
         AtomicReference<java.math.BigDecimal> pFinalBal = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("v_rec", new java.util.HashMap<String,Object>()); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("total_amount", java.math.BigDecimal.TEN); m.put("status", "test"); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpMainOrchestrator_2(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }

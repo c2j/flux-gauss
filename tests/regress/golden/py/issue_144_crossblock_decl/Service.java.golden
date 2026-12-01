@@ -17,6 +17,14 @@ public class Issue144CrossblockDeclService {
     public Issue144CrossblockDeclService(Issue144CrossblockDeclMapper issue144CrossblockDeclMapper) {
         this.issue144CrossblockDeclMapper = issue144CrossblockDeclMapper;
     }
+
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
     // Source: pkg_issue144xb_helper.helper (PROCEDURE) — issue_144_crossblock_decl.sql:7-16
     public void helper(Long pIIn, AtomicReference<String> pOOut, AtomicReference<Long> pOFlag) {
         pOOut.set(null);
@@ -38,9 +46,9 @@ public class Issue144CrossblockDeclService {
             vRetmsg = null;
             vFlag = Long.valueOf(0);
             if (pIId > 0) {
-                // CALL pkg_issue144xb_helper.helper(...)
+                _unresolvedProcCall("pkg_issue144xb_helper.helper");
             }
-            // CALL pkg_issue144xb_helper.helper(...)
+            _unresolvedProcCall("pkg_issue144xb_helper.helper");
             pOMsg.set(String.valueOf(vRetmsg));
         } catch (Exception e) { // EXCEPTION handlers — src: issue_144_crossblock_decl.sql:34
             pOMsg.set(String.valueOf(vRetmsg));

@@ -32,6 +32,7 @@ class Issue48LongComparetoStringServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue48LongComparetoStringMapper.selectDualCount(any())).thenReturn(1);
         service.procCheckProId(pProId, pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -63,5 +64,6 @@ class Issue48LongComparetoStringServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue48LongComparetoStringMapper.selectDualCount(any())).thenReturn(1);
         service.procCompareLevel(pLevel, pThreshold, pResult);
+        assertNotNull(pResult.get());
     }
 }

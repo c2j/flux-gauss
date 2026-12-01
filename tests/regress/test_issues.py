@@ -1990,6 +1990,165 @@ class TestIssue144R2_Cmp3vl:
         assert "Supplier" not in svc
 
 
+class TestIssue145Sem:
+    """issue145-py-sem-031: three isomorphic semantic defects.
+
+    1) GOTO state machine entry seeding: a PL/pgSQL label sitting before
+       FETCH inside a LOOP must not seed `currentState` to a terminal stub —
+       entry lands on the state covering the loop body.
+    2) %ROWTYPE cursor rows: the mapper returns a flat column map, so the
+       row carrier must bind `_row` directly — no `r_get_*` nested unwrap.
+    3) Unresolved cross-package calls in boolean context must emit the
+       conservative `_unresolvedCond` stub (WARN once + return false, never
+       throw) instead of a constant-false branch; active DML must still
+       reach the mapper. Searched CASE statements
+       (`CASE WHEN <predicate>`) must test the predicate, not compare a
+       null operand (constant-false `Objects.equals(null, ...)`)."""
+
+    SQL_FILE = "issue_145_sem_031.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "Sem031"))
+
+    def test_goto_entry_is_loop_body_state(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "PrcGotoRowState currentState = PrcGotoRowState.ErrorRow;" in svc, (
+            f"entry state must be the state carrying the loop body, got:\n{svc[:2500]}"
+        )
+        # The entry case must contain the fetch-loop work, not just a terminator
+        entry_case = svc.split("case ErrorRow:", 1)[1].split("case ", 1)[0]
+        assert "selectPrcGotoRow_1" in entry_case, (
+            f"entry state case must contain the loop body DML, got:\n{entry_case[:800]}"
+        )
+        assert "running = false;" in entry_case  # case still terminates
+
+    def test_rowtype_uses_flat_map(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "rGetData = (Map<String, Object>) _row;" in svc, (
+            f"%ROWTYPE single-var FETCH must bind the flat row map, got:\n{svc[:2500]}"
+        )
+        assert '_row.get("r_get' not in svc
+        assert 'rGetData.get("a")' in svc
+
+    def test_unresolved_call_warns_and_defaults_false(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031"))
+        assert '_unresolvedCond("fnc_missing")' in svc, (
+            f"unresolved call in boolean context must emit _unresolvedCond, got:\n{svc[:2500]}"
+        )
+        assert "private static boolean _unresolvedCond" in svc
+        # issue145-sem-031b: conservative stub — WARN once + return false, never throw
+        assert "UNRESOLVED-CALL boolean condition treated as FALSE" in svc
+        assert "return false;" in svc
+        assert "Unresolved function call in boolean condition" not in svc
+        assert "Objects.equals(null" not in svc
+        # the active DML inside the IF branch still reaches the mapper
+        assert "updatePrcUnresolvedCond" in svc or "UPDATE" in svc or "Mapper" in svc
+        # generated unit test must be marked Disabled (unresolved-callee)
+        test_src = _read_generated(out_dir, _test_path(out_dir, "Sem031"))
+        assert "unresolved-callee" in test_src, (
+            f"unresolved-callee stub must mark the generated test @Disabled, got:\n{test_src[:1500]}"
+        )
+
+    def test_searched_case_uses_predicate(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert '} else if (Arrays.asList("4", "5", "6").contains(pAccrualType)) {' in svc, (
+            f"searched CASE WHEN must emit the predicate directly, got:\n{svc[:2500]}"
+        )
+        assert "Objects.equals(null, java.util.Objects.equals(pAccrualType" not in svc
+
+
+class TestIssue145Sem031c:
+    """issue145-py-sem-031c A/B: bare-name CALL resolution + missing-proc tier.
+
+    A) A bare procedure call (no package qualifier) that the caller's own
+       package does not define must resolve against every package in the
+       conversion closure — covering schema-level procedures such as
+       BIGFUND.PRC_* invoked via search_path — and emit a real
+       cross-service call instead of a silent `// CALL` comment.
+    B) A call whose callee is absent from the whole closure must emit the
+       `_unresolvedProcCall` warn+no-op stub (compilable, never silent)
+       and be listed in the conversion report's dedicated
+       "被调用但闭包缺失" tier (kind=missing_procedure)."""
+
+    CALLEE = "issue_145_sem_031c_callee.sql"
+    CALLER = "issue_145_sem_031c_caller.sql"
+
+    def _out(self, tmp_path):
+        return _run_cli_pipeline([self.CALLEE, self.CALLER], tmp_path)
+
+    def test_bare_call_resolves_to_schema_level_proc(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031cCaller"))
+        assert "bigfundService.prcSem031cCjqsAll(pIDate, pOSucceed);" in svc, (
+            f"bare-name call must emit a real cross-service call, got:\n{svc[:2500]}"
+        )
+        assert "// CALL" not in svc
+
+    def test_missing_callee_emits_stub_not_comment(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031cCaller"))
+        assert '_unresolvedProcCall("prc_sem031c_not_in_closure");' in svc, (
+            f"missing callee must emit the _unresolvedProcCall stub, got:\n{svc[:2500]}"
+        )
+        assert "// CALL" not in svc
+        assert "private static void _unresolvedProcCall" in svc
+        assert "UNRESOLVED-CALL procedure treated as no-op" in svc
+
+    def test_report_lists_missing_procedure_tier(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        report = _read_generated(
+            out_dir, ".fluxgauss/reports/conversion-report-latest.md")
+        assert "被调用但闭包缺失的存储过程" in report, (
+            f"report must contain the missing-procedure tier, got:\n{report[:2000]}"
+        )
+        assert "prc_sem031c_not_in_closure" in report
+        assert "prc_sem031c_cjqs_all" not in report.split("被调用但闭包缺失")[1].split("###")[0], (
+            "resolved bare-name call must NOT appear in the missing tier"
+        )
+
+
+class TestIssue145Sem031cE:
+    """issue145-py-sem-031c E: root-entry business assertions.
+
+    Root procedures (call-graph entries / procedure_filter targets) get:
+    - success-path OUT-param assertions (non-'0' literal analysis decides
+      assertNotNull vs lenient null||"0"),
+    - an errorBranch probe test: guard error literals + INVALID/00000000/null
+      bad inputs must throw or yield non-'0' succeed; branch-less procs abort
+      via assumeTrue instead of false-failing,
+    - success-test String inputs that avoid error-guard literals."""
+
+    FIXTURE = "issue_145_sem_031c_e.sql"
+
+    def _test_src(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.FIXTURE], tmp_path)
+        return _read_generated(out_dir, _test_path(out_dir, "Sem031cE"))
+
+    def test_success_test_asserts_out_param(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        assert "assertNotNull(pOSucceed.get());" in tst, (
+            f"success OUT assert missing, got:\n{tst[:2500]}"
+        )
+
+    def test_success_input_avoids_error_literal(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        success = tst.split("test_prcSem031cERoot_success")[1].split("@Test")[0]
+        assert 'String pIDate = "OK";' in success, (
+            f"success test must use the non-error literal 'OK', got:\n{success[:800]}"
+        )
+
+    def test_error_branch_probe_present(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        assert "test_prcSem031cERoot_errorBranch" in tst
+        eb = tst.split("test_prcSem031cERoot_errorBranch")[1]
+        assert 'String pIDate = "BAD";' in eb, "guard error literal must be probed"
+        assert '"INVALID"' in eb and "null" in eb
+        assert "assumeTrue(__errSeen" in eb
+        assert '!"0".equals(pOSucceed.get())' in eb
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:

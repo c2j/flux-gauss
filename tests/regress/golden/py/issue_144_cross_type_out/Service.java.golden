@@ -18,6 +18,14 @@ public class Issue144CrossTypeOutService {
         this.issue144CrossTypeOutMapper = issue144CrossTypeOutMapper;
     }
 
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
+
     private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
@@ -48,7 +56,7 @@ public class Issue144CrossTypeOutService {
     // Source: pkg_cross_caller.prc_drive (PROCEDURE) — issue_144_cross_type_out.sql:29-37
     public void prcDrive(AtomicReference<Integer> pSrc, AtomicReference<Integer> pDst) {
         pDst.set(null);
-        // CALL pkg_cross_callee.prc_take(...)
-        // CALL pkg_cross_callee.prc_take(...)
+        _unresolvedProcCall("pkg_cross_callee.prc_take");
+        _unresolvedProcCall("pkg_cross_callee.prc_take");
     }
 }

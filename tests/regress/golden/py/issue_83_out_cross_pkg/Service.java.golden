@@ -17,6 +17,14 @@ public class Issue83OutCrossPkgService {
     public Issue83OutCrossPkgService(Issue83OutCrossPkgMapper issue83OutCrossPkgMapper) {
         this.issue83OutCrossPkgMapper = issue83OutCrossPkgMapper;
     }
+
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
     // Source: pkg_callee.plan_increment (PROCEDURE) — issue_83_out_cross_pkg.sql:8-11
     public void planIncrement(String pSource, AtomicReference<Long> pIdFrom, AtomicReference<Long> pIdTo) {
         pIdFrom.set(null);
@@ -33,9 +41,9 @@ public class Issue83OutCrossPkgService {
     public void runDaily(String pRunId) {
         Long vRows = 0L;
         Long vMonths = 0L;
-        // CALL pkg_callee.build_incremental(...)
+        _unresolvedProcCall("pkg_callee.build_incremental");
         if (vRows > 0) {
         }
-        // CALL pkg_callee.plan_increment(...)
+        _unresolvedProcCall("pkg_callee.plan_increment");
     }
 }

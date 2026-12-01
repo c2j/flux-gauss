@@ -307,4 +307,6 @@ MULTI_FILE_FIXTURES = {
     "issue_70_casefold_lower.sql",
     "issue_71_parity_callee.sql",
     "issue_71_parity_caller.sql",
+    "issue_145_sem_031c_callee.sql",
+    "issue_145_sem_031c_caller.sql",
 }

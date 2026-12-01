@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue145Sem031Mapper">
+
+    <!-- Source: issue_145_sem_031.sql:20-20 — pkg_sem031.prc_goto_row.selectPrcGotoRow_1 -->
+    <select id="selectPrcGotoRow_1" parameterType="string" resultType="java.util.LinkedHashMap">
+        select
+          a,
+          b
+        from dual
+    </select>
+
+    <!-- Source: issue_145_sem_031.sql:50-50 — pkg_sem031.prc_unresolved_cond.updateSomeTable -->
+    <update id="updateSomeTable" parameterType="string">
+        update some_table set col = 'x' where id = #{pIDate, jdbcType=VARCHAR, javaType=String}
+    </update>
+
+</mapper>

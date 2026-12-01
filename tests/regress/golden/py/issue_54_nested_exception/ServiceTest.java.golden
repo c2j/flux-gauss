@@ -33,6 +33,7 @@ class Issue54NestedExceptionServiceTest {
         when(issue54NestedExceptionMapper.selectTIssue54Data_1()).thenReturn("1");
         when(issue54NestedExceptionMapper.selectTIssue54Data_2()).thenReturn("1");
         service.procNestedBlockInHandler(pResult);
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -44,5 +45,6 @@ class Issue54NestedExceptionServiceTest {
         when(issue54NestedExceptionMapper.selectTIssue54Data_1()).thenReturn("1");
         when(issue54NestedExceptionMapper.selectTIssue54Data_2()).thenReturn("1");
         service.procThreeLevelNested(pResult);
+        assertNotNull(pResult.get());
     }
 }

@@ -38,6 +38,7 @@ class Issue144ServicetestArgtypesServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.prcArgtypesDefaults(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, pResult);
+        assertNotNull(pResult.get());
         verify(issue144ServicetestArgtypesMapper, atLeast(0)).insertTIssue144Argtypes(any(), any(), any(), any(), any(), any(), any(), any());
     }
 }
