@@ -650,6 +650,7 @@ fn issue_71_schema_qualified_cross_package_call_resolves() {
         &report_dir.to_string_lossy(),
         1,
         &result.filter_dropped_packages,
+        vec![],
     );
     // 合并后两包过程同属 LogService，sql_package 均为合并包名 "PKG_LOG"。
     assert!(report
@@ -705,6 +706,7 @@ fn issue_71_cross_schema_package_collision_is_reported() {
         &out_dir.to_string_lossy(),
         2,
         &result.filter_dropped_packages,
+        vec![],
     );
     assert!(
         report.to_markdown().contains("A.PKG_DUP, B.PKG_DUP"),
@@ -812,6 +814,7 @@ fn issue_120_procedure_filter_selects_closure_only() {
         &out_dir.to_string_lossy(),
         3,
         &result.filter_dropped_packages,
+        vec![],
     );
     report.procedure_filter = config.procedure_filter.clone().unwrap_or_default();
     let md = report.to_markdown();

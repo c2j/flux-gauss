@@ -232,6 +232,7 @@ impl FluxGaussMcpServer {
             &output_dir,
             sql_files.len(),
             &result.filter_dropped_packages,
+            vec![],
         );
         report.procedure_filter = config.procedure_filter.clone().unwrap_or_default();
         report.unmatched_filter = result.filter_unmatched.clone();

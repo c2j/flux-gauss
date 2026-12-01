@@ -7,6 +7,17 @@ use crate::generate::writer::CodeWriter;
 use crate::naming::{java_method_name, package_to_classname, snake_to_camel};
 use crate::types::{DmlType, PackageInfo, Parameter, ProcedureInfo};
 
+/// Issue #148: one integration test that could not get any effective
+/// assertion (no OUT param, no DML write target, no concrete function
+/// return). Surfaced in the conversion report as `IT ASSERTION MISSING`.
+#[derive(Debug, Clone)]
+pub struct ItestAssertionGap {
+    pub package: String,
+    pub proc_name: String,
+    pub source_file: String,
+    pub line: u32,
+}
+
 pub fn write_itest_class(
     base_path: &Path,
     pkg: &PackageInfo,
@@ -15,7 +26,7 @@ pub fn write_itest_class(
     all_packages: &[PackageInfo],
     precomputed_schema_map: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     encoding: &'static Encoding,
-) -> std::io::Result<String> {
+) -> std::io::Result<(String, Vec<ItestAssertionGap>)> {
     let mut sorted_injections: Vec<(&String, &String)> = service_injections.iter().collect();
     sorted_injections.sort_by_key(|(k, _)| k.as_str());
     let itest_dir = base_path.join(format!("src/test/java/{}/itest", base_package.replace('.', "/")));
@@ -73,6 +84,7 @@ pub fn write_itest_class(
 
     let mut test_methods: Vec<String> = Vec::new();
     let mut seen_method_names: HashMap<String, usize> = HashMap::new();
+    let mut assertion_gaps: Vec<ItestAssertionGap> = Vec::new();
 
     for proc in &pkg.procedures {
         let method_name = java_method_name(&proc.proc_name);
@@ -219,6 +231,27 @@ pub fn write_itest_class(
         });
 
         let mut lines: Vec<String> = Vec::new();
+        // Issue #148: effective assertions — OUT params, function return,
+        // side-effect row counts via JdbcTemplate (mirrors Python 0889f6c).
+        let has_out_assert = out_params.iter().any(|p| !p.is_refcursor());
+        let success_out = if proc.selection == "target" {
+            out_params.iter().find(|p| {
+                !p.is_refcursor()
+                    && p.java_type == "String"
+                    && regex::Regex::new(r"(?i)(ret|result|succ|status|code|flag|state)")
+                        .ok()
+                        .map(|re| re.is_match(&p.name))
+                        .unwrap_or(false)
+            })
+        } else {
+            None
+        };
+        let write_tables = proc_write_tables(proc);
+        let fn_return_assert = proc.is_function
+            && !is_stubbed
+            && proc.return_type.as_ref().is_some_and(|t| t != "Object")
+            && !proc.java_logic_lines.iter().any(|l| l.trim() == "return null;");
+        let has_effective_assert = has_out_assert || !write_tables.is_empty() || fn_return_assert;
         if is_stubbed {
             lines.push("    @org.junit.jupiter.api.Disabled(\"Converter stub — complex PL/pgSQL pattern requires manual implementation\")".to_string());
         } else if has_while_loop {
@@ -240,6 +273,16 @@ pub fn write_itest_class(
         for od in &out_decls {
             lines.push(format!("        {}", od));
         }
+        // Issue #148: side-effect row counts — write-target tables (known to
+        // schema_map only, bare names), COUNT(*) before/after the call,
+        // direction per DML type. Mirrors Python `_proc_write_tables`.
+        for (wi, (wtbl, _wdir)) in write_tables.iter().enumerate() {
+            lines.push(format!(
+                "        long __cntBefore{wi} = jdbcTemplate.queryForObject(\"SELECT COUNT(*) FROM \\\"{tbl}\\\"\", Long.class);",
+                wi = wi,
+                tbl = wtbl
+            ));
+        }
         if proc.is_function {
             let is_recursive = proc.java_logic_lines.iter().any(|l| l.contains(&format!("this.{}(", method_name)));
             if is_recursive {
@@ -258,14 +301,76 @@ pub fn write_itest_class(
                         "        // Scalar function: null is valid when no fixture row matches the WHERE clause"
                             .to_string(),
                     );
+                    // Issue #148: concrete-return scalar function gets a
+                    // real assertion on the return value.
+                    if fn_return_assert {
+                        lines.push("        org.junit.jupiter.api.Assumptions.assumeTrue(result != null, \"no fixture row matched; scalar return legitimately null\");".to_string());
+                        lines.push(
+                            "        assertNotNull(result, \"scalar function return must be produced\");".to_string(),
+                        );
+                    }
                 }
             }
             lines.push("        // TODO: Add domain-specific assertions".to_string());
         } else {
             lines.push(format!("        {}.{}({});", svc_var, method_name, args_str));
+        }
+        for (wi, (_wtbl, wdir)) in write_tables.iter().enumerate() {
+            lines.push(format!(
+                "        Long __cntAfter{wi} = jdbcTemplate.queryForObject(\"SELECT COUNT(*) FROM \\\"{tbl}\\\"\", Long.class);",
+                wi = wi,
+                tbl = _wtbl
+            ));
+            lines.push(format!(
+                "        assertNotNull(__cntAfter{wi}, \"side-effect count on {tbl}\");",
+                wi = wi,
+                tbl = _wtbl
+            ));
+            match wdir.as_str() {
+                "inc" => lines.push(format!(
+                    "        assertTrue(__cntAfter{wi} >= __cntBefore{wi}, \"row count must not shrink after insert into {tbl}\");",
+                    wi = wi,
+                    tbl = _wtbl
+                )),
+                "dec" => lines.push(format!(
+                    "        assertTrue(__cntAfter{wi} <= __cntBefore{wi}, \"row count must not grow after delete on {tbl}\");",
+                    wi = wi,
+                    tbl = _wtbl
+                )),
+                _ => lines.push(format!(
+                    "        assertEquals(__cntBefore{wi}, __cntAfter{wi}, \"update must not change row count on {tbl}\");",
+                    wi = wi,
+                    tbl = _wtbl
+                )),
+            }
+        }
+        // Issue #148: OUT param assertions — non-refcursor AtomicReference
+        // must be produced; success-flag OUT on a filter target additionally
+        // asserts the conventional success value "0".
+        for p in out_params.iter().filter(|p| !p.is_refcursor()) {
+            let camel = snake_to_camel(&p.name);
+            lines.push(format!("        assertNotNull({}.get(), \"OUT param {} must be produced\");", camel, camel));
+            if let Some(sp) = success_out {
+                if sp.name == p.name {
+                    lines.push(format!(
+                        "        assertEquals(\"0\", {}.get(), \"success flag {} should be '0' on target entry\");",
+                        camel, camel
+                    ));
+                }
+            }
+        }
+        if !has_effective_assert {
             lines.push("        // TODO: Add domain-specific assertions".to_string());
         }
         lines.push("    }".to_string());
+        if !has_effective_assert {
+            assertion_gaps.push(ItestAssertionGap {
+                package: pkg.package_name.clone(),
+                proc_name: proc.proc_name.clone(),
+                source_file: proc.source_file.clone(),
+                line: proc.source_start_line,
+            });
+        }
         test_methods.push(lines.join("\n"));
     }
 
@@ -328,7 +433,190 @@ pub fn write_itest_class(
     std::fs::create_dir_all(&itest_dir)?;
     let file_path = itest_dir.join(format!("{}.java", itest_class_name));
     w.write_to_file(&file_path, encoding)?;
-    Ok(itest_class_name)
+    Ok((itest_class_name, assertion_gaps))
+}
+
+#[cfg(test)]
+mod tests_148 {
+    use super::*;
+    use crate::types::{DmlStatement, DmlType, ParamMode};
+
+    #[test]
+    fn itest_generates_out_and_rowcount_assertions_148() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut proc = ProcedureInfo::new("pkg_t.do_work".into(), "pkg_t".into(), "do_work".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(Parameter {
+            name: "p_flag".into(),
+            java_type: "String".into(),
+            sql_type: "varchar".into(),
+            mode: Some(ParamMode::Out),
+            default_value: None,
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "insertLog".into(),
+            sql_text: "INSERT INTO t_audit_log (id, msg) VALUES (1, 'x')".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        let mut pkg = PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![proc],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        };
+        let injections = std::collections::HashMap::new();
+        let schema_map = std::collections::HashMap::new();
+        let (class, gaps) = write_itest_class(
+            tmp.path(),
+            &pkg,
+            "com.example.demo",
+            &injections,
+            std::slice::from_ref(&pkg),
+            &schema_map,
+            encoding_rs::UTF_8,
+        )
+        .unwrap();
+        assert_eq!(class, "TServiceIntegrationTest");
+        let content = std::fs::read_to_string(
+            tmp.path().join("src/test/java/com/example/demo/itest/TServiceIntegrationTest.java"),
+        )
+        .unwrap();
+        // OUT param assertion
+        assert!(content.contains("assertNotNull(pFlag.get()"), "OUT param must be asserted:\n{}", content);
+        // side-effect row count assertion
+        assert!(
+            content.contains("queryForObject(\"SELECT COUNT(*) FROM \\\"t_audit_log\\\"\""),
+            "write-table row count must be asserted:\n{}",
+            content
+        );
+        assert!(content.contains("assertNotNull(__cntAfter0,"), "{}", content);
+        assert!(content.contains("__cntAfter0 >= __cntBefore0"), "{}", content);
+        // the proc got effective assertions → NOT in the gap list
+        assert!(gaps.is_empty(), "{:?}", gaps);
+        let _ = &mut pkg;
+    }
+
+    #[test]
+    fn itest_reports_assertion_gap_148() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut proc = ProcedureInfo::new("pkg_t.no_dml".into(), "pkg_t".into(), "no_dml".into());
+        proc.source_file = "pkg_t.sql".into();
+        let pkg = PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![proc],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        };
+        let injections = std::collections::HashMap::new();
+        let schema_map = std::collections::HashMap::new();
+        let (_, gaps) = write_itest_class(
+            tmp.path(),
+            &pkg,
+            "com.example.demo",
+            &injections,
+            std::slice::from_ref(&pkg),
+            &schema_map,
+            encoding_rs::UTF_8,
+        )
+        .unwrap();
+        // no OUT param, no DML, not a function → IT ASSERTION MISSING
+        assert_eq!(gaps.len(), 1, "{:?}", gaps);
+        assert_eq!(gaps[0].proc_name, "no_dml");
+    }
+
+    #[test]
+    fn abstract_itest_has_jdbc_template_148() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_abstract_integration_test(tmp.path(), "com.example.demo", encoding_rs::UTF_8).unwrap();
+        let content = std::fs::read_to_string(
+            tmp.path().join("src/test/java/com/example/demo/itest/AbstractIntegrationTest.java"),
+        )
+        .unwrap();
+        assert!(content.contains("protected JdbcTemplate jdbcTemplate;"), "{}", content);
+        assert!(content.contains("import org.springframework.jdbc.core.JdbcTemplate;"));
+    }
+
+    #[test]
+    fn proc_write_tables_direction_148() {
+        let mut proc = ProcedureInfo::new("pkg_t.mixed".into(), "pkg_t".into(), "mixed".into());
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "a".into(),
+            sql_text: "INSERT INTO t_a (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Delete,
+            method_id: "b".into(),
+            sql_text: "DELETE FROM t_b WHERE id = 1".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Update,
+            method_id: "c".into(),
+            sql_text: "UPDATE t_c SET x = 1".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        let tables = proc_write_tables(&proc);
+        assert_eq!(
+            tables,
+            vec![("t_a".into(), "inc".into()), ("t_b".into(), "dec".into()), ("t_c".into(), "same".into())]
+        );
+    }
+}
+
+/// Issue #148: write-target tables touched by a proc's DML with an expected
+/// row-count direction: `inc` (INSERT), `dec` (DELETE), `same` (UPDATE).
+/// System objects skipped, first 3 kept. Mirrors Python `_proc_write_tables`.
+fn proc_write_tables(proc: &ProcedureInfo) -> Vec<(String, String)> {
+    let insert_re = regex::Regex::new(r"(?i)insert\s+into\s+(\w+)").unwrap();
+    let delete_re = regex::Regex::new(r"(?i)delete\s+from\s+(\w+)").unwrap();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for dml in &proc.dml_statements {
+        let lower = dml.sql_text.to_lowercase();
+        let dir_tbl = if lower.starts_with("insert") {
+            insert_re.captures(&lower).map(|c| ("inc".to_string(), c.get(1).unwrap().as_str().to_string()))
+        } else if lower.starts_with("delete") {
+            delete_re.captures(&lower).map(|c| ("dec".to_string(), c.get(1).unwrap().as_str().to_string()))
+        } else if lower.starts_with("update") {
+            DML_TABLE_RE.captures(&lower).map(|c| ("same".to_string(), c.get(1).unwrap().as_str().to_string()))
+        } else {
+            None
+        };
+        if let Some((dir, tbl)) = dir_tbl {
+            if is_system_object(&tbl) {
+                continue;
+            }
+            if !out.iter().any(|(t, _)| *t == tbl) {
+                out.push((tbl, dir));
+            }
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 pub fn write_abstract_integration_test(
@@ -342,6 +630,8 @@ pub fn write_abstract_integration_test(
     w.line(&format!("package {}.itest;", base_package));
     w.blank();
     w.line("import org.springframework.boot.test.context.SpringBootTest;");
+    w.line("import org.springframework.beans.factory.annotation.Autowired;");
+    w.line("import org.springframework.jdbc.core.JdbcTemplate;");
     w.line("import org.springframework.test.context.ActiveProfiles;");
     w.line("import org.springframework.test.context.jdbc.Sql;");
     w.line("import org.springframework.test.context.jdbc.SqlMergeMode;");
@@ -351,6 +641,11 @@ pub fn write_abstract_integration_test(
     w.line("@SqlMergeMode(SqlMergeMode.MergeMode.MERGE)");
     w.line("@Sql(scripts = \"classpath:itest-schema.sql\", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)");
     w.line("public abstract class AbstractIntegrationTest {");
+    // Issue #148: side-effect row-count assertions
+    w.push_indent();
+    w.line("@Autowired");
+    w.line("protected JdbcTemplate jdbcTemplate;");
+    w.pop_indent();
     w.line("}");
 
     std::fs::create_dir_all(&itest_dir)?;

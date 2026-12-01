@@ -1373,6 +1373,7 @@ fn process_execute_stmt(
                 caller_file: proc.source_file.clone(),
                 args: String::new(),
                 hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+                caller_line: 0,
             });
             return;
         }
@@ -2171,6 +2172,7 @@ fn process_procedure_call(
             caller_file: proc.source_file.clone(),
             args: String::new(),
             hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+            caller_line: 0,
         });
         return;
     };
@@ -2352,6 +2354,7 @@ fn process_procedure_call(
                     caller_file: proc.source_file.clone(),
                     args: args_dbg,
                     hint: "call arity exceeds all candidate signatures".to_string(),
+                    caller_line: 0,
                 });
                 return;
             }
@@ -2512,6 +2515,7 @@ fn process_procedure_call(
                     caller_file: proc.source_file.clone(),
                     args: args_java.clone(),
                     hint: "procedure not found in package".to_string(),
+                    caller_line: 0,
                 });
             }
         } else {
@@ -2533,6 +2537,7 @@ fn process_procedure_call(
             caller_file: proc.source_file.clone(),
             args: args_fallback.join(", "),
             hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+            caller_line: 0,
         });
     }
 }
@@ -3184,6 +3189,7 @@ pub fn process_statement(
                         caller_file: proc.source_file.clone(),
                         args: String::new(),
                         hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+                        caller_line: 0,
                     });
                 } else if val.contains("TOBEFIX") {
                     // Unresolved call exprs render as `/* TOBEFIX ... */ null` — emitting
@@ -3201,6 +3207,7 @@ pub fn process_statement(
                     caller_file: proc.source_file.clone(),
                     args: String::new(),
                     hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+                    caller_line: 0,
                 });
             }
             Ok(())
@@ -4144,6 +4151,7 @@ pub fn process_statement(
                                 args: rhs.to_string(),
                                 hint: "collection element type is not record/map — field write emitted as comment"
                                     .into(),
+                                caller_line: 0,
                             });
                             push_logic_line(
                                 proc,

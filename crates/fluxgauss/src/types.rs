@@ -577,6 +577,10 @@ pub struct UnresolvedCall {
     pub caller_file: String,
     pub args: String,
     pub hint: String,
+    /// Source line of the call in `caller_file` (issue #149 graded list);
+    /// 0 when unknown (legacy caches).
+    #[serde(default)]
+    pub caller_line: u32,
 }
 
 // ── Procedure Mapping (for conversion report) ──

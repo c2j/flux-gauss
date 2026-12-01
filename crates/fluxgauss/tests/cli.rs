@@ -59,3 +59,35 @@ fn walk_java(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+/// Regression for #147: a DG-only config (dependency_graph enabled with
+/// effective seeds, no `sources`) must NOT be rejected with
+/// "No source files resolved" — sources come from the codeweb closure.
+/// The run may still fail later (empty closure here), but the emptiness
+/// rejection must be deferred.
+#[test]
+fn dg_only_config_passes_source_validation() {
+    let bin = env!("CARGO_BIN_EXE_fluxgauss");
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path();
+    let project = cwd.join("corpus");
+    std::fs::create_dir_all(&project).unwrap();
+    let cfg = cwd.join("dg_only.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "output_dir: {}\nbase_package: com.example.dg\nprocedure_filter:\n  - pkg_x.proc_y\ndependency_graph:\n  enabled: true\n  project: {}\n  seeds:\n    - pkg_x.proc_y\n  refresh: never\n",
+            cwd.join("out").display(),
+            project.display()
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(bin).args(["-c", cfg.to_str().unwrap(), "--full"]).current_dir(cwd).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("No source files resolved"),
+        "#147: DG-only config must not be rejected at source validation (stderr: {})",
+        stderr
+    );
+}

@@ -52,6 +52,11 @@ struct Cli {
     #[arg(long = "debug", default_value_t = false)]
     debug: bool,
 
+    /// Issue #149: default behavior fails the conversion on critical
+    /// unresolved calls; passing this flag degrades them to report-only.
+    #[arg(long = "allow-unresolved", default_value_t = false)]
+    allow_unresolved: bool,
+
     #[arg(long = "mcp", default_value_t = false)]
     mcp: bool,
 }
@@ -204,6 +209,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let total_procedures: usize = result.packages.iter().map(|p| p.procedures.len()).sum();
     let total_generated = result.generated_files.len();
 
+    // Issue #151: selected routines calling unresolvable callees even after
+    // the DG file-level fallback → fail instead of emitting non-compiling Java.
+    if !result.filter_missing_callees.is_empty() {
+        println!();
+        println!("  ❌ procedure_filter AST 闭包不完整（{} 处缺失 callee，含 DG 文件级回退后仍缺失）——禁止生成编译不过的工程：", result.filter_missing_callees.len());
+        for m in &result.filter_missing_callees {
+            println!("    - {} :: {} (caller {}) → callee `{}`", m.caller_pkg, m.caller_proc, m.caller_file, m.callee);
+        }
+        println!("  请补全 sources / dependency_graph 配置后重试。");
+        std::process::exit(1);
+    }
+
     // Issue #136 batch-4 F7: sources that parse but yield zero procedures
     // (missing files, wrong dialect, skeleton output) must not exit 0 —
     // that is a silent false-pass.
@@ -253,6 +270,124 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // ── Issue #149: structured severity list ──
+    // seed resolution: the procedure_filter entry that pulled the caller in
+    let filter_entries: Vec<String> = config.procedure_filter.clone().unwrap_or_default();
+    let seed_for = |caller: &str| -> String {
+        let caller_l = caller.to_lowercase();
+        for e in &filter_entries {
+            let e_l = e.to_lowercase();
+            let tail = e_l.rsplit(':').next().unwrap_or(&e_l).to_string();
+            let last = tail.split('.').next_back().unwrap_or("").to_string();
+            if caller_l.contains(&last) {
+                return e.clone();
+            }
+        }
+        "-".to_string()
+    };
+    let mut severity_items: Vec<fluxgauss::report::SeverityItem> = Vec::new();
+    // unreachable branch scan (#149-3): TOBEFIX markers and if(false) in
+    // generated Java — the fail-open semantics stay (9338f27) but every
+    // occurrence must land in the graded list.
+    severity_items.extend(scan_unreachable_branches(&output_dir));
+    for gap in &result.it_assertion_gaps {
+        severity_items.push(fluxgauss::report::SeverityItem {
+            kind: "it_assertion_missing".into(),
+            seed: seed_for(&format!("{}.{}", gap.package, gap.proc_name)),
+            caller: format!("{}.{}", gap.package, gap.proc_name),
+            callee: "-".into(),
+            file: gap.source_file.clone(),
+            line: gap.line,
+            note: "IT ASSERTION MISSING — 集成测试无法生成有效断言".into(),
+        });
+    }
+
+    // Issue #149-2: critical unresolved calls fail the conversion by
+    // default; --allow-unresolved degrades them to report-only.
+    // "Critical" = a genuinely missing *procedure* (package-registered
+    // name absent, or a user-package callee whose defining package is not
+    // in sources). Builtin/extension functions and object-type methods
+    // (gen_random_uuid, XMLTYPE.*, ST_*) are tolerated — report-only.
+    let registered_pkgs: std::collections::HashSet<String> =
+        result.packages.iter().map(|p| p.package_name.to_lowercase()).collect();
+    let critical = |hint: &str, callee: &str| -> bool {
+        if hint.contains("procedure not found in package") {
+            return true;
+        }
+        if hint.contains("函数/名称未解析") {
+            // qualified callee with a user-package hint that is not among
+            // the parsed packages → defining package missing from sources
+            if let Some((pkg_part, _)) = callee.rsplit_once('.') {
+                let pkg = pkg_part.rsplit('.').next_back().unwrap_or(pkg_part);
+                let pl = pkg.to_lowercase();
+                if pl.starts_with("pkg") && !registered_pkgs.contains(&pl) {
+                    let system_prefixes = ["DBE_", "DBMS_", "UTL_", "CTX_", "ORD_", "APEX_", "WWV_", "DBS_"];
+                    return !system_prefixes.iter().any(|p| pkg.to_uppercase().starts_with(p));
+                }
+            }
+        }
+        false
+    };
+    let critical_unresolved: Vec<_> = result.unresolved_calls.iter().filter(|c| critical(&c.hint, &c.callee)).collect();
+    for call in &result.unresolved_calls {
+        severity_items.push(fluxgauss::report::SeverityItem {
+            kind: "unresolved_call".into(),
+            seed: seed_for(&call.caller),
+            caller: call.caller.clone(),
+            callee: call.callee.clone(),
+            file: call.caller_file.clone(),
+            line: call.caller_line,
+            note: call.hint.clone(),
+        });
+    }
+    for pkg in &result.packages {
+        for proc in &pkg.procedures {
+            if proc.is_stub() {
+                severity_items.push(fluxgauss::report::SeverityItem {
+                    kind: "silent_stub".into(),
+                    seed: seed_for(&format!("{}.{}", pkg.package_name, proc.proc_name)),
+                    caller: format!("{}.{}", pkg.package_name, proc.proc_name),
+                    callee: "-".into(),
+                    file: proc.source_file.clone(),
+                    line: proc.source_start_line,
+                    note: "silent stub — 复杂 PL/pgSQL 模式降级为 stub，需人工审查".into(),
+                });
+            }
+        }
+    }
+
+    if !cli.allow_unresolved && !critical_unresolved.is_empty() {
+        // save the report first so the graded list is inspectable
+        let mut report = fluxgauss::report::build_report(
+            &result.packages,
+            result.skipped,
+            result.warnings,
+            result.unresolved_calls.clone(),
+            result.stub_count,
+            &config_path_str,
+            &output_dir,
+            sql_files.len(),
+            &result.filter_dropped_packages,
+            severity_items,
+        );
+        report.procedure_filter = filter_entries.clone();
+        report.unmatched_filter = result.filter_unmatched.clone();
+        let _ = report.save_auto(std::path::Path::new(&output_dir));
+        println!();
+        println!(
+            "  ❌ 存在 {} 处未解析关键调用（unresolved call）——默认转换失败。全部条目已列入转换报告分级清单：",
+            critical_unresolved.len()
+        );
+        for call in critical_unresolved.iter().take(20) {
+            println!("    - {} → {} ({}:{})", call.caller, call.callee, call.caller_file, call.caller_line);
+        }
+        if critical_unresolved.len() > 20 {
+            println!("    ... and {} more", critical_unresolved.len() - 20);
+        }
+        println!("  如确需降级继续，请使用 --allow-unresolved（全量计入报告）。");
+        std::process::exit(1);
+    }
+
     let mut report = fluxgauss::report::build_report(
         &result.packages,
         result.skipped,
@@ -263,6 +398,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         &output_dir,
         sql_files.len(),
         &result.filter_dropped_packages,
+        severity_items,
     );
     report.procedure_filter = config.procedure_filter.clone().unwrap_or_default();
     report.unmatched_filter = result.filter_unmatched.clone();
@@ -293,6 +429,54 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n  Output: {}", abs_output);
 
     Ok(())
+}
+
+/// Issue #149-3: scan generated Java for TOBEFIX markers and `if (false)`
+/// unreachable branches; every occurrence becomes a graded list entry
+/// (fail-open semantics preserved — they stay compilable, only reported).
+fn scan_unreachable_branches(output_dir: &str) -> Vec<fluxgauss::report::SeverityItem> {
+    let mut items = Vec::new();
+    let java_root = std::path::Path::new(output_dir).join("src/main/java");
+    let Ok(entries) = std::fs::read_dir(&java_root) else { return items };
+    let mut stack: Vec<std::path::PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            if let Ok(sub) = std::fs::read_dir(&path) {
+                stack.extend(sub.filter_map(|e| e.ok()).map(|e| e.path()));
+            }
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("java") {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else { continue };
+        let class = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        for (i, line) in content.lines().enumerate() {
+            let t = line.trim();
+            let is_tobefix = t.contains("/* TOBEFIX") || t.contains("TOBEFIX:");
+            let is_if_false = {
+                static IF_FALSE: std::sync::LazyLock<regex::Regex> =
+                    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bif\s*\(\s*false\s*\)").unwrap());
+                IF_FALSE.is_match(t)
+            };
+            if is_tobefix || is_if_false {
+                items.push(fluxgauss::report::SeverityItem {
+                    kind: "unreachable_branch".into(),
+                    seed: "-".into(),
+                    caller: class.clone(),
+                    callee: "-".into(),
+                    file: path.display().to_string(),
+                    line: (i + 1) as u32,
+                    note: if is_if_false {
+                        "if(false) — 守卫条件含未解析表达式，按 fail-open 置 true".into()
+                    } else {
+                        "TOBEFIX — 未解析符号 fail-open 降级".into()
+                    },
+                });
+            }
+        }
+    }
+    items
 }
 
 /// Merge codeweb closure files (+ `extra_sources`) into the routine source
@@ -337,12 +521,22 @@ fn apply_dependency_graph(
 /// loudly — silently generating a skeleton project and exiting 0 hides
 /// path/config mistakes (relative `sources` used to resolve against the
 /// process CWD instead of the yaml directory).
-fn reject_missing_sources(sql_files: &[PathBuf]) -> Result<(), Box<dyn std::error::Error>> {
+/// Issue #147: whether the dependency_graph section has effective closure
+/// seeds (explicit `seeds` or `procedure_filter` defaults).
+fn dg_has_seeds(config: &config::AppConfig) -> bool {
+    let Some(dg) = &config.dependency_graph else { return false };
+    match &dg.seeds {
+        Some(seeds) => seeds.iter().any(|s| !s.trim().is_empty()),
+        None => config.procedure_filter.as_ref().is_some_and(|f| f.iter().any(|s| !s.trim().is_empty())),
+    }
+}
+
+fn reject_missing_sources(sql_files: &[PathBuf], allow_empty: bool) -> Result<(), Box<dyn std::error::Error>> {
     let missing: Vec<String> = sql_files.iter().filter(|p| !p.exists()).map(|p| p.display().to_string()).collect();
     if !missing.is_empty() {
         return Err(format!("Source file(s) not found: {}", missing.join(", ")).into());
     }
-    if sql_files.is_empty() {
+    if sql_files.is_empty() && !allow_empty {
         return Err("No source files resolved from config/CLI — nothing to convert.".into());
     }
     Ok(())
@@ -385,14 +579,19 @@ fn resolve_inputs(cli: &Cli) -> Result<(config::AppConfig, Vec<PathBuf>, String)
         let config = config::load_config(config_path)?;
         let output_dir = config.output_dir_or_default();
         let sql_files = config.resolve_source_files();
-        reject_missing_sources(&sql_files)?;
+        // Issue #147: a DG-only config (dependency_graph enabled with
+        // effective seeds, no `sources`) is valid — source files come from
+        // the codeweb closure applied later in run(). Defer the emptiness
+        // rejection; missing-file rejection still applies immediately.
+        let dg_only = sql_files.is_empty() && fluxgauss::depgraph::is_enabled(&config) && dg_has_seeds(&config);
+        reject_missing_sources(&sql_files, dg_only)?;
         Ok((config, sql_files, output_dir))
     } else if cli.output.is_some() || !cli.sources.is_empty() {
         let output = cli.output.clone().ok_or("Missing --output directory. Use -o <dir> with -s <sql_files>")?;
         let sql_files = fluxgauss::config::expand_source_patterns(
             &cli.sources.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         );
-        reject_missing_sources(&sql_files)?;
+        reject_missing_sources(&sql_files, false)?;
         let config = config::AppConfig { output_dir: Some(output.to_string_lossy().to_string()), ..Default::default() };
         Ok((config, sql_files, output.to_string_lossy().to_string()))
     } else {

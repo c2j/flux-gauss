@@ -39,6 +39,12 @@ pub struct PipelineResult {
     pub stub_reasons: HashMap<(String, usize), Vec<String>>,
     pub test_file_count: usize,
     pub itest_file_count: usize,
+    /// Issue #148: integration tests that got no effective assertion
+    pub it_assertion_gaps: Vec<crate::generate::itest::ItestAssertionGap>,
+    /// Issue #151: selected routines calling unresolvable callees even
+    /// after the dependency_graph file-level fallback. Non-empty → the
+    /// conversion must fail rather than emit non-compiling Java.
+    pub filter_missing_callees: Vec<crate::proc_filter::MissingCallee>,
     pub total_dml: usize,
     pub total_cross_calls: usize,
     /// Packages dropped entirely by procedure_filter (#120)
@@ -317,6 +323,7 @@ pub fn run_pipeline(
     // Snapshot pre-run package set for stale-output cleanup (#120)
     let old_pkg_names = incremental.manifest_packages();
     let mut filter_unmatched: Vec<String> = Vec::new();
+    let mut filter_missing_callees: Vec<crate::proc_filter::MissingCallee> = Vec::new();
 
     let mut parsed = phase1_parse(sql_files, config, incremental);
 
@@ -325,8 +332,14 @@ pub fn run_pipeline(
         if !filter_cfg.is_empty() {
             let entries = crate::proc_filter::parse_filter_entries(filter_cfg);
             if !entries.is_empty() {
-                let stats = crate::proc_filter::apply_procedure_filter(&mut parsed, &entries);
+                // Issue #151: pass the dependency_graph closure files so an
+                // incomplete AST closure can fall back to file-level closure.
+                let dg_files: Vec<PathBuf> =
+                    if crate::depgraph::is_enabled(config) { sql_files.to_vec() } else { Vec::new() };
+                let dg_ref = if dg_files.is_empty() { None } else { Some(dg_files.as_slice()) };
+                let stats = crate::proc_filter::apply_procedure_filter_with_fallback(&mut parsed, &entries, dg_ref);
                 filter_unmatched = stats.unmatched.clone();
+                filter_missing_callees = stats.missing_callees.clone();
                 if !stats.unmatched.is_empty() {
                     tracing::warn!("procedure_filter unmatched entries: {:?}", stats.unmatched);
                 }
@@ -353,7 +366,7 @@ pub fn run_pipeline(
     };
 
     let mut analyzed = phase2_analyze(parsed, &mut ctx, &schema_files, debug);
-    let (generated, test_count, itest_count, errors) =
+    let (generated, test_count, itest_count, errors, itest_assertion_gaps) =
         phase3_generate(&mut analyzed, config, incremental, &schema_files, debug);
 
     // Remove generated files for packages that left the source set — including
@@ -385,6 +398,8 @@ pub fn run_pipeline(
         stub_reasons: ctx.stub_reasons.clone(),
         test_file_count: test_count,
         itest_file_count: itest_count,
+        it_assertion_gaps: itest_assertion_gaps,
+        filter_missing_callees,
         total_dml,
         total_cross_calls,
         filter_dropped_packages,
@@ -871,6 +886,7 @@ fn phase2_analyze(
                 caller_file: pkg.source_file.clone(),
                 args: sql,
                 hint: "%TYPE anchor unresolved — no DDL in sources and no column-name match; field stays Object".into(),
+                caller_line: 0,
             });
         }
         for (name, ct) in &pkg.custom_types {
@@ -1063,7 +1079,7 @@ fn phase3_generate(
     _incremental: &IncrementalState,
     sql_files: &[PathBuf],
     debug: bool,
-) -> (Vec<String>, usize, usize, Vec<ConversionError>) {
+) -> (Vec<String>, usize, usize, Vec<ConversionError>, Vec<crate::generate::itest::ItestAssertionGap>) {
     let base_package = config.base_package_or_default();
     let output_dir_str = config.output_dir_or_default();
     let output_dir = std::path::Path::new(&output_dir_str);
@@ -1071,6 +1087,7 @@ fn phase3_generate(
     let mut errors = Vec::new();
     let mut test_count = 0usize;
     let mut itest_count = 0usize;
+    let mut itest_assertion_gaps: Vec<crate::generate::itest::ItestAssertionGap> = Vec::new();
 
     let encoding_name = config.encoding_or_default();
     let encoding = encoding_rs::Encoding::for_label(encoding_name.as_bytes()).unwrap_or(encoding_rs::UTF_8);
@@ -1187,7 +1204,7 @@ fn phase3_generate(
         }
 
         if let Some(sm) = schema_map.as_ref() {
-            if let Err(e) = crate::generate::itest::write_itest_class(
+            match crate::generate::itest::write_itest_class(
                 output_dir,
                 pkg,
                 &base_package,
@@ -1196,19 +1213,21 @@ fn phase3_generate(
                 sm,
                 encoding,
             ) {
-                errors.push(ConversionError::Io {
+                Err(e) => errors.push(ConversionError::Io {
                     path: pkg.package_name.clone(),
                     message: format!("write_itest_class: {}", e),
-                });
-            } else {
-                itest_count += 1;
+                }),
+                Ok((_, mut gaps)) => {
+                    itest_count += 1;
+                    itest_assertion_gaps.append(&mut gaps);
+                }
             }
         }
     }
 
     crate::progress::progress_done("Generate", analyzed.packages.len());
 
-    (generated, test_count, itest_count, errors)
+    (generated, test_count, itest_count, errors, itest_assertion_gaps)
 }
 
 #[cfg(test)]

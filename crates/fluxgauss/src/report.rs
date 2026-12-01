@@ -2,6 +2,23 @@ use std::path::Path;
 
 use crate::types::{PackageInfo, ProcedureMapping, SkippedItem, UnresolvedCall};
 
+/// Issue #149: one entry of the structured severity list.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SeverityItem {
+    /// `unresolved_call` | `silent_stub` | `unreachable_branch` | `it_assertion_missing`
+    pub kind: String,
+    /// procedure_filter seed that pulled the caller in ("-" when no filter)
+    pub seed: String,
+    pub caller: String,
+    pub callee: String,
+    pub file: String,
+    pub line: u32,
+    pub note: String,
+}
+
+/// The kinds rendered under the graded severity section (#149).
+pub const SEVERITY_KINDS: [&str; 4] = ["unresolved_call", "silent_stub", "unreachable_branch", "it_assertion_missing"];
+
 #[derive(Debug, Clone)]
 pub struct ConversionReport {
     pub timestamp: String,
@@ -24,6 +41,9 @@ pub struct ConversionReport {
     pub excluded_procedures: Vec<(String, String)>,
     /// `procedure_filter` entries that matched no routine (#121)
     pub unmatched_filter: Vec<String>,
+    /// Issue #149: structured severity list (graded, each with seed/caller/
+    /// callee/file/line)
+    pub severity_items: Vec<SeverityItem>,
 }
 
 impl Default for ConversionReport {
@@ -52,7 +72,44 @@ impl ConversionReport {
             procedure_filter: Vec::new(),
             excluded_procedures: Vec::new(),
             unmatched_filter: Vec::new(),
+            severity_items: Vec::new(),
         }
+    }
+
+    /// Issue #149: markdown rendering of the graded severity list.
+    fn severity_markdown(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.severity_items.is_empty() {
+            return lines;
+        }
+        lines.push("---".into());
+        lines.push(String::new());
+        lines.push("## ⚠️ 分级清单（#149）— unresolved / silent stub / unreachable branch".into());
+        lines.push(String::new());
+        for kind in SEVERITY_KINDS {
+            let items: Vec<&SeverityItem> = self.severity_items.iter().filter(|i| i.kind == kind).collect();
+            if items.is_empty() {
+                continue;
+            }
+            let title = match kind {
+                "unresolved_call" => "### unresolved call（未解析调用）",
+                "silent_stub" => "### silent stub（静默降级 stub）",
+                "unreachable_branch" => "### unreachable branch（不可达分支 / TOBEFIX / if(false)）",
+                _ => "### IT ASSERTION MISSING（集成测试缺有效断言）",
+            };
+            lines.push(title.to_string());
+            lines.push(String::new());
+            lines.push("| seed | caller | callee | 源文件:行号 | 说明 |".into());
+            lines.push("|---|---|---|---|---|".into());
+            for it in items {
+                lines.push(format!(
+                    "| {} | `{}` | `{}` | `{}:{}` | {} |",
+                    it.seed, it.caller, it.callee, it.file, it.line, it.note
+                ));
+            }
+            lines.push(String::new());
+        }
+        lines
     }
 
     pub fn to_markdown(&self) -> String {
@@ -88,6 +145,20 @@ impl ConversionReport {
         }
         if !self.unresolved_calls.is_empty() {
             lines.push(format!("| ⚠️ 未解析的跨包调用 | {} |", self.unresolved_calls.len()));
+        }
+        if !self.severity_items.is_empty() {
+            for kind in SEVERITY_KINDS {
+                let n = self.severity_items.iter().filter(|i| i.kind == kind).count();
+                if n > 0 {
+                    let label = match kind {
+                        "unresolved_call" => "⚠️ 分级: unresolved call",
+                        "silent_stub" => "⚠️ 分级: silent stub",
+                        "unreachable_branch" => "⚠️ 分级: unreachable branch",
+                        _ => "⚠️ 分级: IT ASSERTION MISSING",
+                    };
+                    lines.push(format!("| {} | {} |", label, n));
+                }
+            }
         }
         lines.push(String::new());
 
@@ -188,6 +259,8 @@ impl ConversionReport {
             lines.push(String::new());
         }
 
+        lines.extend(self.severity_markdown());
+
         if !self.warnings.is_empty() {
             lines.push("---".into());
             lines.push(String::new());
@@ -248,6 +321,7 @@ pub fn build_report(
     output_dir: &str,
     total_files: usize,
     dropped_packages: &[PackageInfo],
+    severity_items: Vec<SeverityItem>,
 ) -> ConversionReport {
     let total_procedures: usize = packages.iter().map(|p| p.procedures.len()).sum();
     let total_dml: usize = packages.iter().flat_map(|p| p.procedures.iter()).map(|p| p.dml_statements.len()).sum();
@@ -295,6 +369,7 @@ pub fn build_report(
         procedure_filter: Vec::new(),
         excluded_procedures,
         unmatched_filter: Vec::new(),
+        severity_items,
     }
 }
 
@@ -354,7 +429,7 @@ mod tests {
             extra_mapper_methods: Vec::new(),
             excluded_procedures: Vec::new(),
         };
-        let report = build_report(&[pkg], vec![], vec![], vec![], 0, "test.yaml", "./dest", 1, &[]);
+        let report = build_report(&[pkg], vec![], vec![], vec![], 0, "test.yaml", "./dest", 1, &[], vec![]);
         assert_eq!(report.total_packages, 1);
         assert_eq!(report.total_procedures, 1);
         assert_eq!(report.mappings.len(), 1);
@@ -369,10 +444,62 @@ mod tests {
             caller_file: "pkg_a.sql".into(),
             args: "no args".into(),
             hint: "TOBEFIX: 函数/名称未解析（定义包不在 sources 或跨包同名冲突），需人工确认".into(),
+            caller_line: 0,
         });
         let md = report.to_markdown();
         assert!(md.contains("## ⚠️ 未解析的跨包调用"));
         assert!(md.contains("TOBEFIX"));
         assert!(md.contains("funcGetFrameDate"));
+    }
+
+    #[test]
+    fn test_report_severity_graded_list_149() {
+        let mut report = ConversionReport::new();
+        report.severity_items.push(SeverityItem {
+            kind: "unresolved_call".into(),
+            seed: "pkg_a.do_thing".into(),
+            caller: "pkg_a.do_thing".into(),
+            callee: "funcGetFrameDate".into(),
+            file: "pkg_a.sql".into(),
+            line: 42,
+            note: "unresolved".into(),
+        });
+        report.severity_items.push(SeverityItem {
+            kind: "silent_stub".into(),
+            seed: "-".into(),
+            caller: "pkg_b.heavy".into(),
+            callee: "-".into(),
+            file: "pkg_b.sql".into(),
+            line: 7,
+            note: "stub".into(),
+        });
+        report.severity_items.push(SeverityItem {
+            kind: "unreachable_branch".into(),
+            seed: "-".into(),
+            caller: "PkgAService".into(),
+            callee: "-".into(),
+            file: "PkgAService.java".into(),
+            line: 100,
+            note: "TOBEFIX".into(),
+        });
+        report.severity_items.push(SeverityItem {
+            kind: "it_assertion_missing".into(),
+            seed: "-".into(),
+            caller: "pkg_c.quiet".into(),
+            callee: "-".into(),
+            file: "pkg_c.sql".into(),
+            line: 3,
+            note: "IT ASSERTION MISSING".into(),
+        });
+        let md = report.to_markdown();
+        assert!(md.contains("## ⚠️ 分级清单（#149）"), "{}", md);
+        assert!(md.contains("### unresolved call"));
+        assert!(md.contains("### silent stub"));
+        assert!(md.contains("### unreachable branch"));
+        assert!(md.contains("IT ASSERTION MISSING"));
+        assert!(md.contains("pkg_a.sql:42"), "graded list must carry file:line: {}", md);
+        assert!(md.contains("| ⚠️ 分级: unresolved call | 1 |"));
+        assert!(md.contains("| ⚠️ 分级: silent stub | 1 |"));
+        assert!(md.contains("`pkg_a.do_thing`"));
     }
 }

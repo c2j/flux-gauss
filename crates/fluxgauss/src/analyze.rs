@@ -1033,6 +1033,7 @@ pub fn collect_tobefix_warnings(pkg: &PackageInfo, ctx: &mut AnalysisContext) {
                     caller_file: proc.source_file.clone(),
                     args: cap[2].to_string(),
                     hint: "TOBEFIX: 函数/名称未解析（定义包不在 sources 或跨包同名冲突），需人工确认".into(),
+                    caller_line: 0,
                 });
             }
         }

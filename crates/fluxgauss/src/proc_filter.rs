@@ -120,12 +120,27 @@ fn extract_call_edges(proc: &ProcedureInfo) -> Vec<(Vec<String>, usize)> {
     visitor.calls
 }
 
+/// Issue #151: a call edge from a selected routine that resolved to NO
+/// routine in the parsed set — the generated Java would call a service
+/// method that does not exist (compile errors). Recorded so the caller can
+/// fall back to a file-level closure or fail the conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingCallee {
+    pub caller_pkg: String,
+    pub caller_proc: String,
+    pub caller_file: String,
+    pub callee: String,
+}
+
 pub struct FilterStats {
     pub targets: usize,
     pub closure: usize,
     pub excluded: usize,
     pub packages_dropped: usize,
     pub unmatched: Vec<String>,
+    /// Issue #151: call edges from selected routines with no resolvable
+    /// target (empty when a DG file-level fallback absorbed them).
+    pub missing_callees: Vec<MissingCallee>,
 }
 
 struct Indexes {
@@ -170,12 +185,32 @@ fn build_indexes(packages: &[PackageInfo]) -> Indexes {
 }
 
 /// Resolve one procedure's call sites to candidate target keys
-/// (over-approximate: every plausible target is included).
+/// (over-approximate: every plausible target is included). Unresolvable
+/// call names are appended to `missing` (#151).
+/// Issue #151/#149: a qualified call hint that names a *user* package
+/// (`pkg_*`, mirroring the corpus convention) rather than a system API
+/// package (DBE_/DBMS_/UTL_/...) or an object type (`xmltype`, lowercase
+/// snake types). Only user-package calls can be genuinely missing
+/// procedures; everything else is a builtin/extension/object-method
+/// unresolved (tolerated, report-only).
+fn is_user_pkg_hint(hint: &str) -> bool {
+    let u = hint.to_uppercase();
+    let system_prefixes = ["DBE_", "DBMS_", "UTL_", "CTX_", "ORD_", "APEX_", "WWV_", "DBS_"];
+    if system_prefixes.iter().any(|p| u.starts_with(p)) {
+        return false;
+    }
+    if matches!(u.as_str(), "XMLTYPE" | "DBE_LOB" | "SYS_REFCURSOR") {
+        return false;
+    }
+    hint.to_lowercase().starts_with("pkg")
+}
+
 fn resolve_edges(
     caller_pkg_name: &str,
     caller_proc: &ProcedureInfo,
     idx: &Indexes,
     packages: &[PackageInfo],
+    missing: &mut Vec<String>,
 ) -> HashSet<ProcKey> {
     let mut out = HashSet::new();
     for (name_parts, argc) in extract_call_edges(caller_proc) {
@@ -207,10 +242,26 @@ fn resolve_edges(
         if parts.len() >= 2 {
             let pkg_hint = parts[parts.len() - 2].to_lowercase();
             let Some(matched) = idx.registered.get(&pkg_hint) else {
-                continue; // codegen emits an unresolved call; nothing to include
+                // codegen emits an unresolved call; record it as a missing
+                // procedure ONLY when the hint names a user package (#151) —
+                // system API packages (DBE_LOB.*) and object types
+                // (XMLTYPE.*) are builtin unresolved, report-only.
+                if is_user_pkg_hint(&pkg_hint) {
+                    missing.push(parts.join("."));
+                }
+                continue;
             };
             if let Some(keys) = idx.pkg_proc.get(&(matched.to_lowercase(), func.clone())) {
-                out.extend(pick(keys));
+                if keys.is_empty() {
+                    if is_user_pkg_hint(&pkg_hint) {
+                        missing.push(parts.join("."));
+                    }
+                } else {
+                    out.extend(pick(keys));
+                }
+            } else {
+                // registered package without the routine → genuinely missing
+                missing.push(parts.join("."));
             }
             continue;
         }
@@ -225,7 +276,13 @@ fn resolve_edges(
             Vec::new()
         };
         let layer = if layer.is_empty() { idx.name.get(&func).cloned().unwrap_or_default() } else { layer };
-        out.extend(pick(&layer));
+        if layer.is_empty() {
+            // Bare unresolved names are almost always builtin/extension
+            // functions (substr, xmltype, DBE_LOB helpers) — tolerated,
+            // report-only. Not a #151 missing procedure.
+        } else {
+            out.extend(pick(&layer));
+        }
     }
     out
 }
@@ -236,6 +293,23 @@ fn resolve_edges(
 /// `excluded_procedures`, empty packages dropped) and rebuilds
 /// `parsed.summaries` so downstream analysis only sees selected routines.
 pub fn apply_procedure_filter(parsed: &mut ParsedPackages, entries: &[FilterEntry]) -> FilterStats {
+    apply_procedure_filter_with_fallback(parsed, entries, None)
+}
+
+/// Issue #151: same as [`apply_procedure_filter`], with a dependency-graph
+/// file-level fallback. When the AST call-edge closure leaves selected
+/// routines calling unresolvable callees (indirect/dynamic cross-package
+/// calls the AST walker cannot see), ALL routines from `dg_files` (the
+/// dependency_graph closure files) are pulled into the selection so the
+/// generated project compiles. Callees that remain unresolvable even after
+/// the fallback are returned in `FilterStats::missing_callees` so the
+/// caller can fail the conversion with a concrete list — silently emitting
+/// Java that does not compile is prohibited (#151).
+pub fn apply_procedure_filter_with_fallback(
+    parsed: &mut ParsedPackages,
+    entries: &[FilterEntry],
+    dg_files: Option<&[std::path::PathBuf]>,
+) -> FilterStats {
     let idx = build_indexes(&parsed.packages);
 
     // ── Seeds ──
@@ -270,25 +344,80 @@ pub fn apply_procedure_filter(parsed: &mut ParsedPackages, entries: &[FilterEntr
     }
 
     // ── Fixpoint closure ──
-    let mut edges_cache: HashMap<ProcKey, HashSet<ProcKey>> = HashMap::new();
-    let mut queue: VecDeque<ProcKey> =
-        selected.iter().filter(|(_, v)| **v == "target").map(|(k, _)| k.clone()).collect();
-    while let Some(key) = queue.pop_front() {
-        if !edges_cache.contains_key(&key) {
-            let edges = match idx.loc.get(&key) {
-                Some(&(pi, ri)) => {
-                    let pkg = &parsed.packages[pi];
-                    let proc = &pkg.procedures[ri];
-                    resolve_edges(&pkg.package_name, proc, &idx, &parsed.packages)
+    // Returns (selected map, missing callees) for the given seed set.
+    fn fixpoint(
+        idx: &Indexes,
+        packages: &[PackageInfo],
+        seeds: HashMap<ProcKey, &'static str>,
+    ) -> (HashMap<ProcKey, &'static str>, Vec<MissingCallee>) {
+        let mut selected = seeds;
+        let mut edges_cache: HashMap<ProcKey, HashSet<ProcKey>> = HashMap::new();
+        let mut missing: Vec<MissingCallee> = Vec::new();
+        let mut queue: VecDeque<ProcKey> =
+            selected.iter().filter(|(_, v)| **v == "target").map(|(k, _)| k.clone()).collect();
+        while let Some(key) = queue.pop_front() {
+            if !edges_cache.contains_key(&key) {
+                let edges = match idx.loc.get(&key) {
+                    Some(&(pi, ri)) => {
+                        let pkg = &packages[pi];
+                        let proc = &pkg.procedures[ri];
+                        let mut miss = Vec::new();
+                        let e = resolve_edges(&pkg.package_name, proc, idx, packages, &mut miss);
+                        for callee in miss {
+                            missing.push(MissingCallee {
+                                caller_pkg: pkg.package_name.clone(),
+                                caller_proc: proc.proc_name.clone(),
+                                caller_file: proc.source_file.clone(),
+                                callee,
+                            });
+                        }
+                        e
+                    }
+                    None => HashSet::new(),
+                };
+                edges_cache.insert(key.clone(), edges);
+            }
+            for ekey in edges_cache[&key].iter() {
+                if idx.keys.contains(ekey) && !selected.contains_key(ekey) {
+                    selected.insert(ekey.clone(), "closure");
+                    queue.push_back(ekey.clone());
                 }
-                None => HashSet::new(),
-            };
-            edges_cache.insert(key.clone(), edges);
+            }
         }
-        for ekey in edges_cache[&key].iter() {
-            if idx.keys.contains(ekey) && !selected.contains_key(ekey) {
-                selected.insert(ekey.clone(), "closure");
-                queue.push_back(ekey.clone());
+        (selected, missing)
+    }
+
+    let (mut selected, mut missing) = fixpoint(&idx, &parsed.packages, selected);
+
+    // ── Issue #151: dependency-graph file-level fallback ──
+    if !missing.is_empty() {
+        if let Some(dg) = dg_files {
+            let dg_names: HashSet<String> = dg
+                .iter()
+                .map(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default())
+                .filter(|n| !n.is_empty())
+                .collect();
+            if !dg_names.is_empty() {
+                let mut seeds = selected.clone();
+                for pkg in &parsed.packages {
+                    for proc in &pkg.procedures {
+                        let base = std::path::Path::new(&proc.source_file)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        let key = proc_key(pkg, proc);
+                        if !base.is_empty() && dg_names.contains(&base) && !seeds.contains_key(&key) {
+                            seeds.insert(key, "closure");
+                        }
+                    }
+                }
+                let (reselected, remissing) = fixpoint(&idx, &parsed.packages, seeds);
+                selected = reselected;
+                missing = remissing;
+                println!(
+                    "  procedure_filter: AST closure incomplete ({} unresolved callee(s)) — fell back to dependency_graph file-level closure",
+                    missing.len()
+                );
             }
         }
     }
@@ -335,7 +464,14 @@ pub fn apply_procedure_filter(parsed: &mut ParsedPackages, entries: &[FilterEntr
     // Rebuild summaries so analysis only resolves against selected routines.
     parsed.summaries = parsed.packages.iter().map(crate::types::PackageSummary::from_package).collect();
 
-    FilterStats { targets: n_target, closure: n_closure, excluded: n_excluded, packages_dropped: dropped, unmatched }
+    FilterStats {
+        targets: n_target,
+        closure: n_closure,
+        excluded: n_excluded,
+        packages_dropped: dropped,
+        unmatched,
+        missing_callees: missing,
+    }
 }
 
 #[cfg(test)]
@@ -449,5 +585,65 @@ mod tests {
         assert!(name_candidates("bigfund.pkg_a.proc_x").contains("pkg_a.proc_x"));
         assert!(name_candidates("pkg_a.proc_x").contains("pkg_a.proc_x"));
         assert_eq!(name_candidates("proc_x").len(), 1);
+    }
+
+    // ── Issue #151: AST closure gaps → missing callee list + DG file fallback ──
+
+    /// proc whose body calls `pkg_unknown.helper()` (no such package parsed)
+    fn proc_calling_unknown() -> ProcedureInfo {
+        use ogsql_parser::ast::{plpgsql::PlStatement, Ident, Spanned};
+        let mut p = proc("pkg_a", "proc_a1", 0, "PKG_A.sql");
+        p.body = Some(ogsql_parser::ast::plpgsql::PlBlock {
+            label: None,
+            declarations: Vec::new(),
+            body: vec![PlStatement::ProcedureCall(Spanned {
+                node: ogsql_parser::ast::plpgsql::PlProcedureCall {
+                    name: vec![
+                        Ident { value: "pkg_unknown".into(), quote_style: None },
+                        Ident { value: "helper".into(), quote_style: None },
+                    ],
+                    arguments: vec![],
+                    builtin: None,
+                },
+                span: None,
+            })],
+            exception_block: None,
+            end_label: None,
+        });
+        p
+    }
+
+    #[test]
+    fn missing_callee_recorded_for_unresolvable_call() {
+        let mut p = parsed(vec![pkg("pkg_a", vec![proc_calling_unknown()], "PKG_A.sql")]);
+        let entries = parse_filter_entries(&["pkg_a.proc_a1".to_string()]);
+        let stats = apply_procedure_filter(&mut p, &entries);
+        assert_eq!(stats.missing_callees.len(), 1, "{:?}", stats.missing_callees);
+        assert_eq!(stats.missing_callees[0].callee, "pkg_unknown.helper");
+        assert_eq!(stats.missing_callees[0].caller_pkg, "pkg_a");
+        assert_eq!(stats.missing_callees[0].caller_file, "PKG_A.sql");
+    }
+
+    #[test]
+    fn dg_file_fallback_pulls_whole_file_into_closure() {
+        // proc_a1 calls an unresolvable callee (AST closure incomplete) and
+        // proc_a2 is in the same file. With the DG file-level fallback, the
+        // whole file's routines must be pulled into the closure; the missing
+        // callee remains reported (it exists in NO parsed package) so the
+        // CLI fails loudly instead of emitting non-compiling Java.
+        let mut p = parsed(vec![pkg(
+            "pkg_a",
+            vec![proc_calling_unknown(), proc("pkg_a", "proc_a2", 0, "PKG_A.sql")],
+            "PKG_A.sql",
+        )]);
+        let entries = parse_filter_entries(&["pkg_a.proc_a1".to_string()]);
+        let stats =
+            apply_procedure_filter_with_fallback(&mut p, &entries, Some(&[std::path::PathBuf::from("PKG_A.sql")]));
+        assert_eq!(stats.targets, 1);
+        // file-level fallback pulls proc_a2 in as closure
+        assert_eq!(stats.closure, 1);
+        assert_eq!(stats.excluded, 0);
+        assert_eq!(p.packages[0].procedures.len(), 2);
+        assert_eq!(stats.missing_callees.len(), 1);
     }
 }
