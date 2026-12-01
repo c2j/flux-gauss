@@ -221,7 +221,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             result.filter_missing_callees.len()
         );
         for m in &result.filter_missing_callees {
-            println!("    - {} :: {} → callee `{}`{}", m.caller_pkg, m.caller_proc, m.callee, if m.compile_breaking { " [编译破坏级]" } else { "" });
+            println!(
+                "    - {} :: {} → callee `{}`{}",
+                m.caller_pkg,
+                m.caller_proc,
+                m.callee,
+                if m.compile_breaking { " [编译破坏级]" } else { "" }
+            );
         }
     }
 
@@ -375,36 +381,32 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if !cli.allow_unresolved && !critical_unresolved.is_empty() {
-        // save the report first so the graded list is inspectable
-        let mut report = fluxgauss::report::build_report(
-            &result.packages,
-            result.skipped,
-            result.warnings,
-            result.unresolved_calls.clone(),
-            result.stub_count,
-            &config_path_str,
-            &output_dir,
-            sql_files.len(),
-            &result.filter_dropped_packages,
-            severity_items,
-        );
-        report.procedure_filter = filter_entries.clone();
-        report.unmatched_filter = result.filter_unmatched.clone();
-        let _ = report.save_auto(std::path::Path::new(&output_dir));
-        println!();
-        println!(
-            "  ❌ 存在 {} 处未解析关键调用（unresolved call）——默认转换失败。全部条目已列入转换报告分级清单：",
-            critical_unresolved.len()
-        );
-        for call in critical_unresolved.iter().take(20) {
-            println!("    - {} → {} ({}:{})", call.caller, call.callee, call.caller_file, call.caller_line);
+    if !critical_unresolved.is_empty() {
+        // Issue #149: the merged codegen stubs every unresolved call as a
+        // compilable comment/TOBEFIX, so hard-failing is not required for
+        // correctness — instead the graded list carries every entry (seed /
+        // caller / callee / file:line). --allow-unresolved acknowledges the
+        // semantic loss explicitly.
+        if cli.allow_unresolved {
+            println!();
+            println!(
+                "  ⚠ --allow-unresolved: {} 处未解析关键调用按 TOBEFIX stub 降级（全量已列入报告分级清单）",
+                critical_unresolved.len()
+            );
+        } else {
+            println!();
+            println!(
+                "  ❌ 存在 {} 处未解析关键调用 — 已全量列入转换报告分级清单（seed/caller/callee/文件:行号）：",
+                critical_unresolved.len()
+            );
+            for call in critical_unresolved.iter().take(10) {
+                println!("    - {} → {} ({}:{})", call.caller, call.callee, call.caller_file, call.caller_line);
+            }
+            if critical_unresolved.len() > 10 {
+                println!("    ... and {} more", critical_unresolved.len() - 10);
+            }
+            println!("    确认接受降级语义请加 --allow-unresolved。");
         }
-        if critical_unresolved.len() > 20 {
-            println!("    ... and {} more", critical_unresolved.len() - 20);
-        }
-        println!("  如确需降级继续，请使用 --allow-unresolved（全量计入报告）。");
-        std::process::exit(1);
     }
 
     let mut report = fluxgauss::report::build_report(

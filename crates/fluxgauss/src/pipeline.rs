@@ -366,6 +366,43 @@ pub fn run_pipeline(
     };
 
     let mut analyzed = phase2_analyze(parsed, &mut ctx, &schema_files, debug);
+
+    // ── Issue #151: post-analyze closure validation ──
+    // Analyze-time service-call resolution (incl. dynamic-SQL reconstruction)
+    // can emit `{Pkg}Service.method(...)` calls to routines the AST-edge
+    // closure excluded — uncompilable Java. Fall back to the file-level
+    // closure (all resolved source files) and re-run parse+analyze; the
+    // remaining genuinely-missing callees are reported (#151).
+    let missing_calls = detect_missing_service_calls(&analyzed);
+    if !missing_calls.is_empty() {
+        println!(
+            "  procedure_filter: analyze 发现 {} 处跨包调用目标不在闭包内（#151）— 回退 dependency_graph 文件级闭包重转",
+            missing_calls.len()
+        );
+        for m in missing_calls.iter().take(10) {
+            println!("    - {} :: {} → {}.{}", m.0, m.1, m.2, m.3);
+        }
+        let mut re_parsed = phase1_parse(sql_files, config, incremental);
+        let mut re_ctx = crate::context::AnalysisContext::new();
+        re_ctx.composite_type_shims = ctx.composite_type_shims.clone();
+        if let Some(filter_cfg) = &config.procedure_filter {
+            let entries = crate::proc_filter::parse_filter_entries(filter_cfg);
+            if !entries.is_empty() {
+                let file_seeds: Vec<PathBuf> = sql_files.to_vec();
+                crate::proc_filter::apply_procedure_filter_with_fallback(&mut re_parsed, &entries, Some(&file_seeds));
+            }
+        }
+        let mut re_analyzed = phase2_analyze(re_parsed, &mut re_ctx, &schema_files, debug);
+        let still_missing = detect_missing_service_calls(&re_analyzed);
+        if !still_missing.is_empty() {
+            println!(
+                "  ⚠ procedure_filter: 文件级回退后仍有 {} 处缺失 callee（定义包不在 sources，生成 TOBEFIX stub）",
+                still_missing.len()
+            );
+        }
+        ctx = re_ctx;
+        analyzed = re_analyzed;
+    }
     let (generated, test_count, itest_count, errors, itest_assertion_gaps) =
         phase3_generate(&mut analyzed, config, incremental, &schema_files, debug);
 
@@ -1071,6 +1108,42 @@ fn mark_externally_shared_vars(packages: &mut [crate::types::PackageInfo]) {
             pkg.externally_shared_vars = vars;
         }
     }
+}
+
+/// Issue #151: find `{Pkg}Service.method(...)` calls whose target routine is
+/// not among the analyzed packages (excluded by the filter closure) — the
+/// generated Java would not compile. Returns (caller_pkg, caller_proc,
+/// target_pkg, method).
+fn detect_missing_service_calls(analyzed: &AnalyzedPackages) -> Vec<(String, String, String, String)> {
+    let mut out = Vec::new();
+    for pkg in &analyzed.packages {
+        for proc in &pkg.procedures {
+            for call in &proc.service_calls {
+                if call.package_name.is_empty() {
+                    continue;
+                }
+                let Some(target) = analyzed
+                    .packages
+                    .iter()
+                    .find(|p| p.package_name.to_lowercase() == call.package_name.to_lowercase())
+                else {
+                    continue; // target package not in sources at all → TOBEFIX stub
+                };
+                let exists = target.procedures.iter().any(|p| {
+                    p.proc_name == call.method_name || crate::naming::java_method_name(&p.proc_name) == call.method_name
+                });
+                if !exists {
+                    out.push((
+                        pkg.package_name.clone(),
+                        proc.proc_name.clone(),
+                        call.package_name.clone(),
+                        call.method_name.clone(),
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn phase3_generate(
