@@ -1822,6 +1822,12 @@ fn append_local_vars_to_mapper_calls(
         proc.parameters.iter().filter(|p| !p.is_out()).map(|p| snake_to_camel(&p.name)).collect();
 
     let out_params: Vec<&crate::types::Parameter> = proc.parameters.iter().filter(|p| p.is_out()).collect();
+    // OUT 参数名正则预编译——原实现在 callsite×out_param 内层逐次
+    // Regex::new，是 generate 阶段的分钟级热点（issue153 sample 定位）。
+    let out_param_res: Vec<(&crate::types::Parameter, regex::Regex)> = out_params
+        .iter()
+        .map(|p| (*p, regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&p.name))).unwrap()))
+        .collect();
 
     let call_re = regex::Regex::new(&format!(r"{}\.(\w+)\s*\(([^)]*)\)", regex::escape(mapper_name))).unwrap();
 
@@ -1833,8 +1839,7 @@ fn append_local_vars_to_mapper_calls(
         let dml = proc.dml_statements.iter().find(|d| d.method_id == method_name);
         if let Some(dml) = dml {
             let mut promoted_extra: Vec<(String, String)> = dml.extra_params.clone();
-            for p in out_params.iter() {
-                let re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&p.name))).unwrap();
+            for (p, re) in &out_param_res {
                 if re.is_match(&dml.sql_text) {
                     let jn = snake_to_camel(&p.name);
                     if !promoted_extra.iter().any(|(n, _)| n == &jn) {

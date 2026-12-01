@@ -619,11 +619,18 @@ fn mapper_method_any(
 /// Python `_collect_count_usage` 对偶：`v = ...Mapper.m(` 后 3 行内
 /// `== 0`/`Objects.equals(v, 0)` → exists；`> 0`/`!= 0`/`!Objects.equals` → guard。
 fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, String> {
-    let assign_re = regex::Regex::new(
-        r#"(\w+)\s*=\s*[^;
+    static ASSIGN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(\w+)\s*=\s*[^;
 ]*?[Mm]apper\.(\w+)\s*\("#,
-    )
-    .unwrap();
+        )
+        .unwrap()
+    });
+    let assign_re = &*ASSIGN_RE;
+    // var 依赖的 4 条正则按 var 缓存复用——逐行 Regex::new 在
+    // assigns×lookahead×packages 规模下同样是分钟级热点。
+    let mut var_res: std::collections::HashMap<String, (regex::Regex, regex::Regex, regex::Regex, regex::Regex)> =
+        std::collections::HashMap::new();
     let mut usage: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for p in &pkg.procedures {
         let lines: Vec<&str> = p.java_logic_lines.iter().map(String::as_str).collect();
@@ -631,28 +638,24 @@ fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, S
             let Some(caps) = assign_re.captures(line) else { continue };
             let var = caps[1].to_string();
             let method_id = caps[2].to_string();
+            let (eq_re, ne_re, if_eq0, if_ne0) = var_res.entry(var.clone()).or_insert_with(|| {
+                let ev = regex::escape(&var);
+                (
+                    // Python `(?<!!)` lookbehind 对偶：Rust regex 无 look-around，
+                    // 用捕获组取 `Objects.equals` 前的可选 `!` 判断否定。
+                    regex::Regex::new(&format!(r#"(!?)java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\)"#, ev))
+                        .unwrap(),
+                    regex::Regex::new(&format!(
+                        r#"(?:!\s*java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\))|(?:{}\s*>\s*0)|(?:{}\s*!=\s*0)"#,
+                        ev, ev, ev
+                    ))
+                    .unwrap(),
+                    regex::Regex::new(&format!(r#"if\s*\(\s*{}\s*==\s*0\s*\)"#, ev)).unwrap(),
+                    regex::Regex::new(&format!(r#"if\s*\(\s*{}\s*!=\s*0\s*\)|if\s*\(\s*{}\s*>\s*0\s*\)"#, ev, ev))
+                        .unwrap(),
+                )
+            });
             for l2 in lines.iter().skip(i).take(3) {
-                // Python `(?<!!)` lookbehind 对偶：Rust regex 无 look-around，
-                // 用捕获组取 `Objects.equals` 前的可选 `!` 判断否定。
-                let eq_re = regex::Regex::new(&format!(
-                    r#"(!?)java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\)"#,
-                    regex::escape(&var)
-                ))
-                .unwrap();
-                let ne_re = regex::Regex::new(&format!(
-                    r#"(?:!\s*java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\))|(?:{}\s*>\s*0)|(?:{}\s*!=\s*0)"#,
-                    regex::escape(&var),
-                    regex::escape(&var),
-                    regex::escape(&var)
-                ))
-                .unwrap();
-                let if_eq0 = regex::Regex::new(&format!(r#"if\s*\(\s*{}\s*==\s*0\s*\)"#, regex::escape(&var))).unwrap();
-                let if_ne0 = regex::Regex::new(&format!(
-                    r#"if\s*\(\s*{}\s*!=\s*0\s*\)|if\s*\(\s*{}\s*>\s*0\s*\)"#,
-                    regex::escape(&var),
-                    regex::escape(&var)
-                ))
-                .unwrap();
                 let code = l2.split("//").next().unwrap_or(l2);
                 let eq0_hit = if_eq0.is_match(code)
                     || eq_re.captures(code).is_some_and(|c| c.get(1).map(|m| m.as_str()) != Some("!"));
@@ -961,16 +964,19 @@ fn domain_test_value(
     if is_str_param {
         let esc = regex::escape(&jn);
         let bjn = format!(r"\b{}", esc);
-        let eq_res = [
+        let eq_res: Vec<regex::Regex> = [
             format!(r#"Objects\.equals\(\s*{}\s*,\s*"([^"]+)"\s*\)"#, bjn),
             format!(r#"Objects\.equals\(\s*"([^"]+)"\s*,\s*{}\s*\)"#, bjn),
             format!(r#"String\.valueOf\(\s*{}\s*\)\.equals\(\s*"([^"]+)"\s*\)"#, bjn),
             format!(r#"{}\.equals\(\s*"([^"]+)"\s*\)"#, bjn),
             format!(r#""([^"]+)"\.equals\(\s*{}\s*\)"#, bjn),
-        ];
+        ]
+        .iter()
+        .map(|p| regex::Regex::new(p).unwrap())
+        .collect();
         for line in &proc.java_logic_lines {
-            for pat in &eq_res {
-                if let Some(c) = regex::Regex::new(pat).unwrap().captures(line) {
+            for re in &eq_res {
+                if let Some(c) = re.captures(line) {
                     return format!("\"{}\"", &c[1]);
                 }
             }
@@ -1197,8 +1203,7 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
 /// for each, extract the text inside the matching close paren with
 /// string/char-literal awareness. Returns the inner text of the first call
 /// whose argument list contains `\bparam\b` at any nesting depth.
-fn call_inner_text(line: &str, callees: &[&str], param: &str) -> Option<String> {
-    let param_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(param))).unwrap();
+fn call_inner_text(line: &str, callees: &[&str], param_re: &regex::Regex) -> Option<String> {
     let bytes = line.as_bytes();
     for callee in callees {
         let mut search_from = 0usize;
@@ -1254,12 +1259,14 @@ fn call_inner_text(line: &str, callees: &[&str], param: &str) -> Option<String> 
 /// prefers `ofPattern("...")`, falls back to the first string literal
 /// (`_parseDate("fmt", ...)` 首参). Returns None when absent.
 fn extract_call_pattern(inner: &str) -> Option<String> {
-    let of_re = regex::Regex::new(r#"ofPattern\("([^"]*)"\)"#).unwrap();
-    if let Some(c) = of_re.captures(inner) {
+    static OF_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"ofPattern\("([^"]*)"\)"#).unwrap());
+    static LIT_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#""([^"]*)""#).unwrap());
+    if let Some(c) = OF_RE.captures(inner) {
         return Some(c[1].to_string());
     }
-    let lit_re = regex::Regex::new(r#""([^"]*)""#).unwrap();
-    lit_re.captures(inner).map(|c| c[1].to_string())
+    LIT_RE.captures(inner).map(|c| c[1].to_string())
 }
 
 /// Python `_parseDate` fmt 驱动取值：fmt 含 '-' → ISO 日期；含 '/' →
@@ -1355,13 +1362,16 @@ fn consumption_literal(body: &[String], jn: &str) -> Option<String> {
         "new java.math.BigDecimal(",
         "BigDecimal.valueOf(",
     ];
+    // param_re 逐行复用——逐行 Regex::new 在 params×lines 规模下会把
+    // generate 阶段拖入小时级（issue153 实测 analyze 修复后仍 20min+）。
+    let param_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(jn))).unwrap();
     for line in body {
-        if call_inner_text(line, NUMERIC_FNS, jn).is_some() {
+        if call_inner_text(line, NUMERIC_FNS, &param_re).is_some() {
             return Some("\"20240101\"".to_string());
         }
     }
     for line in body {
-        if call_inner_text(line, &["Timestamp.valueOf("], jn).is_some() {
+        if call_inner_text(line, &["Timestamp.valueOf("], &param_re).is_some() {
             return Some("\"2024-01-01 00:00:00\"".to_string());
         }
     }
@@ -1376,19 +1386,19 @@ fn consumption_literal(body: &[String], jn: &str) -> Option<String> {
                 "ZonedDateTime.parse(",
                 "LocalDate.parse(",
             ],
-            jn,
+            &param_re,
         ) {
             let fmt = extract_call_pattern(&inner).unwrap_or_default();
             return Some(temporal_parse_literal(line, &fmt));
         }
     }
     for line in body {
-        if call_inner_text(line, &["Date.valueOf("], jn).is_some() {
+        if call_inner_text(line, &["Date.valueOf("], &param_re).is_some() {
             return Some("\"2024-01-01\"".to_string());
         }
     }
     for line in body {
-        if let Some(inner) = call_inner_text(line, &["_parseDate("], jn) {
+        if let Some(inner) = call_inner_text(line, &["_parseDate("], &param_re) {
             let fmt = extract_call_pattern(&inner).unwrap_or_default();
             return Some(fmt_driven_date_literal(&fmt));
         }
@@ -1445,7 +1455,9 @@ fn forwarded_consumption(
 /// receiver is `this` or absent — `this.foo(...)`, `foo(...)`. Calls on other
 /// receivers (`mapper.x(`, `service.y(`, `String.valueOf(`) are skipped.
 fn call_sites(line: &str) -> Vec<(String, String)> {
-    let call_re = regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
+    static CALL_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+    let call_re = &*CALL_RE;
     let mut out = Vec::new();
     for caps in call_re.captures_iter(line) {
         let m = caps.get(1).unwrap();
