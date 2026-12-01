@@ -392,7 +392,7 @@ pub fn run_pipeline(
                 crate::proc_filter::apply_procedure_filter_with_fallback(&mut re_parsed, &entries, Some(&file_seeds));
             }
         }
-        let mut re_analyzed = phase2_analyze(re_parsed, &mut re_ctx, &schema_files, debug);
+        let re_analyzed = phase2_analyze(re_parsed, &mut re_ctx, &schema_files, debug);
         let still_missing = detect_missing_service_calls(&re_analyzed);
         if !still_missing.is_empty() {
             println!(
