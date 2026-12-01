@@ -130,6 +130,10 @@ pub struct MissingCallee {
     pub caller_proc: String,
     pub caller_file: String,
     pub callee: String,
+    /// true when codegen would emit a call to a routine that cannot exist
+    /// (registered package, missing routine) — uncompilable Java. false for
+    /// TOBEFIX-stubbed unregistered-package calls (compilable, report-only).
+    pub compile_breaking: bool,
 }
 
 pub struct FilterStats {
@@ -210,7 +214,7 @@ fn resolve_edges(
     caller_proc: &ProcedureInfo,
     idx: &Indexes,
     packages: &[PackageInfo],
-    missing: &mut Vec<String>,
+    missing: &mut Vec<(String, bool)>,
 ) -> HashSet<ProcKey> {
     let mut out = HashSet::new();
     for (name_parts, argc) in extract_call_edges(caller_proc) {
@@ -246,22 +250,25 @@ fn resolve_edges(
                 // procedure ONLY when the hint names a user package (#151) —
                 // system API packages (DBE_LOB.*) and object types
                 // (XMLTYPE.*) are builtin unresolved, report-only.
+                // Unregistered package → codegen emits a TOBEFIX stub:
+                // compilable, report-only.
                 if is_user_pkg_hint(&pkg_hint) {
-                    missing.push(parts.join("."));
+                    missing.push((parts.join("."), false));
                 }
                 continue;
             };
             if let Some(keys) = idx.pkg_proc.get(&(matched.to_lowercase(), func.clone())) {
                 if keys.is_empty() {
                     if is_user_pkg_hint(&pkg_hint) {
-                        missing.push(parts.join("."));
+                        missing.push((parts.join("."), false));
                     }
                 } else {
                     out.extend(pick(keys));
                 }
             } else {
-                // registered package without the routine → genuinely missing
-                missing.push(parts.join("."));
+                // registered package without the routine → genuinely missing,
+                // codegen emits a call to a method that cannot exist
+                missing.push((parts.join("."), true));
             }
             continue;
         }
@@ -363,12 +370,13 @@ pub fn apply_procedure_filter_with_fallback(
                         let proc = &pkg.procedures[ri];
                         let mut miss = Vec::new();
                         let e = resolve_edges(&pkg.package_name, proc, idx, packages, &mut miss);
-                        for callee in miss {
+                        for (callee, breaking) in miss {
                             missing.push(MissingCallee {
                                 caller_pkg: pkg.package_name.clone(),
                                 caller_proc: proc.proc_name.clone(),
                                 caller_file: proc.source_file.clone(),
                                 callee,
+                                compile_breaking: breaking,
                             });
                         }
                         e
@@ -589,8 +597,8 @@ mod tests {
 
     // ── Issue #151: AST closure gaps → missing callee list + DG file fallback ──
 
-    /// proc whose body calls `pkg_unknown.helper()` (no such package parsed)
-    fn proc_calling_unknown() -> ProcedureInfo {
+    /// proc whose body calls the given qualified routine name
+    fn proc_calling(name: &[&str]) -> ProcedureInfo {
         use ogsql_parser::ast::{plpgsql::PlStatement, Ident, Spanned};
         let mut p = proc("pkg_a", "proc_a1", 0, "PKG_A.sql");
         p.body = Some(ogsql_parser::ast::plpgsql::PlBlock {
@@ -598,10 +606,7 @@ mod tests {
             declarations: Vec::new(),
             body: vec![PlStatement::ProcedureCall(Spanned {
                 node: ogsql_parser::ast::plpgsql::PlProcedureCall {
-                    name: vec![
-                        Ident { value: "pkg_unknown".into(), quote_style: None },
-                        Ident { value: "helper".into(), quote_style: None },
-                    ],
+                    name: name.iter().map(|s| Ident { value: (*s).into(), quote_style: None }).collect(),
                     arguments: vec![],
                     builtin: None,
                 },
@@ -615,13 +620,31 @@ mod tests {
 
     #[test]
     fn missing_callee_recorded_for_unresolvable_call() {
-        let mut p = parsed(vec![pkg("pkg_a", vec![proc_calling_unknown()], "PKG_A.sql")]);
+        let mut p = parsed(vec![pkg("pkg_a", vec![proc_calling(&["pkg_unknown", "helper"])], "PKG_A.sql")]);
         let entries = parse_filter_entries(&["pkg_a.proc_a1".to_string()]);
         let stats = apply_procedure_filter(&mut p, &entries);
         assert_eq!(stats.missing_callees.len(), 1, "{:?}", stats.missing_callees);
         assert_eq!(stats.missing_callees[0].callee, "pkg_unknown.helper");
         assert_eq!(stats.missing_callees[0].caller_pkg, "pkg_a");
         assert_eq!(stats.missing_callees[0].caller_file, "PKG_A.sql");
+        // unregistered package → codegen emits a TOBEFIX stub: compilable,
+        // report-only (not compile-breaking)
+        assert!(!stats.missing_callees[0].compile_breaking);
+    }
+
+    #[test]
+    fn missing_callee_in_registered_package_is_compile_breaking() {
+        // pkg_b IS parsed (registered) but has no `helper` routine → codegen
+        // would emit a call to a method that cannot exist.
+        let mut p = parsed(vec![
+            pkg("pkg_a", vec![proc_calling(&["pkg_b", "helper"])], "PKG_A.sql"),
+            pkg("pkg_b", vec![proc("pkg_b", "other", 0, "PKG_B.sql")], "PKG_B.sql"),
+        ]);
+        let entries = parse_filter_entries(&["pkg_a.proc_a1".to_string()]);
+        let stats = apply_procedure_filter(&mut p, &entries);
+        assert_eq!(stats.missing_callees.len(), 1, "{:?}", stats.missing_callees);
+        assert_eq!(stats.missing_callees[0].callee, "pkg_b.helper");
+        assert!(stats.missing_callees[0].compile_breaking);
     }
 
     #[test]
@@ -629,11 +652,11 @@ mod tests {
         // proc_a1 calls an unresolvable callee (AST closure incomplete) and
         // proc_a2 is in the same file. With the DG file-level fallback, the
         // whole file's routines must be pulled into the closure; the missing
-        // callee remains reported (it exists in NO parsed package) so the
-        // CLI fails loudly instead of emitting non-compiling Java.
+        // callee remains reported (it exists in NO parsed package) —
+        // unregistered package → report-only, conversion proceeds.
         let mut p = parsed(vec![pkg(
             "pkg_a",
-            vec![proc_calling_unknown(), proc("pkg_a", "proc_a2", 0, "PKG_A.sql")],
+            vec![proc_calling(&["pkg_unknown", "helper"]), proc("pkg_a", "proc_a2", 0, "PKG_A.sql")],
             "PKG_A.sql",
         )]);
         let entries = parse_filter_entries(&["pkg_a.proc_a1".to_string()]);

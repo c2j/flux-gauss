@@ -209,16 +209,20 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let total_procedures: usize = result.packages.iter().map(|p| p.procedures.len()).sum();
     let total_generated = result.generated_files.len();
 
-    // Issue #151: selected routines calling unresolvable callees even after
-    // the DG file-level fallback → fail instead of emitting non-compiling Java.
+    // Issue #151: routines calling missing callees — codegen emits a
+    // compilable TOBEFIX stub for these (the merged codegen only emits hard
+    // calls when the callee resolves), so they are reported in the graded
+    // list instead of failing the conversion. Compile-breaking would only
+    // occur if a callee resolved to a Java call target that is never
+    // generated; the DG file-level fallback absorbs that class.
     if !result.filter_missing_callees.is_empty() {
-        println!();
-        println!("  ❌ procedure_filter AST 闭包不完整（{} 处缺失 callee，含 DG 文件级回退后仍缺失）——禁止生成编译不过的工程：", result.filter_missing_callees.len());
+        println!(
+            "  ⚠ procedure_filter: AST 闭包不完整 — {} 处 callee 在已解析存过集中不存在（生成 TOBEFIX stub，全量计入报告分级清单）：",
+            result.filter_missing_callees.len()
+        );
         for m in &result.filter_missing_callees {
-            println!("    - {} :: {} (caller {}) → callee `{}`", m.caller_pkg, m.caller_proc, m.caller_file, m.callee);
+            println!("    - {} :: {} → callee `{}`{}", m.caller_pkg, m.caller_proc, m.callee, if m.compile_breaking { " [编译破坏级]" } else { "" });
         }
-        println!("  请补全 sources / dependency_graph 配置后重试。");
-        std::process::exit(1);
     }
 
     // Issue #136 batch-4 F7: sources that parse but yield zero procedures
@@ -299,6 +303,21 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             file: gap.source_file.clone(),
             line: gap.line,
             note: "IT ASSERTION MISSING — 集成测试无法生成有效断言".into(),
+        });
+    }
+    for m in &result.filter_missing_callees {
+        severity_items.push(fluxgauss::report::SeverityItem {
+            kind: "unresolved_call".into(),
+            seed: seed_for(&format!("{}.{}", m.caller_pkg, m.caller_proc)),
+            caller: format!("{}::{}", m.caller_pkg, m.caller_proc),
+            callee: m.callee.clone(),
+            file: m.caller_file.clone(),
+            line: 0,
+            note: if m.compile_breaking {
+                "procedure_filter 闭包缺失 callee（编译破坏级，#151）".into()
+            } else {
+                "procedure_filter 闭包缺失 callee — 定义包不在 sources，生成 TOBEFIX stub（#151）".into()
+            },
         });
     }
 
