@@ -78,8 +78,12 @@ public class Issue144TestgenDomainService {
     // Source: pkg_issue144tg_caller.fnc_dom_node (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:100-105
     public Object fncDomNode(String pNode) {
         Object vNode = null;
-        vNode = /* TOBEFIX: unresolved fn dom_getnodes(pNode) - pkg=pkg_dbe_xml, caller={FIXTURES_ROOT}/issue_144_testgen_domain.sql:fnc_dom_node */ null;
+        vNode = /* TOBEFIX: unresolved fn dom_getnodes(pNode) - pkg=pkg_dbe_xml, caller={FIXTURES_ROOT}/issue_144_testgen_domain.sql:fnc_dom_node */ fluxgaussUnresolvedFn("dom_getnodes", "fnc_dom_node", 100);
         return vNode;
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
     }
 
     private static java.time.LocalDate _parseLocalDate(String str, String pattern) {

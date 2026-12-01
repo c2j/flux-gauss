@@ -42,7 +42,7 @@ public class Issue144StmtCallOutService {
         this.helperNum(Long.valueOf(vCnt), _outTmp1);
         vNum.set(String.valueOf(_outTmp1.get()));
         this.helperProc(vIn, "c", vNum);
-        this.helperProc(vIn, /* TOBEFIX: unresolved fn some_unknown_udf(vIn, vIn) - pkg=?, caller={FIXTURES_ROOT}/issue_144_stmt_call_out.sql:prc_stmt_call_out */ null, vOut2);
+        this.helperProc(vIn, String.valueOf(/* TOBEFIX: unresolved fn some_unknown_udf(vIn, vIn) - pkg=?, caller={FIXTURES_ROOT}/issue_144_stmt_call_out.sql:prc_stmt_call_out */ fluxgaussUnresolvedFn("some_unknown_udf", "prc_stmt_call_out", 29)), vOut2);
         vCnt = vCnt + 1;
     }
 
@@ -60,5 +60,9 @@ public class Issue144StmtCallOutService {
             this.helperProc(String.valueOf(vOut.get()), "e", vOut);
             vOut.set("fb");
         }
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
     }
 }

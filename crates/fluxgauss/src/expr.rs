@@ -158,6 +158,21 @@ fn strip_outer_parens(t: &str) -> &str {
     }
 }
 
+/// Issue #153: `fluxgaussUnresolvedFn` is generic `<T>` — Java binary
+/// operators need a concrete operand type and `T` erases to `Object`, so
+/// `u() * 1.2` / `u() < 5` do not compile. The stub throws
+/// unconditionally, so any compilable coercion preserves semantics; use a
+/// `(double)` cast in numeric/comparison operator contexts.
+fn unresolved_stub_numeric(expr: &str) -> String {
+    if expr.contains("fluxgaussUnresolvedFn(") && !expr.trim_start().starts_with("(long)") {
+        // `(long)` (not `(double)`): downstream `Long.valueOf(...)` has a
+        // long overload but no double one; both compile everywhere else.
+        format!("(long) ({})", expr)
+    } else {
+        expr.to_string()
+    }
+}
+
 /// SQL NULL is not a Java boolean primitive — `x && NULL` / `x || NULL`
 /// cannot compile. In boolean context SQL NULL is falsy, so the operand
 /// degrades to `false` (delivery postprocess patched `&& (null)` -> `&&
@@ -167,8 +182,13 @@ fn boolean_operand_java(expr: &str) -> String {
     // Issue #144 batch5 (Python `&&`/`||` 分支对偶): `_unsupportedScalarSublink`
     // 是泛型 `<T> T`，在布尔上下文推断为 Object 不合法 —— cast Boolean 定型
     // （反正必抛 UnsupportedOperationException）。
-    let e = if expr.contains("_unsupportedScalarSublink(") && !expr.trim_start().starts_with("(Boolean)") {
-        format!("(Boolean) {}", expr)
+    // Issue #153: `fluxgaussUnresolvedFn` 同为泛型 `<T> T`，同法定型。
+    let e = if (expr.contains("_unsupportedScalarSublink(") || expr.contains("fluxgaussUnresolvedFn("))
+        && !expr.trim_start().starts_with("(Boolean)")
+    {
+        // Parens are required: `(Boolean) a == b` would bind the cast to `a`
+        // only — the whole operand expression must be the cast target.
+        format!("(Boolean) ({})", expr)
     } else {
         expr.to_string()
     };
@@ -240,6 +260,13 @@ pub fn bool_expr_to_java(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -
                 }
             }
         }
+    }
+    // Issue #153: the unresolved-fn stub is generic `<T>` — in boolean
+    // condition context it must be cast to Boolean (it throws anyway).
+    if val.contains("fluxgaussUnresolvedFn(") && !val.trim_start().starts_with("(Boolean)") {
+        // Parens required — the cast must cover the whole condition expr,
+        // not just its first operand (`(Boolean) a < b` binds to `a`).
+        return format!("(Boolean) ({})", val);
     }
     if is_nullish_java_expr(&val) {
         "/* unhandled */ false".into()
@@ -548,6 +575,13 @@ pub(crate) fn inner_type_is_string(inner_type: &str) -> bool {
 pub(crate) fn todo_stub_typed(expr: &str, inner_type: &str) -> String {
     let t = inner_type.trim();
     if t.is_empty() {
+        return expr.to_string();
+    }
+    // Issue #153: the unresolved-fn stub is a generic <T> call — it already
+    // infers the AtomicReference inner type and must throw at runtime, so it
+    // is passed through untouched (appending a typed empty would be a syntax
+    // error and would also swallow the failure).
+    if expr.contains("fluxgaussUnresolvedFn(") {
         return expr.to_string();
     }
     if inner_type_is_string(t) {
@@ -1343,9 +1377,24 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
                 || t.contains("java.util.List")
                 || t.starts_with("Map<")
                 || t.contains("Map<String"))
-                && (trimmed.contains("TOBEFIX") || trimmed.chars().all(|c| c.is_ascii_digit())) =>
+                && trimmed.chars().all(|c| c.is_ascii_digit()) =>
         {
             format!("/* TOBEFIX: literal->collection assignment has no sound coercion */ (({}) (Object) null)", t)
+        }
+        // Issue #153: TOBEFIX-degraded RHS (incl. the unresolved-fn throwing
+        // stub) keeps its expression inside the cast — substituting `null`
+        // would silently drop the runtime failure the stub exists to raise.
+        Some(t)
+            if (t.contains("List<")
+                || t.contains("java.util.List")
+                || t.starts_with("Map<")
+                || t.contains("Map<String"))
+                && trimmed.contains("TOBEFIX") =>
+        {
+            format!(
+                "/* TOBEFIX: literal->collection assignment has no sound coercion */ (({}) (Object) {})",
+                t, trimmed
+            )
         }
         Some(t)
             if (t.contains("List<") || t.contains("java.util.List"))
@@ -2185,12 +2234,27 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
                 // list fields are PL/pgSQL 1-based arrays → get(i - 1).
                 let idx =
                     lower.as_ref().or(upper.as_ref()).map(|e| expr_to_java(e, proc)).unwrap_or_else(|| "0".into());
+                // Issue #153: `List.get(T)` needs int — the generic-<T> stub
+                // must be unboxed through Number (it throws anyway).
+                let idx = if idx.contains("fluxgaussUnresolvedFn(") {
+                    format!("Integer.parseInt(String.valueOf({}))", idx)
+                } else {
+                    idx
+                };
                 let obj_java = expr_to_java(object, proc);
                 // Issue #136 batch-4 F4: `null.get(i)` does not compile —
                 // degrade unresolved/null receivers to a compile-safe marker.
-                if obj_java.trim() == "null" {
+                if obj_java.trim() == "null" || is_nullish_java_expr(&obj_java) {
                     return "/* TOBEFIX: subscript on unresolved/null receiver */ null".into();
                 }
+                // Issue #153: a TOBEFIX receiver (e.g. the unresolved-fn
+                // throwing stub) cannot be dereferenced bare — cast-wrap it
+                // as List so `.get(idx)` compiles AND the stub still throws.
+                let obj_java = if obj_java.contains("TOBEFIX") {
+                    format!("((java.util.List<Object>) ({}))", obj_java)
+                } else {
+                    obj_java
+                };
                 if record_list_field_access(object, proc) {
                     format!("{}.get((int) (({}) - 1))", obj_java, idx)
                 } else {
@@ -2204,11 +2268,13 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
             if object_java.trim() == "null" {
                 return "/* TOBEFIX: field access on unresolved/null receiver */ null".into();
             }
-            // A TOBEFIX-degraded receiver (`/* TOBEFIX */ null`) cannot be
-            // dereferenced either — substitute a typed null map so the
-            // `.getOrDefault`/`.get` chain still compiles.
+            // A TOBEFIX-degraded receiver cannot be dereferenced bare —
+            // cast-wrap it as a Map so the `.getOrDefault`/`.get` chain still
+            // compiles. Issue #153: preserve the expression inside the cast
+            // (unlike the old typed-null substitution) so the unresolved-fn
+            // throwing stub still fails at runtime instead of going silent.
             if object_java.contains("TOBEFIX") {
-                object_java = "((java.util.Map<String, Object>) null)".to_string();
+                object_java = format!("((java.util.Map<String, Object>) ({}))", object_java);
             }
             // Review #129 §4.3: `coll(i).field` reads must be gated on the
             // collection's element type — scalar elements (List<Long> etc.)
@@ -3309,6 +3375,12 @@ fn safe_long_value(expr: &str) -> String {
 pub(crate) fn coerce_range_for_bound(bound: &str, counter_java_type: &str) -> String {
     let b = bound.trim();
     let b = if needs_get_unwrap(b) { safe_long_value(b) } else { b.to_string() };
+    // Issue #153: the generic-<T> unresolved-fn stub cannot be an operand of
+    // `counter <= bound` — route through String so any expr shape compiles
+    // (the stub throws during evaluation anyway).
+    if b.contains("fluxgaussUnresolvedFn(") {
+        return format!("Integer.parseInt(String.valueOf({}))", b);
+    }
     if counter_java_type == "Long" {
         if let Some(digits) = int_literal_digits(&b) {
             return format!("{}L", digits);
@@ -3851,11 +3923,11 @@ fn binary_op_to_java(
                 }
                 if let Some(lo) = optional_numeric_operand(&l) {
                     let ro = if needs_get_unwrap(&r) { safe_long_value(&r) } else { r.clone() };
-                    return format!("{} {} {}", lo, op, ro);
+                    return format!("{} {} {}", lo, op, unresolved_stub_numeric(&ro));
                 }
                 if let Some(ro) = optional_numeric_operand(&r) {
                     let lo = if needs_get_unwrap(&l) { safe_long_value(&l) } else { l.clone() };
-                    return format!("{} {} {}", lo, op, ro);
+                    return format!("{} {} {}", unresolved_stub_numeric(&lo), op, ro);
                 }
                 let has_get_l = needs_get_unwrap(&l);
                 let has_get_r = needs_get_unwrap(&r);
@@ -3866,7 +3938,9 @@ fn binary_op_to_java(
                 } else {
                     (l.clone(), r.clone())
                 };
-                format!("{} {} {}", l_out, op, r_out)
+                // Issue #153: generic-<T> stub operands need a concrete type
+                // for ordering operators (they throw anyway).
+                format!("{} {} {}", unresolved_stub_numeric(&l_out), op, unresolved_stub_numeric(&r_out))
             }
         }
         "*" if is_bigdecimal_var(&l, proc)
@@ -3998,7 +4072,14 @@ fn binary_op_to_java(
             {
                 format!("({} != 0 ? {} {} {} : 0)", r_out, l_out, op, r_out)
             } else {
-                format!("{} {} {}", l_out, op, r_out)
+                // Issue #153: generic-<T> stub operands need a concrete type
+                // for Java arithmetic/comparison operators (they throw anyway).
+                let (l_fix, r_fix) = if is_arith || is_comparison {
+                    (unresolved_stub_numeric(&l_out), unresolved_stub_numeric(&r_out))
+                } else {
+                    (l_out.clone(), r_out.clone())
+                };
+                format!("{} {} {}", l_fix, op, r_fix)
             }
         }
     }
@@ -4032,6 +4113,16 @@ fn unary_op_to_java(op: &str, operand: &ogsql_parser::ast::Expr, proc: &Procedur
                 num
             }
         }
+        // Issue #153: generic-<T> stub needs a concrete numeric/boolean type
+        // for unary operators (it throws anyway).
+        "-" | "+" if inner.contains("fluxgaussUnresolvedFn(") => {
+            if op == "-" {
+                format!("(-(long) ({}))", inner)
+            } else {
+                format!("((long) ({}))", inner)
+            }
+        }
+        "NOT" if inner.contains("fluxgaussUnresolvedFn(") => format!("!((Boolean) ({}))", inner),
         "-" => format!("(-{})", inner),
         "NOT" => format!("!{}", inner),
         _ => format!("{}{}", op, inner),
@@ -5143,14 +5234,26 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                     );
                 }
             }
+            // Issue #153: an unresolved function used to degrade to `null`,
+            // silently dropping the call's semantics (map_object() /
+            // fnc_get_sys_data_source() 类). Emit a call to the per-service
+            // `fluxgaussUnresolvedFn` helper instead — it throws
+            // UnsupportedOperationException with the function name and
+            // source line at runtime. The generic <T> return keeps every
+            // expression position (Object/String/Map/primitive-unbox)
+            // compilable; the TOBEFIX comment is preserved for the report
+            // scanner and human triage.
             format!(
-                "/* TOBEFIX: unresolved fn {}({}) - pkg={}, caller={}:{}{} */ null",
+                "/* TOBEFIX: unresolved fn {}({}) - pkg={}, caller={}:{}{} */ fluxgaussUnresolvedFn({}, {}, {})",
                 flatten_comment(func_short),
                 flatten_comment(&jargs.join(", ")),
                 flatten_comment(pkg_hint),
                 flatten_comment(&proc.source_file),
                 flatten_comment(&proc.proc_name),
                 ambig_suffix,
+                java_string_literal(&flatten_comment(func_short)),
+                java_string_literal(&flatten_comment(&proc.proc_name)),
+                proc.source_start_line,
             )
         }
     }
@@ -6170,13 +6273,26 @@ fn case_to_java(
             Some(op) => {
                 let op_java = expr_to_java(op, proc);
                 let when_java = expr_to_java(&when.condition, proc);
-                if is_integer_type(&op_java, proc) || is_integer_type(&when_java, proc) {
+                // Issue #153: `==` on the generic-<T> stub vs a primitive does
+                // not compile — route through Objects.equals (it throws anyway).
+                let stub_involved =
+                    op_java.contains("fluxgaussUnresolvedFn(") || when_java.contains("fluxgaussUnresolvedFn(");
+                if !stub_involved && (is_integer_type(&op_java, proc) || is_integer_type(&when_java, proc)) {
                     format!("{} == {}", op_java, when_java)
                 } else {
                     format!("{}.equals({})", op_java, when_java)
                 }
             }
-            None => expr_to_java(&when.condition, proc),
+            None => {
+                let c = expr_to_java(&when.condition, proc);
+                // Issue #153: generic-<T> stub needs Boolean in ternary-cond
+                // position (it throws anyway).
+                if c.contains("fluxgaussUnresolvedFn(") && !c.trim_start().starts_with("(Boolean)") {
+                    format!("(Boolean) ({})", c)
+                } else {
+                    c
+                }
+            }
         };
         let result = if has_bd_branch && !is_bigdecimal_var(&results_java[i], proc) {
             wrap_bigdecimal(&results_java[i], false, proc)
@@ -6819,7 +6935,8 @@ mod tests {
         };
         let out = expr_to_java(&expr, &proc);
         assert!(out.contains("TOBEFIX"), "unknown qualified pkg must not emit a service call: {}", out);
-        assert!(out.trim_end().ends_with("null"), "got: {}", out);
+        // #153: unresolved fn emits a compile-safe throwing stub, not `null`.
+        assert!(out.contains("fluxgaussUnresolvedFn(\"some_fn\""), "got: {}", out);
         assert!(!out.contains("Service."), "must not reference a non-existent service: {}", out);
     }
 
@@ -7797,7 +7914,8 @@ mod tests {
         let expr = fc_expr(&["DBE_XMLDOM", "GETCHILDNODES"], vec![col_expr(&["p_node"])]);
         let out = expr_to_java(&expr, &proc);
         assert!(out.contains("TOBEFIX"), "got: {}", out);
-        assert!(out.trim_end().ends_with("null"), "got: {}", out);
+        // #153: unresolved fn emits a compile-safe throwing stub, not `null`.
+        assert!(out.contains("fluxgaussUnresolvedFn(\"GETCHILDNODES\""), "got: {}", out);
         assert!(!out.contains("this.getchildnodes"), "must not emit phantom self-call: {}", out);
     }
 

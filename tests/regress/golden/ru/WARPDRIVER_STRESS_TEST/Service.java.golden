@@ -604,6 +604,10 @@ public class WarpdriverStressTestService {
         catch (Exception e) { throw new RuntimeException(e); }
     }
 
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+
     public Object jsonbGet(String jsonb, Object key) {
         try {
             com.fasterxml.jackson.databind.JsonNode node = new com.fasterxml.jackson.databind.ObjectMapper().readValue(jsonb, com.fasterxml.jackson.databind.JsonNode.class);

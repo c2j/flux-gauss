@@ -16,6 +16,10 @@ pub struct ItestAssertionGap {
     pub proc_name: String,
     pub source_file: String,
     pub line: u32,
+    /// Issue #153: what exactly is not asserted — "no effective assertion
+    /// — IT @Disabled" for fail-closed cases, or the gated OUT param name
+    /// for assumeTrue-gated write-back checks.
+    pub detail: String,
 }
 
 pub fn write_itest_class(
@@ -231,10 +235,14 @@ pub fn write_itest_class(
         });
 
         let mut lines: Vec<String> = Vec::new();
-        // Issue #148: effective assertions — OUT params, function return,
-        // side-effect row counts via JdbcTemplate (mirrors Python 0889f6c).
-        let has_out_assert = out_params.iter().any(|p| !p.is_refcursor());
-        let success_out = if proc.selection == "target" {
+        // Issue #148/#153: effective assertions — guaranteed OUT params,
+        // function return, side-effect row counts via JdbcTemplate. An OUT
+        // param only counts when its write-back is provable on every normal
+        // path (`out_param_writeback_guaranteed`); conditional writes are
+        // assumeTrue-gated and reported as IT ASSERTION MISSING instead of
+        // failing on `OUT param ... must be produced`.
+        let is_target = proc.selection == "target";
+        let success_out = if is_target {
             out_params.iter().find(|p| {
                 !p.is_refcursor()
                     && p.java_type == "String"
@@ -251,7 +259,14 @@ pub fn write_itest_class(
             && !is_stubbed
             && proc.return_type.as_ref().is_some_and(|t| t != "Object")
             && !proc.java_logic_lines.iter().any(|l| l.trim() == "return null;");
-        let has_effective_assert = has_out_assert || !write_tables.is_empty() || fn_return_assert;
+        // Issue #153: per-OUT-param write-back guarantee, parallel to
+        // `out_params`. Only guaranteed OUTs count as effective assertions.
+        let out_guaranteed: Vec<bool> = out_params
+            .iter()
+            .map(|p| !p.is_refcursor() && out_param_writeback_guaranteed(proc, &snake_to_camel(&p.name)))
+            .collect();
+        let has_guaranteed_out = out_guaranteed.iter().any(|g| *g);
+        let has_effective_assert = has_guaranteed_out || !write_tables.is_empty() || fn_return_assert;
         if is_stubbed {
             lines.push("    @org.junit.jupiter.api.Disabled(\"Converter stub — complex PL/pgSQL pattern requires manual implementation\")".to_string());
         } else if has_while_loop {
@@ -260,6 +275,13 @@ pub fn write_itest_class(
             );
         } else if has_dynamic_sql {
             lines.push("    @org.junit.jupiter.api.Disabled(\"auto-generated itest cannot exercise runtime-constructed dynamic SQL\")".to_string());
+        } else if !has_effective_assert {
+            // Issue #153 fail-closed: an IT with no effective assertion must
+            // not silently pass — disable it explicitly and mark the report.
+            lines.push(
+                "    @org.junit.jupiter.api.Disabled(\"auto-generated itest has no effective assertion — IT ASSERTION MISSING (#153)\")"
+                    .to_string(),
+            );
         }
         if !sql_script.is_empty() {
             lines.push(format!("    @org.springframework.test.context.jdbc.Sql(scripts = \"{}\")", sql_script));
@@ -311,7 +333,6 @@ pub fn write_itest_class(
                     }
                 }
             }
-            lines.push("        // TODO: Add domain-specific assertions".to_string());
         } else {
             lines.push(format!("        {}.{}({});", svc_var, method_name, args_str));
         }
@@ -344,12 +365,27 @@ pub fn write_itest_class(
                 )),
             }
         }
-        // Issue #148: OUT param assertions — non-refcursor AtomicReference
-        // must be produced; success-flag OUT on a filter target additionally
-        // asserts the conventional success value "0".
-        for p in out_params.iter().filter(|p| !p.is_refcursor()) {
+        // Issue #148/#153: OUT param assertions — a guaranteed-write OUT
+        // (top-level `<name>.set(...)` before any return/throw) gets a hard
+        // assertNotNull; a non-guaranteed one is assumeTrue-gated so the
+        // tested path decides, and is counted as IT ASSERTION MISSING in
+        // the report. Success-flag OUT on a filter target additionally
+        // asserts the conventional success value "0" (only evaluated when
+        // the param was actually produced).
+        for (pi, p) in out_params.iter().enumerate() {
+            if p.is_refcursor() {
+                continue;
+            }
             let camel = snake_to_camel(&p.name);
-            lines.push(format!("        assertNotNull({}.get(), \"OUT param {} must be produced\");", camel, camel));
+            if out_guaranteed[pi] {
+                lines
+                    .push(format!("        assertNotNull({}.get(), \"OUT param {} must be produced\");", camel, camel));
+            } else {
+                lines.push(format!(
+                    "        org.junit.jupiter.api.Assumptions.assumeTrue({}.get() != null, \"OUT param {} not produced on tested path — IT ASSERTION MISSING\");",
+                    camel, camel
+                ));
+            }
             if let Some(sp) = success_out {
                 if sp.name == p.name {
                     lines.push(format!(
@@ -359,8 +395,17 @@ pub fn write_itest_class(
                 }
             }
         }
+        // Issue #153: the `// TODO: Add domain-specific assertions` marker
+        // is reserved for non-target entries — the 16 procedure_filter
+        // seeds (selection == "target") must never carry it.
         if !has_effective_assert {
-            lines.push("        // TODO: Add domain-specific assertions".to_string());
+            if is_target {
+                lines.push(
+                    "        // IT ASSERTION MISSING — target entry has no effective assertion (disabled)".to_string(),
+                );
+            } else {
+                lines.push("        // TODO: Add domain-specific assertions".to_string());
+            }
         }
         lines.push("    }".to_string());
         if !has_effective_assert {
@@ -369,7 +414,26 @@ pub fn write_itest_class(
                 proc_name: proc.proc_name.clone(),
                 source_file: proc.source_file.clone(),
                 line: proc.source_start_line,
+                detail: "no effective assertion — IT @Disabled (fail-closed)".to_string(),
             });
+        } else {
+            // Gated OUT params on an otherwise-asserted test still count as
+            // not-asserted in the graded report.
+            for (pi, p) in out_params.iter().enumerate() {
+                if p.is_refcursor() || out_guaranteed[pi] {
+                    continue;
+                }
+                assertion_gaps.push(ItestAssertionGap {
+                    package: pkg.package_name.clone(),
+                    proc_name: proc.proc_name.clone(),
+                    source_file: proc.source_file.clone(),
+                    line: proc.source_start_line,
+                    detail: format!(
+                        "OUT param {} write-back not guaranteed on tested path — assert gated by assumeTrue",
+                        snake_to_camel(&p.name)
+                    ),
+                });
+            }
         }
         test_methods.push(lines.join("\n"));
     }
@@ -460,6 +524,10 @@ mod tests_148 {
             result_type: None,
             ..Default::default()
         });
+        // Issue #153: the OUT assertNotNull is only emitted when the write-
+        // back is provable — a top-level `pFlag.set(...)` with no
+        // return/throw ahead of it.
+        proc.java_logic_lines.push("pFlag.set(\"0\");".into());
         let mut pkg = PackageInfo {
             package_name: "pkg_t".into(),
             procedures: vec![proc],
@@ -584,6 +652,199 @@ mod tests_148 {
             vec![("t_a".into(), "inc".into()), ("t_b".into(), "dec".into()), ("t_c".into(), "same".into())]
         );
     }
+
+    fn pkg_with_proc(proc: ProcedureInfo) -> PackageInfo {
+        PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![proc],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        }
+    }
+
+    fn out_param(name: &str) -> Parameter {
+        Parameter {
+            name: name.into(),
+            java_type: "String".into(),
+            sql_type: "varchar".into(),
+            mode: Some(ParamMode::Out),
+            default_value: None,
+        }
+    }
+
+    fn gen_itest(pkg: &PackageInfo) -> (String, Vec<ItestAssertionGap>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let injections = std::collections::HashMap::new();
+        let schema_map = std::collections::HashMap::new();
+        let (class, gaps) = write_itest_class(
+            tmp.path(),
+            pkg,
+            "com.example.demo",
+            &injections,
+            std::slice::from_ref(pkg),
+            &schema_map,
+            encoding_rs::UTF_8,
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(tmp.path().join(format!("src/test/java/com/example/demo/itest/{}.java", class)))
+                .unwrap();
+        (content, gaps)
+    }
+
+    /// Issue #153: an OUT param written only inside a conditional block is
+    /// NOT guaranteed — the IT must gate with assumeTrue and the gap must
+    /// be reported, never a hard `must be produced` assert.
+    #[test]
+    fn itest_gates_conditional_out_writeback_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.cond_out".into(), "pkg_t".into(), "cond_out".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("if (pIDate != null) {".into());
+        proc.java_logic_lines.push("    pSucceed.set(\"0\");".into());
+        proc.java_logic_lines.push("}".into());
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "ins".into(),
+            sql_text: "INSERT INTO t_log (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        let pkg = pkg_with_proc(proc);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(
+            content.contains("assumeTrue(pSucceed.get() != null"),
+            "conditional OUT write-back must be assumeTrue-gated:\n{}",
+            content
+        );
+        assert!(
+            !content.contains("OUT param pSucceed must be produced"),
+            "non-guaranteed OUT must not get a hard assert:\n{}",
+            content
+        );
+        assert_eq!(gaps.len(), 1, "{:?}", gaps);
+        assert!(gaps[0].detail.contains("pSucceed"), "{:?}", gaps);
+    }
+
+    /// Issue #153: a top-level `<name>.set(...)` before any return/throw
+    /// IS guaranteed — hard assertNotNull stays.
+    #[test]
+    fn itest_guaranteed_out_writeback_asserts_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.guaranteed".into(), "pkg_t".into(), "guaranteed".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("pSucceed.set(\"0\");".into());
+        proc.java_logic_lines.push("mapper.insertLog();".into());
+        let pkg = pkg_with_proc(proc);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(content.contains("assertNotNull(pSucceed.get()"), "{}", content);
+        assert!(gaps.is_empty(), "{:?}", gaps);
+    }
+
+    /// Issue #153: an early `return` before the write means some path
+    /// exits without producing the OUT — gated, not asserted.
+    #[test]
+    fn itest_early_return_breaks_out_guarantee_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.early_ret".into(), "pkg_t".into(), "early_ret".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("if (bad) { return; }".into());
+        proc.java_logic_lines.push("pSucceed.set(\"0\");".into());
+        let pkg = pkg_with_proc(proc);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(content.contains("assumeTrue(pSucceed.get() != null"), "{}", content);
+        assert_eq!(gaps.len(), 1, "{:?}", gaps);
+    }
+
+    /// Issue #153 item4/5: a target entry with no effective assertion is
+    /// @Disabled, carries NO `// TODO:` marker, and is reported; a
+    /// non-target entry keeps the TODO marker (still disabled + reported).
+    #[test]
+    fn itest_target_no_assert_is_disabled_without_todo_153() {
+        let mut target = ProcedureInfo::new("pkg_t.tgt".into(), "pkg_t".into(), "tgt".into());
+        target.source_file = "pkg_t.sql".into();
+        target.selection = "target".into();
+        let mut other = ProcedureInfo::new("pkg_t.other".into(), "pkg_t".into(), "other".into());
+        other.source_file = "pkg_t.sql".into();
+        other.selection = "closure".into();
+        let pkg = PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![target, other],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        };
+        let (content, gaps) = gen_itest(&pkg);
+        // target method: disabled, no TODO marker
+        let re = regex::Regex::new(
+            r#"(?s)@org\.junit\.jupiter\.api\.Disabled\("[^"]*"\)\s*\n\s*@Test\s*\n\s*@Timeout\(value = \d+, unit = TimeUnit\.SECONDS\)\s*\n\s*void test_tgt_integration\(\) \{(.*?)\n    \}"#,
+        )
+        .unwrap();
+        let cap = re.captures(&content).unwrap_or_else(|| panic!("target test must be @Disabled:\n{}", content));
+        assert!(!cap[1].contains("TODO: Add domain-specific assertions"), "target must not carry TODO:\n{}", &cap[1]);
+        // non-target keeps the TODO marker
+        assert!(content.contains("TODO: Add domain-specific assertions"), "non-target keeps TODO:\n{}", content);
+        assert_eq!(gaps.len(), 2, "{:?}", gaps);
+    }
+}
+
+/// Issue #153: an OUT param's write-back is "guaranteed" only when the
+/// generated body contains a top-level (brace depth 0) `<name>.set(...)`
+/// write that no `return`/`throw` can bypass. Writes inside IF/loop/try
+/// blocks, writes only through callee OUT carriers, and stub bodies are
+/// NOT guaranteed — the IT must gate on `assumeTrue` instead of asserting
+/// `OUT param ... must be produced` unconditionally (59 false failures on
+/// the 16-seed corpus came from exactly this assumption).
+fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &str) -> bool {
+    if java_name.is_empty() {
+        return false;
+    }
+    let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).expect("set_re");
+    let exit_re = regex::Regex::new(r"\b(?:return|throw)\b").expect("exit_re");
+    let mut depth = 0i32;
+    for line in &proc.java_logic_lines {
+        let t = line.trim();
+        // Comment lines carry no executable structure — a `// x.set(..)`
+        // dump must not count as a write-back, and braces inside comments
+        // must not perturb the depth track.
+        if t.starts_with("//") {
+            continue;
+        }
+        if let Some(m) = set_re.find(t) {
+            // Effective depth at the match position: same-line braces before
+            // `.set(` (e.g. `if (c) { x.set(..) }`) still count as nested.
+            let prefix = &t[..m.start()];
+            let line_depth = depth + prefix.matches('{').count() as i32 - prefix.matches('}').count() as i32;
+            if line_depth <= 0 && !exit_re.is_match(prefix) {
+                return true;
+            }
+        }
+        if exit_re.is_match(t) {
+            // A return/throw anywhere before a top-level write means some
+            // path can exit without producing the OUT value.
+            return false;
+        }
+        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+    false
 }
 
 /// Issue #148: write-target tables touched by a proc's DML with an expected

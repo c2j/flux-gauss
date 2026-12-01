@@ -308,7 +308,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             callee: "-".into(),
             file: gap.source_file.clone(),
             line: gap.line,
-            note: "IT ASSERTION MISSING — 集成测试无法生成有效断言".into(),
+            note: if gap.detail.is_empty() {
+                "IT ASSERTION MISSING — 集成测试无法生成有效断言".into()
+            } else {
+                format!("IT ASSERTION MISSING — {}", gap.detail)
+            },
         });
     }
     for m in &result.filter_missing_callees {
@@ -381,12 +385,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Issue #153: critical unresolved calls hard-fail the conversion by
+    // default — the generated TOBEFIX/UnsupportedOperationException stubs
+    // preserve compilability but silently change runtime semantics, so the
+    // caller must explicitly acknowledge with --allow-unresolved. The
+    // graded severity list is still written to the report before exiting.
+    let critical_unresolved_count = critical_unresolved.len();
+    let mut unresolved_hard_fail = false;
     if !critical_unresolved.is_empty() {
-        // Issue #149: the merged codegen stubs every unresolved call as a
-        // compilable comment/TOBEFIX, so hard-failing is not required for
-        // correctness — instead the graded list carries every entry (seed /
-        // caller / callee / file:line). --allow-unresolved acknowledges the
-        // semantic loss explicitly.
         if cli.allow_unresolved {
             println!();
             println!(
@@ -406,6 +412,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("    ... and {} more", critical_unresolved.len() - 10);
             }
             println!("    确认接受降级语义请加 --allow-unresolved。");
+            unresolved_hard_fail = true;
         }
     }
 
@@ -448,6 +455,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| output_dir.clone());
     println!("\n  Output: {}", abs_output);
+
+    if unresolved_hard_fail {
+        eprintln!("Error: {} critical unresolved call(s) — conversion artifacts were generated but the run is marked failed. Re-run with --allow-unresolved to accept the degraded semantics.", critical_unresolved_count);
+        std::process::exit(1);
+    }
 
     Ok(())
 }

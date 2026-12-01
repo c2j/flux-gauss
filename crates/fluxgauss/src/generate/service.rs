@@ -321,6 +321,16 @@ pub fn write_service_class(
         w.line("    throw new UnsupportedOperationException(\"ScalarSublink subquery predicate not supported at \" + procId);");
         w.line("}");
     }
+    // Issue #153: unresolved PL/pgSQL function calls (`/* TOBEFIX: unresolved
+    // fn … */ fluxgaussUnresolvedFn(fn, caller, line)`) throw at runtime
+    // instead of silently evaluating to null. Generic <T> return keeps every
+    // expression position compilable.
+    if all_body.contains("fluxgaussUnresolvedFn(") {
+        w.blank();
+        w.line("private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {");
+        w.line("    throw new UnsupportedOperationException(\"unresolved PL/pgSQL function \" + fn + \" invoked by \" + caller + \" (source line \" + line + \")\");");
+        w.line("}");
+    }
     if all_body.contains("_extractValue(") {
         w.blank();
         w.line("private String _extractValue(String xml, String xpath) {");

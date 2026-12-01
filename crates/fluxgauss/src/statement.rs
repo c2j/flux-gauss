@@ -3191,6 +3191,11 @@ pub fn process_statement(
                         hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
                         caller_line: 0,
                     });
+                } else if val.contains("fluxgaussUnresolvedFn(") {
+                    // Issue #153: the unresolved-fn stub must actually run —
+                    // commenting it out would silently drop the call. Emit it
+                    // as a statement so it throws UnsupportedOperationException.
+                    push_logic_line(proc, format!("{};", val));
                 } else if val.contains("TOBEFIX") {
                     // Unresolved call exprs render as `/* TOBEFIX ... */ null` — emitting
                     // that as a statement (`null;`) is not valid Java. Keep the marker as

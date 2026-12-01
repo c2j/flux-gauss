@@ -22,6 +22,10 @@ public class Issue108cBdReturnArithCallerService {
     // Source: prc_bd_return_arith (PROCEDURE) — {FIXTURES_ROOT}/issue_108c_bd_return_arith_caller.sql:1-7
     public void prcBdReturnArith(int pIId) {
         java.math.BigDecimal vThreshold = java.math.BigDecimal.ZERO;
-        vThreshold = java.math.BigDecimal.valueOf(/* TOBEFIX: unresolved fn fn_avg_amount(pIId) - pkg=?, caller={FIXTURES_ROOT}/issue_108c_bd_return_arith_caller.sql:prc_bd_return_arith */ 0 * 1.2);
+        vThreshold = java.math.BigDecimal.valueOf((long) (/* TOBEFIX: unresolved fn fn_avg_amount(pIId) - pkg=?, caller={FIXTURES_ROOT}/issue_108c_bd_return_arith_caller.sql:prc_bd_return_arith */ fluxgaussUnresolvedFn("fn_avg_amount", "prc_bd_return_arith", 1)) * 1.2);
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
     }
 }

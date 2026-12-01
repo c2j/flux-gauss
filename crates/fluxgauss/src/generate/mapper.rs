@@ -1951,7 +1951,13 @@ fn build_result_type_attr(dml: &crate::types::DmlStatement) -> String {
         if rt == "Integer" {
             return r#" resultType="int""#.to_string();
         }
-        if rt != "Map<String, Object>" {
+        // Issue #153: generic result types (`java.util.Map<String, Object>`)
+        // contain `<`/`>` which are illegal inside an XML attribute — and
+        // MyBatis cannot resolve a parameterized type anyway. Route every
+        // generic result to the same LinkedHashMap convention used for
+        // `returns_list`, otherwise one bad mapper XML fails the whole
+        // SqlSessionFactory and every IT errors at context startup.
+        if rt != "Map<String, Object>" && !rt.contains('<') {
             if is_simple_java_type(rt) {
                 return format!(r#" resultType="{}""#, rt.to_lowercase());
             }
