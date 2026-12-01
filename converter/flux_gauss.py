@@ -10520,6 +10520,30 @@ def _resolve_dynamic_sql_text(proc: ProcedureInfo, var_name: str) -> str:
     return ""
 
 
+def _fix_out_of_scope_loop_idx(proc: ProcedureInfo, args_str: str) -> str:
+    """#152：动态 SQL mapper 调用点位于数值 FOR 循环之外时，dot-access
+    实参（`vColumKey.get((int)(n) - 1)`，集合元素作动态列名）引用的循环
+    变量已越界（找不到符号）。循环正常结束后 n == 上界，等价替换为
+    `(int)(coll.size())`。仍在循环作用域内的引用不动。"""
+    if not args_str or "(int)(" not in args_str:
+        return args_str
+    _lines = getattr(proc, "java_logic_lines", []) or []
+    _depth = 0
+    _loop_depth: dict = {}
+    for _line in _lines:
+        _hm = re.search(r'for \(int (\w+) = 1; \1 <= ([\w.]+\.size\(\))', _line)
+        if _hm:
+            _loop_depth[_hm.group(1)] = _depth
+        _depth += _line.count("{") - _line.count("}")
+    _open = {v for v, d in _loop_depth.items() if _depth > d}
+    for _m in re.finditer(r'for \(int (\w+) = 1; \1 <= ([\w.]+\.size\(\))', "\n".join(_lines)):
+        _var, _bound = _m.group(1), _m.group(2)
+        if _var in _open:
+            continue
+        args_str = re.sub(rf'\(int\)\({re.escape(_var)}\)', f'(int)({_bound})', args_str)
+    return args_str
+
+
 def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict, dml_counter: dict):
     # NEW: Prefer parsed_query when available (parser already parsed the SQL)
     parsed_query = execute_data.get("parsed_query")
@@ -10809,6 +10833,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                 _dot_access_exprs.update(getattr(proc, "_dot_access_exprs", {}))
                 extra = _append_dot_access_params(proc, sql_text, extra)
                 param_args = _build_param_args_from_template(proc, template_params, extra, sql_text, _dot_access_exprs)
+                param_args = _fix_out_of_scope_loop_idx(proc, param_args)
                 _add_dml(proc, DmlStatement(
                     sql_type=sql_type,
                     method_id=mapper_method,
@@ -10931,6 +10956,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                         extra.append((arg_java, arg_type))
         extra = _append_dot_access_params(proc, sql_text, extra)
         param_args = _build_param_args_from_template(proc, template_params, extra, sql_text, getattr(proc, "_dot_access_exprs", None))
+        param_args = _fix_out_of_scope_loop_idx(proc, param_args)
         dynamic_conditions = _collect_dynamic_conditions(proc, var_name)
         if dynamic_conditions:
             # #144 batch4d：concat-chain 片段里的位置绑定标记同样要落到
@@ -16697,7 +16723,10 @@ def _reconcile_mapper_call_args(proc: ProcedureInfo) -> None:
             dml = by_mid.get(m.group(1))
             if dml is None:
                 continue
-            expected = _dml_call_args(proc, dml)
+            # #152：重建实参同样要过循环变量越界改写 —— _dml_call_args 直接
+            # 取 dot-access 表达式，`for (int n…)` 之外的 `(int)(n)` 会找不到符号。
+            expected = _split_top_level_args(
+                _fix_out_of_scope_loop_idx(proc, ", ".join(_dml_call_args(proc, dml))))
             # 定位匹配右括号
             start = m.end()
             depth = 1
