@@ -506,6 +506,13 @@ def _lookup_table_columns(table_name: str, source_file: str = "") -> list:
 UNRESOLVED_CALLS = []
 STUB_PROCEDURES = []
 STUB_REASONS: dict[tuple, list[str]] = {}  # key=(proc.name, param_count) → list of human-readable stub reasons
+# #152 A2/B：SQL 上下文无法忠实改写的函数调用（显式 NULL 保真 stub）
+FIDELITY_STUBS: list = []  # [(proc_id, func_name, context, source_file)]
+# #152 B：测试绿灯口径四类计数（mock 单测 / itest 各一套）
+TEST_GREENLIGHT: dict = {
+    "mock": {"verified": 0, "unverified_disabled": 0, "asserted": 0, "not_asserted": 0, "not_asserted_items": []},
+    "itest": {"verified": 0, "unverified_disabled": 0, "asserted": 0, "not_asserted": 0, "not_asserted_items": []},
+}
 UNSUPPORTED_FUNCTIONS = []
 TODO_SUMMARY = []  # Collects (category, proc_id, source_file, detail) for diagnostic
 _MISSING_OVERLOADS: dict[str, list[tuple[str, list[tuple[str, str]]]]] = {}  # pkg → [(method_name, [(java_type, param_name)])]
@@ -578,6 +585,54 @@ def _add_stub_reason(proc, reason: str):
     STUB_REASONS.setdefault(_stub_key, [])
     if reason not in STUB_REASONS[_stub_key]:
         STUB_REASONS[_stub_key].append(reason)
+
+
+# 有效断言判定：JUnit 断言 API 或 Mockito verify（交互断言）
+_GREENLIGHT_ASSERT_RE = re.compile(
+    r'\b(?:assertTrue|assertFalse|assertEquals|assertNotEquals|assertNotNull|assertNull'
+    r'|assertIterableEquals|assertArrayEquals|assertThat|assertThrows)\s*\(')
+
+
+def _greenlight_account(test_methods: list, kind: str) -> None:
+    """#152 B：按生成的方法体逐个归入四类绿灯计数。
+
+    - unverified(disabled)：带 @Disabled，不参与 verified/asserted 统计；
+    - verified：未禁用；其中有有效断言（JUnit assert*/Mockito verify）→ asserted，
+      否则 not_asserted（记入风险汇总明细）。"""
+    stats = TEST_GREENLIGHT.setdefault(kind, {
+        "verified": 0, "unverified_disabled": 0,
+        "asserted": 0, "not_asserted": 0, "not_asserted_items": []})
+    for m in test_methods:
+        # mock 侧用全限定 @org.junit.jupiter.api.Disabled(...)，itest 侧用
+        # import 后的 @Disabled(...)——两种形态都要识别为 unverified。
+        if re.search(r'@(?:[\w.]+\.)?Disabled\s*\(', m):
+            stats["unverified_disabled"] += 1
+            continue
+        stats["verified"] += 1
+        if _GREENLIGHT_ASSERT_RE.search(m) or re.search(r'\bverify\(', m):
+            stats["asserted"] += 1
+        else:
+            stats["not_asserted"] += 1
+            _mn = next((l.strip().split("void ")[1].split("(")[0]
+                        for l in m.split("\n") if "void " in l), "?")
+            stats["not_asserted_items"].append(_mn)
+
+
+def _proc_fidelity_signals(proc: "ProcedureInfo") -> list:
+    """#152 B2：按过程聚合的转换器保真信号（与 @Disabled 原因同源）。"""
+    signals = []
+    body = "\n".join(getattr(proc, "java_logic_lines", []) or [])
+    _dr = _mock_disabled_annotation(proc)
+    if _dr:
+        signals.append(_dr)
+    if any(dml.sql_text and (re.fullmatch(r'#\{[^}]+\}', dml.sql_text.strip())
+                             or re.search(r'\$\{[^}]+\}', dml.sql_text))
+           for dml in proc.dml_statements):
+        signals.append("runtime-constructed dynamic SQL (${}/${} 模板原文拼接)")
+    if "/* fidelityStub */" in body or any(
+            dml.sql_text and "fidelityStub" in dml.sql_text for dml in proc.dml_statements):
+        signals.append("含无法忠实改写的 SQL 函数（NULL 保真 stub）")
+    return signals
 _PACKAGE_CONSTANTS = {}  # module-level: maps snake_case name → java_type for recovered constants
 _PACKAGE_VARIABLES = {}  # module-level: maps snake_case name → {"java_type": str, "default": str, "package": str}
 _PACKAGE_VAR_WRITTEN: set = set()  # module-level: set of package variable names (snake_case) that are assigned to during analysis
@@ -1706,6 +1761,7 @@ class ProcedureMapping:
     has_parse_error: bool = False
     notes: str = ""
     stub_reasons: list = field(default_factory=list)
+    fidelity_signals: list = field(default_factory=list)  # #152 B2：按过程聚合的保真信号
     table_refs: set = field(default_factory=set)
     selection: str = ""  # "target" | "closure" | "" (no filter) — issue #120
 
@@ -11242,6 +11298,34 @@ def _reconstruct_sql_from_concat(expr: dict, proc: ProcedureInfo):
     return (sql_template, param_list)
 
 
+def _append_value_func_fragment(parts: list, func_sql: str, proc: ProcedureInfo) -> None:
+    """#152 A：值位置函数表达式不得落入相邻字面量的引号内。
+
+    `'t.MMBZ = ''' || nvl(r.mmbz,'0') || ''' and '` 形态 —— 函数是 SQL
+    表达式而非字符串值，直接拼接会产生 `= 'nvl(#{x}, '0')'`（恒不匹配的
+    字面量）。沿用 inlined_sql_vars 的去引号机制：剥掉前片尾引号、标记
+    下一字面量剥掉首引号。"""
+    if parts:
+        last = parts[-1].rstrip()
+        if last.endswith("'"):
+            # 保留引号前的空白（`= '` → `= `），避免 `=nvl(` 粘连
+            parts[-1] = last[:-1]
+    parts.append(func_sql)
+    proc._inline_unquote_next = True
+
+
+def _record_fidelity_stub(func_name: str, proc: ProcedureInfo, context: str = ""):
+    """#152 A2：登记无法忠实改写的 SQL 上下文函数调用（显式保真 stub）。
+
+    生成侧落成 `NULL /* fidelityStub */`（合法 SQL、语义为不匹配任何行），
+    转换报告按过程聚合输出，计入保真缺陷统计。"""
+    proc_id = f"{proc.package}.{proc.proc_name}" if proc else "unknown"
+    src = proc.source_file if proc else ""
+    entry = (proc_id, (func_name or "").lower(), context, src)
+    if entry not in FIDELITY_STUBS:
+        FIDELITY_STUBS.append(entry)
+
+
 def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureInfo, _bind_seq: list | None = None):
     """Recursively flatten BinaryOp(||) into template parts.
 
@@ -11375,7 +11459,7 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
             if func_name.lower() in ("to_char", "sysdate", "current_timestamp", "now"):
                 args = val.get("args", [])
                 func_sql = _function_call_to_sql(func_name, args, proc)
-                parts.append(func_sql)
+                _append_value_func_fragment(parts, func_sql, proc)
             else:
                 is_identifier = _is_identifier_context(parts)
                 # #144 batch8o：标识符位置的字符串函数（SET t.upper(trim(col)) = :1
@@ -11384,6 +11468,14 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                 # 函数本身（nvl/upper 是逐行求值，不能在 Java 侧算一次）。
                 _fj = (_sql_string_func_to_java(func_name, val.get("args", []), proc)
                        if is_identifier else None)
+                _fj_type = "String"
+                if _fj is None and is_identifier:
+                    # #152 A：标识符位置的集合元素访问（v_colum_key(n) 数组
+                    # 取下标作动态列名）——_expr_to_java 已有 List/Map
+                    # `.get(idx)` 形态，落成 ${ph} 原文替换保持忠实。
+                    _ce = _collection_elem_call_java(func_name, expr, proc)
+                    if _ce:
+                        _fj, _fj_type = _ce
                 if _fj is not None:
                     _ph = f"vFuncExpr{len(param_list)}"
                     while any(n == _ph for n, _t in param_list):
@@ -11393,12 +11485,29 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                     proc._dot_access_exprs[_ph] = _fj
                     _lvkey = "v_func_expr_" + _ph[len("vFuncExpr"):]
                     if _lvkey not in proc.local_vars:
-                        proc.local_vars[_lvkey] = "String"
+                        proc.local_vars[_lvkey] = _fj_type
                     param_list.append((_ph, True))
                     parts.append(f"${{{_ph}}}")
                 else:
                     _fsql = _sql_func_call_to_sql(func_name, val.get("args", []), proc, param_list)
-                    parts.append(_fsql if _fsql is not None else f"/* FunctionCall:{func_name} */")
+                    if _fsql is not None:
+                        # #152 A：值位置函数是 SQL 表达式，不得落入相邻字面量引号内
+                        _append_value_func_fragment(parts, _fsql, proc)
+                    else:
+                        # #152 A2：无法忠实改写 → 显式 NULL 保真 stub + 计入报告，
+                        # 禁止静默产出 `/* FunctionCall:x */` 残缺谓词。
+                        # 若相邻字面量引号包住了该位置（'..' || expr || '..'），
+                        # 与 _fsql 同规则剥掉成对引号，使 stub 落成裸 NULL +
+                        # 可见注释，而不是被吞进字符串字面量数据。
+                        _record_fidelity_stub(func_name, proc,
+                                              "identifier" if is_identifier else "value")
+                        _last = parts[-1].rstrip() if parts else ""
+                        if _last.endswith("'"):
+                            parts[-1] = _last[:-1]
+                            parts.append("NULL /* fidelityStub */")
+                            proc._inline_unquote_next = True
+                        else:
+                            parts.append("NULL /* fidelityStub */")
         elif key == "SysDate" or (isinstance(val, str) and val == "SysDate"):
             parts.append("CURRENT_TIMESTAMP")
 
@@ -11560,6 +11669,44 @@ def _sql_string_func_to_java(func_name: str, args: list, proc: ProcedureInfo) ->
         method = {"upper": "toUpperCase", "lower": "toLowerCase", "trim": "trim"}[fn]
         return f"({inner}).{method}()"
     return None
+
+
+def _collection_elem_call_java(func_name: str, call_node: dict,
+                               proc: ProcedureInfo):
+    """标识符位置的集合元素访问调用（`arr(idx)` 作动态列名）→ (java_expr, elem_type)。
+
+    仅当 func_name 解析为 List/Map 载体的形参或局部变量时返回；
+    `_expr_to_java` 的对应分支产出 `.get(idx)` 形态。无法解析返回 None，
+    由调用方落成保真 stub。"""
+    fn = (func_name or "").lower()
+    carrier = None
+    for p in proc.parameters:
+        if p.name.lower() == fn:
+            carrier = p.java_type
+            break
+    if carrier is None:
+        for vn, vt in proc.local_vars.items():
+            if vn.lower() == fn:
+                carrier = vt
+                break
+    if not carrier:
+        return None
+    t = carrier
+    if t.startswith("AtomicReference<"):
+        t = t[len("AtomicReference<"):-1]
+    elem = None
+    m = re.match(r"List<(.+)>$", t)
+    if m:
+        elem = m.group(1)
+    elif "Map<" in t:
+        m2 = re.search(r"Map<[^,]+,\s*(.+)>$", t)
+        elem = m2.group(1) if m2 else "Object"
+    if elem is None:
+        return None
+    expr = _expr_to_java(call_node, proc)
+    if not expr or ".get(" not in expr or "_unsupportedScalarSublink(" in expr:
+        return None
+    return expr, elem
 
 
 def _inline_binaryop_sql(binop: dict, proc: ProcedureInfo) -> str:
@@ -20740,6 +20887,8 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
             f"        assertNotNull(service);\n"
             "    }"
         )
+    # #152 B：绿灯口径计数（mock 单测）
+    _greenlight_account(test_methods, "mock")
 
     lines = []
     lines.append(f"package {jp}.service;")
@@ -20923,14 +21072,12 @@ def _build_test_methods(proc: ProcedureInfo, mapper_name: str, service_injection
     in_params = [p for p in proc.parameters if not p.is_out]
     out_params = [p for p in proc.parameters if p.is_out]
 
-    # issue145-sem-031c E：根入口上下文提前计算——成功用例入参需避开
-    # 错误守卫字面量，错误分支探针需命中守卫字面量。
-    _is_root = ((pkg.package_name, java_method_name(proc.proc_name)) in (root_keys or set())
-                or getattr(proc, "_selection", "") == "target")
+    # issue145-sem-031c E / #152 B3：成功用例入参避开错误守卫字面量
+    # ——全量 testgen 默认策略（不再仅 16 根入口）。
     _succeed_p = next(
         (p for p in out_params
          if not p.is_refcursor and _OUT_SUCCESS_RE.search(f"{getattr(p, 'name', '') or ''} {p.java_name}")),
-        None) if _is_root else None
+        None)
     _str_in = [p for p in in_params if p.java_type == "String"]
     _root_str_params = ({p.java_name for p in _str_in}
                         if _succeed_p is not None and _str_in else set())
@@ -24541,7 +24688,6 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
 
     test_methods = []
     seen_method_names: dict = {}
-    _root_keys = _root_entry_keys(all_packages)
     # Merge INSERT/UPDATE-bound param→column types across ALL procs in the
     # package once: a proc's IN param often flows into a sibling proc's DML
     # under the same name (e.g. logging procs), so width limits apply
@@ -24591,13 +24737,12 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         _dollar_params = _collect_dollar_interpolation_params(proc)
         _param_col_types = _pkg_param_col_types
 
-        # issue145-sem-031c E：根入口成功用例入参避开错误守卫字面量。
-        _it_is_root = ((pkg.package_name, java_method_name(proc.proc_name)) in _root_keys
-                       or getattr(proc, "_selection", "") == "target")
+        # issue145-sem-031c E / #152 B3：根入口成功用例入参避开错误守卫
+        # 字面量——断言策略已扩展为全量 testgen 默认（不再仅 16 根入口）。
         _it_succeed_p = next(
             (p for p in out_params
              if not p.is_refcursor and _OUT_SUCCESS_RE.search(f"{getattr(p, 'name', '') or ''} {p.java_name}")),
-            None) if _it_is_root else None
+            None)
         _it_root_str_params = ({p.java_name for p in in_params if p.java_type == "String"}
                                if _it_succeed_p is not None else set())
 
@@ -24803,13 +24948,10 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
                 lines.append(f"        assertTrue(__cntAfter{_wi} <= __cntBefore{_wi}, \"row count must not grow after delete on {_wtbl}\");")
             elif _wdir == "same":
                 lines.append(f"        assertEquals(__cntBefore{_wi}, __cntAfter{_wi}, \"update must not change row count on {_wtbl}\");")
-        # issue145-sem-031c E：OUT 参数有效断言（成功标志='0'、状态位非空）。
-        # IT 侧仅对根入口生成——非根过程的成功值依赖夹具数据可达性，
-        # 真实库上可能合法返回错误信息或早退 null，断言会误红。
-        _is_root_entry = ((pkg.package_name, java_method_name(proc.proc_name)) in _root_keys
-                          or getattr(proc, "_selection", "") == "target")
-        _out_asserts = (_gen_out_assert_lines(proc, out_params, assume=True)
-                        if _is_root_entry else [])
+        # issue145-sem-031c E / #152 B3：OUT 参数有效断言（成功标志='0'、
+        # 状态位非空）——全量生成（assume=True 门控：夹具不可达场景如实
+        # abort 计 skipped，不会误红），不再仅限 16 根入口。
+        _out_asserts = _gen_out_assert_lines(proc, out_params, assume=True)
         lines.extend(_out_asserts)
         if not _out_asserts and not _wt_items:
             if proc.dml_statements:
@@ -24819,11 +24961,10 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         lines.append("    }")
         test_methods.append("\n".join(lines))
 
-        # issue145-sem-031c E：根入口（调用图无 incoming 调用）异常分支
-        # 探针——非法入参须抛异常或使成功标志非 '0'；无输入可达错误分支的
-        # 过程经 assumeTrue 如实 abort 而非误报。复用上方注解段
-        # （@Disabled/@Sql）保证同等跳过语义。
-        if (_is_root_entry and out_params
+        # issue145-sem-031c E / #152 B3：异常分支探针全量生成（非根过程
+        # 同样适用；assumeTrue 兜底保证无可达错误分支时如实 abort）。
+        # 复用上方注解段（@Disabled/@Sql）保证同等跳过语义。
+        if (out_params
                 and not _itest_disabled):
             _succeed_p = next(
                 (p for p in out_params
@@ -24867,6 +25008,8 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
             "        assertNotNull(service);\n"
             "    }"
         )
+    # #152 B：绿灯口径计数（itest）
+    _greenlight_account(test_methods, "itest")
 
     lines = []
     lines.append(f"package {jp}.itest;")
@@ -24986,6 +25129,7 @@ def build_conversion_report(
                 has_parse_error=has_error,
                 notes=notes,
                 stub_reasons=list(_proc_reasons),
+                fidelity_signals=_proc_fidelity_signals(proc),
                 table_refs=proc.table_refs,
                 selection=getattr(proc, '_selection', ''),
             ))
@@ -25054,7 +25198,34 @@ def _render_report_markdown(report: ConversionReport) -> str:
             lines.append(f"| 🚫 被调用但闭包缺失的存储过程 | {len(_missing_procs)} |")
     if TODO_SUMMARY:
         lines.append(f"| 🔍 TODO 待处理 | {len(TODO_SUMMARY)} |")
+
+    # ── #152 B：测试绿灯口径（四类计数）──
+    _gl = TEST_GREENLIGHT
+    _gl_verified = _gl["mock"]["verified"] + _gl["itest"]["verified"]
+    _gl_disabled = (_gl["mock"]["unverified_disabled"] + _gl["itest"]["unverified_disabled"])
+    _gl_asserted = _gl["mock"]["asserted"] + _gl["itest"]["asserted"]
+    _gl_not_asserted = _gl["mock"]["not_asserted"] + _gl["itest"]["not_asserted"]
+    _gl_fidelity = len(FIDELITY_STUBS)
+    lines.append(f"| ✅ 测试 verified | {_gl_verified} |")
+    lines.append(f"| ⏭ 测试 unverified (disabled) | {_gl_disabled} |")
+    lines.append(f"| 🧪 测试 asserted | {_gl_asserted} |")
+    _na_flag = "⚠️" if _gl_not_asserted else ""
+    lines.append(f"| {_na_flag} 测试 not-asserted | {_gl_not_asserted} |")
+    if _gl_fidelity:
+        lines.append(f"| ⚠️ SQL 保真 stub（无法忠实改写的函数） | {_gl_fidelity} |")
     lines.append("")
+
+    # #152 B1：not-asserted 非零 → 输出风险汇总
+    if _gl_not_asserted:
+        lines.append("**⚠️ not-asserted 风险汇总**：以下生成的测试方法无有效断言"
+                     "（仅调用不校验），绿灯不构成行为验证：")
+        lines.append("")
+        for _kind in ("mock", "itest"):
+            _items = _gl[_kind].get("not_asserted_items") or []
+            if _items:
+                lines.append(f"- {_kind}: " + ", ".join(f"`{i}`" for i in _items))
+        lines.append("")
+
 
     if report.excluded_procedures:
         lines.append("---")
@@ -25334,6 +25505,51 @@ def _render_report_markdown(report: ConversionReport) -> str:
         for reason, count in reason_counts.most_common():
             lines.append(f"| {reason} | {count} |")
         lines.append("")
+
+    # ── #152 B2：按过程聚合的保真信号 ──
+    from collections import Counter as _SigCounter
+    _sig_mappings = [m for m in report.procedure_mappings if getattr(m, "fidelity_signals", None)]
+    if _sig_mappings:
+        lines.append("---")
+        lines.append("")
+        lines.append("## ⚠️ 按过程聚合的保真信号")
+        lines.append("")
+        lines.append("以下过程携带转换器保真信号（while 循环不可终止/递归调用/动态 SQL/"
+                     "保真 stub 等），与生成测试 @Disabled 原因同源，需人工审查：")
+        lines.append("")
+        lines.append("| 存储过程 | Java 方法 | 保真信号 |")
+        lines.append("|----------|-----------|----------|")
+        for m in _sig_mappings:
+            lines.append(f"| `{m.procedure_name}` | `{m.java_service}.{m.java_method}()` | "
+                         + "；".join(m.fidelity_signals) + " |")
+        lines.append("")
+        _sig_counter = _SigCounter()
+        for m in _sig_mappings:
+            for s in m.fidelity_signals:
+                _sig_counter[s] += 1
+        lines.append("### 按信号统计")
+        lines.append("")
+        lines.append("| 信号 | 影响过程数 |")
+        lines.append("|------|-----------|")
+        for sig, count in _sig_counter.most_common():
+            lines.append(f"| {sig} | {count} |")
+        lines.append("")
+
+    # ── #152 A2：SQL 保真 stub 明细 ──
+    if FIDELITY_STUBS:
+        lines.append("---")
+        lines.append("")
+        lines.append("## ⚠️ SQL 保真 stub（无法忠实改写的函数调用）")
+        lines.append("")
+        lines.append("以下函数调用在动态 SQL 上下文中无法忠实改写，生成 `NULL /* fidelityStub */`"
+                     "（合法 SQL、语义为该谓词不匹配任何行）——**不是**可用的业务语义，需人工实现：")
+        lines.append("")
+        lines.append("| 存储过程 | 函数 | 上下文 | 源文件 |")
+        lines.append("|----------|------|--------|--------|")
+        for proc_id, fn, ctx, src in FIDELITY_STUBS:
+            lines.append(f"| `{proc_id}` | `{fn}` | {ctx or '—'} | {src} |")
+        lines.append("")
+
 
     if TODO_SUMMARY:
         lines.append("---")
@@ -25747,6 +25963,7 @@ def _run_mcp_server():
             _PACKAGE_CONSTANTS.copy(), _PACKAGE_VARIABLES.copy(), _PACKAGE_VAR_WRITTEN.copy(),
             STUB_PROCEDURES.copy(), STUB_REASONS.copy(),
             UNRESOLVED_CALLS.copy(), UNSUPPORTED_FUNCTIONS.copy(), TODO_SUMMARY.copy(),
+            list(FIDELITY_STUBS), {k: dict(v) for k, v in TEST_GREENLIGHT.items()},
         )
 
         # Apply new state
@@ -25765,6 +25982,10 @@ def _run_mcp_server():
         UNRESOLVED_CALLS.clear()
         UNSUPPORTED_FUNCTIONS.clear()
         TODO_SUMMARY.clear()
+        FIDELITY_STUBS.clear()
+        for _glk in TEST_GREENLIGHT.values():
+            _glk.update({"verified": 0, "unverified_disabled": 0,
+                         "asserted": 0, "not_asserted": 0, "not_asserted_items": []})
 
         if resolved_config.get("type_aliases"):
             _user_aliases = resolved_config["type_aliases"]
@@ -26074,7 +26295,11 @@ def _run_mcp_server():
                 _PACKAGE_CONSTANTS, _PACKAGE_VARIABLES, _PACKAGE_VAR_WRITTEN,
                 STUB_PROCEDURES, STUB_REASONS,
                 UNRESOLVED_CALLS, UNSUPPORTED_FUNCTIONS, TODO_SUMMARY,
+                _fid_stubs_saved, _greenlight_saved,
             ) = saved_state
+            FIDELITY_STUBS[:] = _fid_stubs_saved
+            TEST_GREENLIGHT.clear()
+            TEST_GREENLIGHT.update(_greenlight_saved)
             _CUSTOM_TYPE_PRESETS.clear()
             _CUSTOM_TYPE_PRESETS.update(
                 {k.lower(): v for k, v in _CUSTOM_TYPE_PRESETS.items()}
@@ -26547,6 +26772,13 @@ def main():
     _PACKAGE_VAR_WRITTEN.clear()
     UNSUPPORTED_FUNCTIONS.clear()
     TODO_SUMMARY.clear()
+    # #152 A2/B：保真 stub 与绿灯计数供 stdout 摘要使用，先快照再清零
+    _fidelity_stubs_snapshot = list(FIDELITY_STUBS)
+    _greenlight_snapshot = {k: dict(v) for k, v in TEST_GREENLIGHT.items()}
+    FIDELITY_STUBS.clear()
+    for _glk in TEST_GREENLIGHT.values():
+        _glk.update({"verified": 0, "unverified_disabled": 0,
+                     "asserted": 0, "not_asserted": 0, "not_asserted_items": []})
 
     # ── Summary ──
     total_procs = sum(len(pkg.procedures) for pkg in packages)
@@ -26574,6 +26806,18 @@ def main():
         _log(f"    Unsupported: {len(UNSUPPORTED_FUNCTIONS)} (unmapped functions, 详见转换报告)")
     if stub_count:
         _log(f"    Stubs:       {stub_count} (需人工审查, 详见转换报告)")
+    # #152 B：绿灯口径四类计数（用清零前快照）
+    _gl = _greenlight_snapshot
+    _v = _gl["mock"]["verified"] + _gl["itest"]["verified"]
+    _d = _gl["mock"]["unverified_disabled"] + _gl["itest"]["unverified_disabled"]
+    _a = _gl["mock"]["asserted"] + _gl["itest"]["asserted"]
+    _na = _gl["mock"]["not_asserted"] + _gl["itest"]["not_asserted"]
+    _log(f"    Test green-light: verified {_v} / unverified(disabled) {_d} / "
+         f"asserted {_a} / not-asserted {_na}")
+    if _fidelity_stubs_snapshot:
+        _log(f"    Fidelity stubs: {len(_fidelity_stubs_snapshot)} (无法忠实改写的 SQL 函数, 详见转换报告)")
+    if _na:
+        _log(f"    ⚠ 风险汇总: {_na} 个测试方法无有效断言 (not-asserted), 详见转换报告")
     if TODO_SUMMARY:
         _log(f"    TODOs:       {len(TODO_SUMMARY)} (详见转换报告)")
     _log(f"")
