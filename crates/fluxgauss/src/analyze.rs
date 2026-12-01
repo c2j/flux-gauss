@@ -647,6 +647,14 @@ pub fn promote_out_local_vars(proc: &mut ProcedureInfo) {
     // coerce_for_type（Python `_wrap_rhs`/`_coerce_type` 对偶）。
     static ASSIGN_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(\s*)([A-Za-z_]\w*)\s*=\s*([^=].*);").unwrap());
+    // 行内 `\bvar\b` 正则按 var 预编译一次复用（逐行 Regex::new 在
+    // vars×lines 规模下会把 analyze 阶段拖入分钟级）。
+    let promoted_res: Vec<(String, String, regex::Regex)> = promoted
+        .iter()
+        .filter_map(|(k, v)| {
+            regex::Regex::new(&format!(r"\b{}\b", regex::escape(k))).ok().map(|re| (k.clone(), v.clone(), re))
+        })
+        .collect();
     // 先不可变地算出全部新行（coerce 需要 &proc，与字段级 mut 借用冲突）。
     let new_lines: Vec<String> = proc
         .java_logic_lines
@@ -670,8 +678,8 @@ pub fn promote_out_local_vars(proc: &mut ProcedureInfo) {
             // 会把裸值赋给 AtomicReference 变量。行内 `VAR = expr;`（非 `==`、
             // 非行首已处理形态）同样改写为 `.set(coerced)`。
             let mut out = line.clone();
-            for (var_java, inner) in &promoted {
-                out = rewrite_midline_assign(&out, var_java, inner, proc);
+            for (var_java, inner, var_re) in &promoted_res {
+                out = rewrite_midline_assign(&out, var_java, inner, proc, var_re);
             }
             out
         })
@@ -725,13 +733,81 @@ fn patch_promoted_var_reads(proc: &mut ProcedureInfo) {
     for (var, inner) in &vars {
         let string_inner = inner.contains("String");
         let bd_rebox = !inner.contains("BigDecimal");
+        // 正则按 var 预编译一次复用——逐行 Regex::new 在 vars×lines 规模下
+        // 会把 analyze 阶段拖入分钟级（issue153 实测 40min+ 未出 analyze）。
+        let pats = PromotedPatterns::new(var, string_inner, bd_rebox);
         for line in proc.java_logic_lines.iter_mut() {
-            *line = patch_promoted_line(line, var, string_inner, bd_rebox);
+            *line = patch_promoted_line(line, var, string_inner, bd_rebox, &pats);
         }
     }
 }
 
-fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool) -> String {
+/// `patch_promoted_line` 的逐 var 预编译正则集（skip 判定 / map-get /
+/// 裸读解包 / BigDecimal 回箱 / String 算术操作数）。
+struct PromotedPatterns {
+    skip: Vec<regex::Regex>,
+    map_get: Option<regex::Regex>,
+    deref: Option<regex::Regex>,
+    bd_chain: Option<regex::Regex>,
+    bd_paren_chain: Option<regex::Regex>,
+    bd_arg: Option<regex::Regex>,
+    str_arith_pre: Option<regex::Regex>,
+    str_arith_post: Option<regex::Regex>,
+}
+
+impl PromotedPatterns {
+    fn new(var: &str, string_inner: bool, bd_rebox: bool) -> Self {
+        let skip = [
+            format!(r"\b{}\s*=", regex::escape(var)),
+            format!(r"\b{}\.set\s*\(", regex::escape(var)),
+            format!(r"\bthis\.\w+\(.*\b{}\b", regex::escape(var)),
+            format!(r"\w+Mapper\.\w+\(.*\b{}\b", regex::escape(var)),
+            format!(r"\w+Service\.\w+\(.*\b{}\b", regex::escape(var)),
+            format!(r"\bsvc\w*\.\w+\(.*\b{}\b", regex::escape(var)),
+        ]
+        .into_iter()
+        .filter_map(|p| regex::Regex::new(&p).ok())
+        .collect();
+        let methods =
+            "add|subtract|multiply|divide|setScale|negate|remainder|compareTo|abs|movePointLeft|movePointRight";
+        let vget = format!("{}.get()", var);
+        Self {
+            skip,
+            map_get: regex::Regex::new(&format!(r"(^|[^.\w]){}\.get\(([^)\s])", regex::escape(var))).ok(),
+            deref: regex::Regex::new(&format!(r"\b{}\b", regex::escape(var))).ok(),
+            bd_chain: bd_rebox
+                .then(|| regex::Regex::new(&format!(r"\b{}\.get\(\)\s*\.({})\(", regex::escape(var), methods)).ok())
+                .flatten(),
+            bd_paren_chain: bd_rebox
+                .then(|| {
+                    regex::Regex::new(&format!(
+                        r"(^|[^\w$)\].])\(\s*{}\.get\(\)\s*\)\s*\.({})\(",
+                        regex::escape(var),
+                        methods
+                    ))
+                    .ok()
+                })
+                .flatten(),
+            bd_arg: bd_rebox
+                .then(|| {
+                    regex::Regex::new(&format!(
+                        r"\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*{}\.get\(\)\s*\)",
+                        regex::escape(var)
+                    ))
+                    .ok()
+                })
+                .flatten(),
+            str_arith_pre: string_inner
+                .then(|| regex::Regex::new(&format!(r"(^|[^\w.)]){}\s*([*/+\-])", regex::escape(&vget))).ok())
+                .flatten(),
+            str_arith_post: string_inner
+                .then(|| regex::Regex::new(&format!(r"([*/+\-])\s*{}", regex::escape(&vget))).ok())
+                .flatten(),
+        }
+    }
+}
+
+fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool, pats: &PromotedPatterns) -> String {
     let vget = format!("{}.get()", var);
     let mut s = line.to_string();
 
@@ -747,59 +823,35 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
     }
 
     // 2. patterns_to_skip：赋值左值 / 本变量 .set( / 含本变量的调用行。
-    let skip_patterns = [
-        format!(r"\b{}\s*=", regex::escape(var)),
-        format!(r"\b{}\.set\s*\(", regex::escape(var)),
-        format!(r"\bthis\.\w+\(.*\b{}\b", regex::escape(var)),
-        format!(r"\w+Mapper\.\w+\(.*\b{}\b", regex::escape(var)),
-        format!(r"\w+Service\.\w+\(.*\b{}\b", regex::escape(var)),
-        format!(r"\bsvc\w*\.\w+\(.*\b{}\b", regex::escape(var)),
-    ];
-    let mut skipped = false;
-    for pat in &skip_patterns {
-        if let Ok(re) = regex::Regex::new(pat) {
-            if re.is_match(&s) {
-                skipped = true;
-                break;
-            }
-        }
-    }
-    if skipped {
+    if pats.skip.iter().any(|re| re.is_match(&s)) {
         return s;
     }
 
     // 3. `var.get(key)` → `var.get().get(key)`（AR 上的 Map 式索引读）。
-    if let Ok(re) = regex::Regex::new(&format!(r"(^|[^.\w]){}\.get\(([^)\s])", regex::escape(var))) {
+    if let Some(re) = &pats.map_get {
         s = re.replace_all(&s, format!("$1{}.get().get($2", var)).to_string();
     }
 
     // 4. 通用裸读 → `.get()`（负向 lookahead：`=`、`.set`、`.get`、`(` 结尾除外；
     //    `(?<!\.)` 用前置字符检查代替）。
-    s = deref_bare_promoted(&s, var);
+    s = deref_bare_promoted(&s, var, pats.deref.as_ref());
 
     // 5. BigDecimal 方法链回箱：内层非 BigDecimal 时 `var.get().add(...)`
     //    / `(var.get()).add(...)` / `.add(var.get())` 实参统一经 String 回箱。
     if bd_rebox {
-        let methods =
-            "add|subtract|multiply|divide|setScale|negate|remainder|compareTo|abs|movePointLeft|movePointRight";
-        if let Ok(re) = regex::Regex::new(&format!(r"\b{}\.get\(\)\s*\.({})\(", regex::escape(var), methods)) {
+        if let Some(re) = &pats.bd_chain {
             s = re.replace_all(&s, format!("new java.math.BigDecimal(String.valueOf({})).${{1}}(", vget)).to_string();
         }
         // `(var.get()).method(` 形态必须是真正的括号接收者——前置字符不能是
         // 标识符/`)`/`]`/`.`。否则 `.multiply(var.get()).subtract(` 中
         // multiply 的实参括号会被误当成分组括号，把 `(` / `)` 吃掉产生
         // `.multiplynew BigDecimal(...)` 这类编译错误（issue #145 语料实测）。
-        if let Ok(re) =
-            regex::Regex::new(&format!(r"(^|[^\w$)\].])\(\s*{}\.get\(\)\s*\)\s*\.({})\(", regex::escape(var), methods))
-        {
+        if let Some(re) = &pats.bd_paren_chain {
             s = re
                 .replace_all(&s, format!("${{1}}new java.math.BigDecimal(String.valueOf({})).${{2}}(", vget))
                 .to_string();
         }
-        if let Ok(re) = regex::Regex::new(&format!(
-            r"\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*{}\.get\(\)\s*\)",
-            regex::escape(var)
-        )) {
+        if let Some(re) = &pats.bd_arg {
             s = re.replace_all(&s, format!(".${{1}}(new java.math.BigDecimal(String.valueOf({})))", vget)).to_string();
         }
     }
@@ -818,10 +870,10 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
         s = s.replace(&format!("((Number) {})", vget), &format!("Double.parseDouble(String.valueOf({}))", vget));
         // 算术操作数位 `var.get() * x` / `x + var.get()`。
         let pexpr = format!("Double.parseDouble(String.valueOf({}))", vget);
-        if let Ok(re) = regex::Regex::new(&format!(r"(^|[^\w.)]){}\s*([*/+\-])", regex::escape(&vget))) {
+        if let Some(re) = &pats.str_arith_pre {
             s = re.replace_all(&s, format!("$1{} $2", pexpr)).to_string();
         }
-        if let Ok(re) = regex::Regex::new(&format!(r"([*/+\-])\s*{}", regex::escape(&vget))) {
+        if let Some(re) = &pats.str_arith_post {
             s = re.replace_all(&s, format!("$1 {}", pexpr)).to_string();
         }
     }
@@ -831,10 +883,10 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
 /// 通用裸读改写：`\bvar\b` 后不是 `=`/`.set`/`.get`/`(` 且前字符非 `.` 时
 /// 替换为 `var.get()`（Python `(?<!\.)\bvar\b(?!\s*=)(?!\s*\.set)
 /// (?!\s*\.get\b)(?!\s*\()` 对偶，手工实现负向 lookaround）。
-fn deref_bare_promoted(s: &str, var: &str) -> String {
-    let var_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(var))) {
-        Ok(re) => re,
-        Err(_) => return s.to_string(),
+fn deref_bare_promoted(s: &str, var: &str, var_re: Option<&regex::Regex>) -> String {
+    let var_re = match var_re {
+        Some(re) => re,
+        None => return s.to_string(),
     };
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + 8);
@@ -896,11 +948,13 @@ fn coerce_carrier_rhs(expr: &str, inner: &str, proc: &ProcedureInfo) -> String {
 
 /// 行内 `VAR = expr;` → `VAR.set(coerced);`。跳过 `==`/`=>`、`.set(`/`.get(`
 /// 邻接与 `for (` 初始化位（载体变量不会作循环计数器，遇到即放弃该行）。
-fn rewrite_midline_assign(line: &str, var_java: &str, inner: &str, proc: &ProcedureInfo) -> String {
-    let var_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(var_java))) {
-        Ok(re) => re,
-        Err(_) => return line.to_string(),
-    };
+fn rewrite_midline_assign(
+    line: &str,
+    var_java: &str,
+    inner: &str,
+    proc: &ProcedureInfo,
+    var_re: &regex::Regex,
+) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len() + 8);
     let mut last = 0usize;
@@ -1401,7 +1455,8 @@ mod tests {
         // 实参括号曾被 `(var.get()).method(` 规则误吃，产出 `.multiplynew ...`。
         // 实参位应由第三条规则回箱为 `new BigDecimal(String.valueOf(var.get()))`。
         let line = r#"vYj = BD.multiply(vReturnRateOrg.get()).subtract(BD.multiply(vReturnRate.get()));"#;
-        let out = patch_promoted_line(line, "vReturnRateOrg", false, true);
+        let pats = PromotedPatterns::new("vReturnRateOrg", false, true);
+        let out = patch_promoted_line(line, "vReturnRateOrg", false, true, &pats);
         assert!(
             out.contains(".multiply(new java.math.BigDecimal(String.valueOf(vReturnRateOrg.get())))"),
             "got: {out}"
@@ -1414,7 +1469,8 @@ mod tests {
     fn test_patch_promoted_line_parenthesized_receiver_still_reboxes() {
         // 真正的括号接收者 `(var.get()).multiply(`（前置为运算符/起始）仍应回箱。
         let line = "x = (vReturnRateOrg.get()).multiply(y);";
-        let out = patch_promoted_line(line, "vReturnRateOrg", false, true);
+        let pats = PromotedPatterns::new("vReturnRateOrg", false, true);
+        let out = patch_promoted_line(line, "vReturnRateOrg", false, true, &pats);
         assert!(out.contains("new java.math.BigDecimal(String.valueOf(vReturnRateOrg.get())).multiply("), "got: {out}");
     }
 }
