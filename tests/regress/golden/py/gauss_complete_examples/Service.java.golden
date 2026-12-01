@@ -348,9 +348,9 @@ public class GaussCompleteExamplesService {
             for (Map<String, Object> vRec : vRecList) {
                 vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
                 vPkId = ((Number) ((vRec.get("id") != null ? (vRec.get("id") instanceof Number ? ((Number) vRec.get("id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(vRec.get("id")), 0)) : 0))).intValue();
-                vStatus = String.valueOf(vRec.get("status"));
+                vStatus = (vRec.get("status") == null ? null : String.valueOf(vRec.get("status")));
                 vAmount = new java.math.BigDecimal(String.valueOf(vRec.get("amount") != null ? vRec.get("amount") : 0));
-                vName = String.valueOf(vRec.get("name"));
+                vName = (vRec.get("name") == null ? null : String.valueOf(vRec.get("name")));
                 vCreateTime = (java.sql.Timestamp) vRec.get("create_time");
                 if (java.util.Objects.equals(pProcessType, "ARCHIVE")) {
                     vProcessSql = "INSERT INTO " + pTableName + "_hist\n                        SELECT *, :1, :2 FROM " + pTableName + " WHERE id = :3";

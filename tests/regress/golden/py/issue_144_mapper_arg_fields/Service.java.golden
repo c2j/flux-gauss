@@ -55,7 +55,7 @@ public class Issue144MapperArgFieldsService {
         Long vCnt = Long.valueOf(0);
         List<Map<String, Object>> sList = issue144MapperArgFieldsMapper.selectPrcModelLoop(pIOperationNo);
         for (Map<String, Object> s : sList) {
-            vTableName = String.valueOf(s.get("table_name"));
+            vTableName = (s.get("table_name") == null ? null : String.valueOf(s.get("table_name")));
             if (s.get("diff_column") != null) {
                 vSqlDiff = String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(" AND ").concat(String.valueOf(s.get("diff_column")))).concat(String.valueOf("= '"))).concat(String.valueOf(s.get("diff_value")))).concat(String.valueOf("'")));
             } else {

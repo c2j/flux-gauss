@@ -7093,6 +7093,7 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
         # 保持 null 语义。
         if (target_var_type == "String" and "?" in expr and ":" in expr
                 and ".get(" in expr
+                and "? null : String.valueOf(" not in expr
                 and not expr.strip().startswith("String.valueOf(")):
             expr = f"String.valueOf({expr})"
         if target_var_type and "Timestamp" in target_var_type and "Timestamp" not in expr:
@@ -7532,13 +7533,22 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
             java_expr = f"String.valueOf({java_expr})"
 
     # Cast Map.get() results when assigning to typed variables
+    _str_null_safe = False
     if re.search(r'/\*\s*(UNSUPPORTED|TODO: implement|Subquery|RangeOp)\b', java_expr):
         # Stubbed function call — use the target type's default instead of null
         if target_type not in ("Object", "Map<String, Object>", "void", ""):
             java_expr = _type_default(target_type)
     elif _is_direct_map_get and target_type not in ("Object", "Map<String, Object>", "") and not re.match(r'^(false|null)\s*/\*', java_expr):
         if target_type == "String":
-            java_expr = f"String.valueOf({java_expr})" if ".get(" in java_expr else f"(String) {java_expr}"
+            # #152 复审：String.valueOf(null)→"null" 字面量使 IS NULL 判空失效、
+            # 动态表名拼成 `from null`；保留 NULL 语义（null 原样透传）。
+            # 标记 _str_null_safe 供下方 coercion fallback 跳过二次
+            # String.valueOf 包裹（否则 (x==null?null:...) 又被包成 "null"）。
+            if ".get(" in java_expr:
+                java_expr = f"({java_expr} == null ? null : String.valueOf({java_expr}))"
+                _str_null_safe = True
+            else:
+                java_expr = f"(String) {java_expr}"
         elif "BigDecimal" in target_type:
             java_expr = f"({target_type}) {java_expr}"
         elif target_type in ("Long", "Integer"):
@@ -7554,7 +7564,7 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
     _obj_call = (
         "Mapper." in java_expr or "Service." in java_expr or java_expr.strip().startswith("this.")
     )
-    if target_type and expr_type and (_needs_coercion(expr_type, target_type) or (expr_type == "Object" and _obj_call)):
+    if target_type and expr_type and not _str_null_safe and (_needs_coercion(expr_type, target_type) or (expr_type == "Object" and _obj_call)):
         # Object-source call results (stub/mapper/service returning Object)
         # reach _coerce_type's Object→concrete fallbacks. Plain `.get()`/literal
         # exprs are already handled above — do NOT double-wrap them.

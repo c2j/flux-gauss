@@ -32,7 +32,7 @@ public class Issue144LiteralMaskService {
         String vTableName = null;
         List<Map<String, Object>> sList = issue144LiteralMaskMapper.selectPrcDecodeLit(pIOperationNo, pIUsage, pIDataGroup);
         for (Map<String, Object> s : sList) {
-            vTableName = String.valueOf(s.get("table_name"));
+            vTableName = (s.get("table_name") == null ? null : String.valueOf(s.get("table_name")));
             if (vTableName != null) {
                 _unresolvedProcCall("pkg_issue144lit_helper.gen_xml");
             }

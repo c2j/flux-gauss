@@ -49,11 +49,11 @@ public class Issue144CursorForFieldsService {
         List<Map<String, Object>> rDateList = issue144CursorForFieldsMapper.selectPrcCursorFields(pInFundCode);
         for (Map<String, Object> rDate : rDateList) {
             if (rDate.get("withdrawal_date") == null) {
-                vCapDate = String.valueOf(rDate.get("cap_date"));
-                vDqDate = String.valueOf(rDate.get("maturity_date"));
+                vCapDate = (rDate.get("cap_date") == null ? null : String.valueOf(rDate.get("cap_date")));
+                vDqDate = (rDate.get("maturity_date") == null ? null : String.valueOf(rDate.get("maturity_date")));
             } else {
-                vCapDate = String.valueOf(rDate.get("cap_date"));
-                vDqDate = String.valueOf(rDate.get("withdrawal_date"));
+                vCapDate = (rDate.get("cap_date") == null ? null : String.valueOf(rDate.get("cap_date")));
+                vDqDate = (rDate.get("withdrawal_date") == null ? null : String.valueOf(rDate.get("withdrawal_date")));
             }
             vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(1)));
         }

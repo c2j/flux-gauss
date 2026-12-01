@@ -78,7 +78,7 @@ public class Issue145Sem031Service {
                         currentState = PrcGotoRowState.ErrorRow;
                         break;
                     }
-                    vStepNo = String.valueOf(rGetData.get("a"));
+                    vStepNo = (rGetData.get("a") == null ? null : String.valueOf(rGetData.get("a")));
                 }
                 // cursor c_get_data closed
                 pOSucceed.set(String.valueOf(vStepNo));
