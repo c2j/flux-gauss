@@ -1,0 +1,33 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.InoutModesMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_inout_modes.sql
+public class InoutModesService {
+    private static final Logger log = LoggerFactory.getLogger(InoutModesService.class);
+
+    private final InoutModesMapper inoutModesMapper;
+
+    public InoutModesService(InoutModesMapper inoutModesMapper) {
+        this.inoutModesMapper = inoutModesMapper;
+    }
+
+    // Source: pkg_inout_modes.fnc_inout (FUNCTION) — {FIXTURES_ROOT}/issue_144_inout_modes.sql:17-21
+    public Long fncInout(AtomicReference<Long> pX) {
+        pX.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1)));
+        return ((Number) pX.get()).longValue();
+    }
+
+    // Source: pkg_inout_modes.fnc_inout_kw (FUNCTION) — {FIXTURES_ROOT}/issue_144_inout_modes.sql:22-26
+    public Long fncInoutKw(AtomicReference<Long> pX) {
+        pX.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1)));
+        return ((Number) pX.get()).longValue();
+    }
+}

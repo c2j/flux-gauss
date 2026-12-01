@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_143_sublink.sql",
+  "package_name": "issue_143_sublink",
+  "files": {
+    "Service.java": "55dc4c2c06533dba",
+    "Mapper.java": "055206ab087fbeec",
+    "Mapper.xml": "0a816277281caf09",
+    "ServiceTest.java": "623571c724c03c40"
+  }
+}

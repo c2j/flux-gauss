@@ -18,22 +18,94 @@ public class Issue48LongComparetoStringService {
     public Issue48LongComparetoStringService(Issue48LongComparetoStringMapper issue48LongComparetoStringMapper) {
         this.issue48LongComparetoStringMapper = issue48LongComparetoStringMapper;
     }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
+
+    private static Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Integer.parseInt(_s);
+    }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
+    }
     // Source: pkg_issue48_compare.proc_check_pro_id (PROCEDURE) — issue_48_long_compareto_string.sql:51-75
     public void procCheckProId(Long pProId, AtomicReference<String> pResult) {
         Long vProId = 0L;
         Integer vCount = 0;
         pResult.set(null);
         vProId = pProId;
-        if (vProId.compareTo(Long.parseLong("9999")) == 0) {
+        if (_sqlNumEq3(vProId, "9999")) {
             pResult.set("MATCH_9999");
-        } else if (vProId.compareTo(Long.parseLong("350")) == 0) {
+        } else if (_sqlNumEq3(vProId, "350")) {
             pResult.set("MATCH_350");
         } else {
             pResult.set("NO_MATCH");
         }
-        vCount = issue48LongComparetoStringMapper.selectDualCount(pProId);
+        vCount = _toInteger(issue48LongComparetoStringMapper.selectDualCount(pProId));
         if (vCount == null) vCount = 0;
-        if (java.util.Objects.equals(vCount, 0)) {
+        if ((!java.util.Objects.isNull(vCount) && !java.util.Objects.isNull(0) && java.util.Objects.equals(vCount, 0))) {
             pResult.set(String.valueOf(String.valueOf(pResult.get()).concat(String.valueOf("_ZERO"))));
         }
     }
@@ -41,11 +113,11 @@ public class Issue48LongComparetoStringService {
     // Source: pkg_issue48_compare.proc_check_count (PROCEDURE) — issue_48_long_compareto_string.sql:80-95
     public void procCheckCount(Long pCount, AtomicReference<String> pLabel) {
         pLabel.set(null);
-        if (java.util.Objects.equals(pCount, 0L)) {
+        if ((!java.util.Objects.isNull(pCount) && !java.util.Objects.isNull(0L) && java.util.Objects.equals(pCount, 0L))) {
             pLabel.set("ZERO");
-        } else if (java.util.Objects.equals(pCount, 100L)) {
+        } else if ((!java.util.Objects.isNull(pCount) && !java.util.Objects.isNull(100L) && java.util.Objects.equals(pCount, 100L))) {
             pLabel.set("HUNDRED");
-        } else if (pCount.compareTo(Long.valueOf(1000)) > 0) {
+        } else if (pCount > 1000) {
             pLabel.set("LARGE");
         } else {
             pLabel.set("OTHER");
@@ -69,7 +141,7 @@ public class Issue48LongComparetoStringService {
     // Source: pkg_issue48_compare.proc_compare_level (PROCEDURE) — issue_48_long_compareto_string.sql:122-135
     public void procCompareLevel(java.math.BigDecimal pLevel, String pThreshold, AtomicReference<String> pResult) {
         pResult.set(null);
-        if (pLevel.compareTo(pThreshold) >= 0) {
+        if (pLevel.compareTo(_toBigDecimal(pThreshold)) >= 0) {
             pResult.set("ABOVE");
         } else if (pLevel.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
             pResult.set("POSITIVE");

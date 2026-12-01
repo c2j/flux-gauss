@@ -300,6 +300,10 @@ pub struct ProcedureInfo {
     pub for_loop_counter: usize,
     pub plain_loop_counter: usize,
     pub catch_counter: usize,
+    /// Monotonic counter for `_outTmpN` typed temp carriers emitted when a
+    /// statement-level CALL's OUT arg carrier inner type mismatches the
+    /// callee's OUT param inner type (issue #144 batch4b).
+    pub call_out_tmp_counter: usize,
 
     /// Numeric-range FOR loop counters auto-created by the statement handler
     /// (NOT declared in the SQL). A real SQL-declared var is absent from this
@@ -329,6 +333,36 @@ pub struct ProcedureInfo {
     /// Package variable names (snake_case) that are written (assigned to) in this procedure body.
     /// Used to detect de-facto constants: package vars never written here are treated as read-only.
     pub written_package_vars: HashSet<String>,
+
+    /// Issue #144 batch1b/batch2 (Python parity): record-field placeholder
+    /// registry for dynamic SQL. `s.diff_column` inside a concat fragment
+    /// becomes the `#{s_diff_column}` placeholder; the maps below bind that
+    /// placeholder to the Java value expression (`s.get("diff_column")`) and
+    /// to its record root (`s`) so loop-scope filtering can tell which
+    /// fragments are only valid inside a cursor FOR body.
+    pub dot_access_exprs: HashMap<String, String>,
+    pub dot_access_roots: HashMap<String, String>,
+    /// Cursor/FOR-record loop variable names (lowercased) — the Python
+    /// engine's `_loop_vars`. Populated when a `for (Map<String, Object> v : …)`
+    /// header is emitted; persists for the whole procedure like Python.
+    pub loop_vars: HashSet<String>,
+
+    /// Issue #144 batch4d (Python `_for_range_vars` 对偶): scalar FOR-range
+    /// loop counter names (lowercased). `':' || n` inside dynamic-SQL concat
+    /// builds positional bind text (`$1`, `$2`, …) consumed by EXECUTE
+    /// USING — the counter is construction-time text, not a mapper param.
+    pub for_range_vars: HashSet<String>,
+
+    /// Per-top-level-flatten positional bind counter (`$k` markers). Reset at
+    /// each `flatten_concat`/`detect_sql_concat_append` entry; shared through
+    /// recursion like Python's `_bind_seq` list.
+    pub concat_bind_seq: u32,
+
+    /// Issue #144 batch4d (Python `sql_expr_vars` 轻量对偶): var_lower →
+    /// 已渲染 SQL 片段，仅收录**字面量**赋值（`v_col := 'pk_id'` → `'pk_id'`）。
+    /// 动态 SQL concat 遇到这些变量时内联片段而非发 `${var}` 参数；非字面量
+    /// 赋值会移除条目（Python 存 AST 全量内联，Rust 侧先覆盖字面量形态）。
+    pub sql_expr_vars: HashMap<String, String>,
 
     /// procedure_filter selection: "target" | "closure" | "excluded" | "" (#120)
     pub selection: String,
@@ -378,6 +412,7 @@ impl ProcedureInfo {
             for_loop_counter: 0,
             plain_loop_counter: 0,
             catch_counter: 0,
+            call_out_tmp_counter: 0,
             range_loop_counters: HashSet::new(),
             active_range_fors: Vec::new(),
             range_for_save_counter: 0,
@@ -389,12 +424,33 @@ impl ProcedureInfo {
             inline_comments: Vec::new(),
             local_var_source_lines: HashMap::new(),
             written_package_vars: HashSet::new(),
+            dot_access_exprs: HashMap::new(),
+            dot_access_roots: HashMap::new(),
+            loop_vars: HashSet::new(),
+            for_range_vars: HashSet::new(),
+            concat_bind_seq: 0,
+            sql_expr_vars: HashMap::new(),
             selection: String::new(),
         }
     }
 
     pub fn is_stub(&self) -> bool {
         self.java_logic_lines.len() == 1 && self.java_logic_lines[0].contains("TODO") && self.dml_statements.is_empty()
+    }
+
+    /// Full overload signature: routine kind + return type + name + per-param
+    /// (java_type, sql_type, mode). Single source of truth for both
+    /// extraction-time dedup (spec/body pairing) and cross-file merge dedup —
+    /// `(name, arity)` alone drops valid same-arity overloads differing in
+    /// param types/modes/OUT shape (issue #144 R1-R2 / R2-R2, PR #145).
+    pub fn overload_signature(&self) -> String {
+        let params = self
+            .parameters
+            .iter()
+            .map(|p| format!("{}:{}:{:?}", p.java_type, p.sql_type, p.mode))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{}|{}|{}|{}", self.is_function, self.return_type.as_deref().unwrap_or(""), self.proc_name, params)
     }
 }
 
@@ -547,6 +603,9 @@ pub struct ParsedPackages {
     pub errors: Vec<ConversionError>,
     /// Packages dropped entirely by procedure_filter (all routines excluded) (#120)
     pub filter_dropped: Vec<PackageInfo>,
+    /// Custom types from procedure-less files (pure DDL) — global namespace
+    /// feed for cross-file record/collection type resolution (#144 R1-R1).
+    pub orphan_custom_types: HashMap<String, CustomTypeInfo>,
 }
 
 pub struct AnalyzedPackages {

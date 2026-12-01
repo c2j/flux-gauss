@@ -27,9 +27,10 @@ class Issue44NestedExcServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procNestedExceptionBlocks_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue44NestedExcMapper.selectTIssue44Config()).thenReturn(0);
         when(issue44NestedExcMapper.selectTIssue44Config_1()).thenReturn("1");
-        when(issue44NestedExcMapper.selectTIssue44Config_2((String) any())).thenReturn("1");
+        when(issue44NestedExcMapper.selectTIssue44Config_2(any())).thenReturn("1");
         service.procNestedExceptionBlocks();
     }
 }

@@ -1,0 +1,84 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144TestgenDomainMapper;
+import java.math.BigDecimal;
+import java.util.Arrays;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_testgen_domain.sql
+public class Issue144TestgenDomainService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144TestgenDomainService.class);
+
+    private final Issue144TestgenDomainMapper issue144TestgenDomainMapper;
+
+    public Issue144TestgenDomainService(Issue144TestgenDomainMapper issue144TestgenDomainMapper) {
+        this.issue144TestgenDomainMapper = issue144TestgenDomainMapper;
+    }
+
+    // Source: issue_144_testgen_domain.fnc_pick_day (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:22-43
+    public String fncPickDay(String pMode, String pStartDate, String pEndDate) {
+        String vDay = null;
+        Long vCnt = ((Number)(0L)).longValue();
+        if (java.util.Objects.equals(pMode, "FAST")) {
+            vDay = String.valueOf(pStartDate);
+        } else if (java.util.Objects.equals(pMode, "SLOW")) {
+            vDay = String.valueOf(pEndDate);
+        } else {
+            vDay = "00000000";
+        }
+        vCnt = Long.parseLong(String.valueOf(new java.math.BigDecimal(String.valueOf(pStartDate).substring(Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1) + (2))))));
+        return String.valueOf(String.valueOf(new java.text.DecimalFormat("000000000#").format(vCnt)).concat(String.valueOf("|"))).concat(String.valueOf(vDay.replace(":x", vDay)));
+    }
+
+    // Source: issue_144_testgen_domain.fnc_pad_seq (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:45-48
+    public String fncPadSeq(long pNum) {
+        return String.valueOf(new java.text.DecimalFormat("000000000#").format(pNum));
+    }
+
+    // Source: issue_144_testgen_domain.fnc_fmt_seq (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:53-58
+    public String fncFmtSeq(String pS) {
+        java.sql.Date vD = null;
+        vD = java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pS), java.time.format.DateTimeFormatter.ofPattern("[yyyy-MM-dd][yyyyMMdd][yyyy-M-d]")));
+        return String.valueOf(String.valueOf(new java.text.SimpleDateFormat("yyyyMMdd").format(vD)).concat(String.valueOf("|"))).concat(String.valueOf(new java.text.DecimalFormat("000000000#").format(null)));
+    }
+
+    // Source: pkg_issue144tg_caller.fnc_flow (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:71-77
+    public String fncFlow(String pId) {
+        String vMsg = null;
+        vMsg = String.valueOf(this.fncPickDay("FAST", "20240101", "20241231"));
+        vMsg = String.valueOf(String.valueOf(this.fncPadSeq(Long.valueOf(7))).concat(String.valueOf(pId))).concat(String.valueOf(vMsg));
+        return String.valueOf(vMsg);
+    }
+
+    // Source: pkg_issue144tg_caller.fnc_row_flow (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:80-96
+    public String fncRowFlow(String pId) {
+        String vMsg = null;
+        String vStatus = null;
+        Object _row_obj = issue144TestgenDomainMapper.selectTIssue144tg(pId); Map<String, Object> _row = (_row_obj instanceof java.util.Map) ? (java.util.Map<String, Object>) _row_obj : null;
+        if (_row != null) {
+            vStatus = (_row.get("v_status") instanceof String ? (String) _row.get("v_status") : _row.get("v_status") != null ? String.valueOf(_row.get("v_status")) : null);
+            vMsg = (_row.get("v_msg") instanceof String ? (String) _row.get("v_msg") : _row.get("v_msg") != null ? String.valueOf(_row.get("v_msg")) : null);
+        }
+        if (Arrays.asList("1", "3").contains(vStatus)) {
+            vMsg = "send";
+        } else if (java.util.Objects.equals(vStatus, "9")) {
+            vMsg = "reject";
+        } else {
+            vMsg = "skip";
+        }
+        return String.valueOf(vMsg);
+    }
+
+    // Source: pkg_issue144tg_caller.fnc_dom_node (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:100-105
+    public Object fncDomNode(String pNode) {
+        Object vNode = null;
+        vNode = /* TOBEFIX: unresolved fn dom_getnodes(pNode) - pkg=pkg_dbe_xml, caller={FIXTURES_ROOT}/issue_144_testgen_domain.sql:fnc_dom_node */ 0;
+        return vNode;
+    }
+}

@@ -1,0 +1,50 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.NullArithMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_arith_null_prop.sql
+public class NullArithService {
+    private static final Logger log = LoggerFactory.getLogger(NullArithService.class);
+
+    private final NullArithMapper nullArithMapper;
+
+    public NullArithService(NullArithMapper nullArithMapper) {
+        this.nullArithMapper = nullArithMapper;
+    }
+
+    // Source: pkg_null_arith.fnc_add_str (FUNCTION) — {FIXTURES_ROOT}/issue_144_arith_null_prop.sql:20-23
+    public Long fncAddStr(String pS) {
+        return (long)(Double.parseDouble(String.valueOf(pS)) + 1);
+    }
+
+    // Source: pkg_null_arith.fnc_add_num (FUNCTION) — {FIXTURES_ROOT}/issue_144_arith_null_prop.sql:24-27
+    public Long fncAddNum(long pX) {
+        return pX + 1;
+    }
+
+    // Source: pkg_null_arith.fnc_chain (FUNCTION) — {FIXTURES_ROOT}/issue_144_arith_null_prop.sql:28-31
+    public Long fncChain(long pA, long pB) {
+        return pA + pB + 1;
+    }
+
+    // Source: pkg_null_arith.fnc_round (FUNCTION) — {FIXTURES_ROOT}/issue_144_arith_null_prop.sql:32-35
+    public Long fncRound(String pS) {
+        return (long)(Math.round(Double.parseDouble(String.valueOf(pS)) * Math.pow(10, 2)) / Math.pow(10, 2));
+    }
+
+    // Source: pkg_null_arith.fnc_abs (FUNCTION) — {FIXTURES_ROOT}/issue_144_arith_null_prop.sql:36-39
+    public Long fncAbs(long pX) {
+        return (long)(Math.abs(pX));
+    }
+
+    // Source: pkg_null_arith.fnc_mod (FUNCTION) — {FIXTURES_ROOT}/issue_144_arith_null_prop.sql:40-43
+    public Long fncMod(long pA, long pB) {
+        return ((Number)((pA % pB))).longValue();
+    }
+}

@@ -18,6 +18,16 @@ public class Issue61OuterExceptionBraceService {
     public Issue61OuterExceptionBraceService(Issue61OuterExceptionBraceMapper issue61OuterExceptionBraceMapper) {
         this.issue61OuterExceptionBraceMapper = issue61OuterExceptionBraceMapper;
     }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
     // Source: pkg_issue61_exc.prc_get_zs_price (PROCEDURE) — issue_61_outer_exception_brace.sql:26-80
     public void prcGetZsPrice(String pISecurityId, String pIMarketType, AtomicReference<java.math.BigDecimal> pOMarketPrice, AtomicReference<String> pOPassFlag, AtomicReference<String> pOSucceed) {
         try {
@@ -26,21 +36,21 @@ public class Issue61OuterExceptionBraceService {
             pOSucceed.set(null);
             if (java.util.Objects.equals(pIMarketType, "A")) {
                 try {
-                    pOMarketPrice.set(((java.math.BigDecimal) issue61OuterExceptionBraceMapper.selectTIssue61Bond(pISecurityId, pIMarketType)));
+                    pOMarketPrice.set(_toBigDecimal(issue61OuterExceptionBraceMapper.selectTIssue61Bond(pISecurityId, pIMarketType)));
                 } catch (Exception e) { // OTHERS
                     // WHEN OTHERS
                     pOMarketPrice.set(java.math.BigDecimal.ZERO);
                 }
             } else if (java.util.Objects.equals(pIMarketType, "B")) {
                 try {
-                    pOMarketPrice.set(((java.math.BigDecimal) issue61OuterExceptionBraceMapper.selectTIssue61Bond_1(pISecurityId, pIMarketType)));
+                    pOMarketPrice.set(_toBigDecimal(issue61OuterExceptionBraceMapper.selectTIssue61Bond_1(pISecurityId, pIMarketType)));
                 } catch (Exception e2) { // OTHERS
                     // WHEN OTHERS
                     pOMarketPrice.set(java.math.BigDecimal.ZERO);
                 }
             } else {
                 try {
-                    pOMarketPrice.set(((java.math.BigDecimal) issue61OuterExceptionBraceMapper.selectTIssue61Bond_2(pISecurityId, pIMarketType)));
+                    pOMarketPrice.set(_toBigDecimal(issue61OuterExceptionBraceMapper.selectTIssue61Bond_2(pISecurityId, pIMarketType)));
                 } catch (Exception e3) { // OTHERS
                     // WHEN OTHERS
                     pOMarketPrice.set(java.math.BigDecimal.ZERO);

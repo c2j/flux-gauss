@@ -1,0 +1,94 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Cmp3vlMapper;
+import com.example.demo.service.Cmp3vlService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_144_cmp_3vl.sql
+class Cmp3vlServiceTest {
+
+    @Mock
+    private Cmp3vlMapper cmp3vlMapper;
+
+    @InjectMocks
+    private Cmp3vlService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncEqOut_success() {
+        Long pX = 100L;
+        AtomicReference<Boolean> pOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncEqOut(pX, pOut);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncNeIff_success() {
+        Long pX = 100L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncNeIff(pX);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncStrDbl_success() {
+        String pS = "test_pS";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncStrDbl(pS);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncDblNull_success() {
+        Double pD = 1.0d;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncDblNull(pD);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncLit_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncLit();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncDd_success() {
+        Double pA = 1.0d;
+        Double pB = 1.0d;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncDd(pA, pB);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncSd_success() {
+        String pS = "1";
+        Double pD = 1.0d;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncSd(pS, pD);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncEqStr_success() {
+        String pS = "test_pS";
+        String pT = "test_pT";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncEqStr(pS, pT);
+    }
+}

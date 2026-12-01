@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_chain_loop_field.sql",
+  "package_name": "issue_144_chain_loop_field",
+  "files": {
+    "Service.java": "af1872707d5f0a6b",
+    "Mapper.java": "8c63f91d2381f78e",
+    "Mapper.xml": "bc045a9283df0348",
+    "ServiceTest.java": "b213282d6ae7b2db"
+  }
+}

@@ -318,6 +318,11 @@ SQL_TO_JAVA = {
     "uuid": "String",
     "record": "Map<String, Object>",
     "exception": "Throwable",
+    # XML 类型统一以 String 承载（GETSTRINGVAL 语义）—— 与 _xmlConcat/_xmlElement
+    # helper 的 String 返回值保持一致，避免 Map<String,Object> 声明与 String
+    # 赋值冲突（PR #143 review）。
+    "xmltype": "String",
+    "xml": "String",
 }
 
 # ── Custom / Package-Qualified Type Aliases ─────────────────────────
@@ -506,6 +511,26 @@ TODO_SUMMARY = []  # Collects (category, proc_id, source_file, detail) for diagn
 _MISSING_OVERLOADS: dict[str, list[tuple[str, list[tuple[str, str]]]]] = {}  # pkg → [(method_name, [(java_type, param_name)])]
 
 
+def _typed_numeric_literal(dv_s: str, java_type: str) -> str:
+    """数值 DEFAULT 字面量 → 形参类型匹配的 Java 字面量（#verify16）。
+
+    `DEFAULT 0` 补齐到 Long 形参时必须发 `0L`（int→Long 无自动加宽）；
+    BigDecimal 形参发 BigDecimal.valueOf；原样发裸 `0` 会导致编译报
+    "int无法转换为java.lang.Long"。
+    """
+    jt = (java_type or "").strip()
+    is_int = dv_s.lstrip("-").isdigit()
+    if jt in ("Long", "long") and is_int:
+        return f"{dv_s}L"
+    if "BigDecimal" in jt:
+        if is_int:
+            return f"java.math.BigDecimal.valueOf({dv_s}L)"
+        return f'new java.math.BigDecimal("{dv_s}")'
+    if jt in ("Double", "double") and not is_int:
+        return f"{dv_s}d"
+    return dv_s
+
+
 def _param_default_java(param) -> str:
     """Java literal for a function parameter's DEFAULT value (used to pad
     call sites that pass fewer args than the target signature)."""
@@ -526,12 +551,12 @@ def _param_default_java(param) -> str:
             # (#115 review #6): SQL doubles single quotes to escape them
             # (`DEFAULT 'it''s'`); Java string literals need the raw quote,
             # plus standard backslash/quote escaping for the literal.
-            return f'"{_escape_java_string(inner.replace("''", "\'"))}"'
+            return '"' + _escape_java_string(inner.replace("''", "'")) + '"'
         if inner.isdigit() or (inner.startswith("-") and inner[1:].isdigit()):
-            return inner
+            return _typed_numeric_literal(inner, param.java_type)
         return _default_for_type(param.java_type)
     if re.match(r'^-?\d+(\.\d+)?$', dv_s):
-        return dv_s
+        return _typed_numeric_literal(dv_s, param.java_type)
     return _default_for_type(param.java_type)
 
 
@@ -559,6 +584,11 @@ _PACKAGE_VAR_WRITTEN: set = set()  # module-level: set of package variable names
 _DML_COUNTER_BY_PKG: dict = {}  # module-level: shared DML method name counters per package
 _DML_CTR_TRACKER: int | None = None  # module-level: tracks id(_DML_COUNTER_BY_PKG) to detect replacement across analyze_procedure calls
 _UDF_RETURN_TYPES = {}  # module-level: maps (func_name_lower, arg_count) → java_type for user-defined functions
+# #144 batch5f: Oracle 内建函数的 parser-missed 重载桩 —— 返回 Object 会让
+# `lengthb(a) + lengthb(b)` 这类数值上下文编译失败；按函数名给数值返回。
+_ORACLE_NUMERIC_STUBS = frozenset({
+    "lengthb", "instrb", "instr", "length", "octelength", "ascii",
+})
 _LOG_FH = None
 
 
@@ -775,10 +805,23 @@ _JAVA_TO_JDBC = {
     "Map<String, Object>": None,        # composite, cannot determine
 }
 
+def _carrier_inner_java_type(java_type: str) -> str:
+    """Strip an `AtomicReference<X>` promotion carrier down to `X`.
+
+    Mapper call sites bind `var.get()` — the inner value — so jdbcType /
+    javaType hints must describe X, not the carrier. Without this, promoted
+    locals emit bare `#{v}` and a NULL bind fails on PG with
+    "could not determine data type of parameter $N" (R3: null propagation
+    from `_toX` helpers made these params actually nullable)."""
+    m = re.match(r'^AtomicReference<(.+)>$', (java_type or "").strip())
+    return m.group(1) if m else (java_type or "")
+
+
 def java_type_to_jdbc(java_type: str) -> Optional[str]:
     """Convert Java type name to MyBatis JdbcType. Returns None for unmappable types."""
     if not java_type:
         return None
+    java_type = _carrier_inner_java_type(java_type)
     # Direct lookup
     result = _JAVA_TO_JDBC.get(java_type)
     if result is not None or java_type in _JAVA_TO_JDBC:
@@ -835,6 +878,497 @@ def _resolve_import(java_type: str):
     return None
 
 
+def _split_sql_call_args(s: str) -> list:
+    """Split a SQL argument list on top-level commas.
+
+    Atom-aware: single/double quotes, ``#{...}``/``${...}`` placeholders and
+    nested parentheses are kept intact (their inner commas don't split).
+    """
+    parts, cur = [], []
+    i, n = 0, len(s)
+    depth = 0
+    while i < n:
+        ch = s[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if s[j] == "'":
+                    if j + 1 < n and s[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if ch == '"':
+            j = s.find('"', i + 1)
+            j = n - 1 if j < 0 else j
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if s.startswith('#{', i) or s.startswith('${', i):
+            close = '}'
+            j = s.find(close, i + 2)
+            j = n - 1 if j < 0 else j
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            parts.append(''.join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = ''.join(cur).strip()
+    if tail or parts:
+        parts.append(tail)
+    return parts
+
+
+def _extract_balanced(s: str, start: int) -> tuple:
+    """Return (content, end_index) for the parenthesised group at ``start``
+    (``s[start]`` must be ``(``), respecting quotes and #{}/$ {} placeholders."""
+    depth, i, n = 0, start, len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if s[j] == "'":
+                    if j + 1 < n and s[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if ch == '"':
+            j = s.find('"', i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if s.startswith('#{', i) or s.startswith('${', i):
+            j = s.find('}', i + 2)
+            i = n if j < 0 else j + 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                return s[start + 1:i], i + 1
+        i += 1
+    return s[start + 1:], n
+
+
+def _rewrite_xmlelement(sql: str) -> str:
+    """Rewrite GaussDB ``xmlelement(...)`` calls into NULL-safe ``concat()``.
+
+    openGauss 5.0.x has no ``xmlelement``/``xmlserialize`` functions; the
+    corpus uses ``xmlelement("TAG", expr [, ...])`` to build XML strings.
+    ``concat()`` skips NULL args (matching Oracle empty-element semantics)
+    and text-ifies xml-typed args, producing the same ``<TAG>..</TAG>`` text.
+    """
+    out = []
+    pos = 0
+    for m in re.finditer(r'\bxmlelement\s*\(', sql, re.IGNORECASE):
+        lp = sql.index('(', m.start())
+        content, end = _extract_balanced(sql, lp)
+        args = _split_sql_call_args(content)
+        if not args:
+            continue
+        arg0 = args[0].strip()
+        rest = args[1:]
+        noesc = False
+        tag_m = re.match(r'(?i)^noentityescaping\s+(.+)$', arg0, re.DOTALL)
+        if tag_m:
+            noesc = True
+            arg0 = tag_m.group(1).strip()
+        # tag: "NAME" / 'NAME' literal, bare identifier, ${...} or expression
+        tm = re.match(r'^["\'](.*)["\']$', arg0, re.DOTALL)
+        if not tm and re.match(r'^[A-Za-z_]\w*$', arg0):
+            tm = re.match(r'^(.*)$', arg0)
+
+        def _attr_concat(inner_args: list, prefix: str) -> str:
+            expr = prefix
+            for a in inner_args:
+                am = re.match(r'(?is)^xmlattributes\s*\((.*)\)\s*$', a, re.DOTALL)
+                if am:
+                    for ia in _split_sql_call_args(am.group(1)):
+                        if ia:
+                            expr += f", (' ' || ({ia}))"
+                else:
+                    expr += f", {a}"
+            return expr
+
+        if tm:
+            tag = tm.group(1).replace("''", "'")
+            if not tag:
+                repl = "''"
+            else:
+                _t = tag.replace("'", "''")
+                attr_args: list = []
+                body: list = []
+                for a in rest:
+                    (attr_args if re.match(r'(?is)^xmlattributes\s*\(', a) else body).append(a)
+                expr = _attr_concat(attr_args, f"concat('<{_t}'")
+                expr += ", '>'"
+                for b in body:
+                    expr += f", {b}"
+                expr += f", '</{_t}>'" + ")"
+                repl = expr
+        else:
+            # dynamic tag expression
+            attr_args = []
+            body = []
+            for a in rest:
+                (attr_args if re.match(r'(?is)^xmlattributes\s*\(', a) else body).append(a)
+            expr = _attr_concat(attr_args, f"concat('<', {arg0}")
+            expr += ", '>'"
+            for b in body:
+                expr += f", {b}"
+            expr += f", '</', {arg0}, '>')"
+            repl = expr
+        out.append(sql[pos:m.start()])
+        out.append(repl)
+        pos = end
+    if pos == 0:
+        return sql
+    out.append(sql[pos:])
+    return ''.join(out)
+
+
+def _rewrite_pkg_sql_funcs(sql: str) -> str:
+    """Rewrite Oracle package/schema functions embedded in mapper SQL that have
+    no openGauss counterpart (#144 batch8).
+
+    - ``map_object.map_value(#{pMap}, 'KEY')`` -> ``#{pMap['KEY']}`` (MyBatis
+      binds the whole Map param; OGNL index extracts the key — avoids needing a
+      DB function and a Map type handler).
+    - ``pkg_xmldom.xml_concat(a, b, ...)`` -> ``concat(a, b, ...)``.
+    - ``pkg_xmldom.insertchildxml(xml, path, node, val)`` -> concat of the
+      parent xml with a ``<node>val</node>`` fragment (path arg dropped).
+    """
+    sql = re.sub(
+        r"map_object\.map_value\s*\(\s*#\{(\w+)[^}]*\}\s*,\s*'((?:[^']|'')*)'\s*\)",
+        lambda m: "#{" + m.group(1) + "['" + m.group(2).replace("''", "'") +
+                  "'], jdbcType=VARCHAR}",
+        sql, flags=re.IGNORECASE)
+    sql = re.sub(r'\bpkg_xmldom\.xml_concat\s*\(', 'concat(', sql, flags=re.IGNORECASE)
+    # ``extractvalue(pkg_xmldom, xml, path)`` — converter emitted the package
+    # name as a literal first arg; drop it (#144 batch8).
+    sql = re.sub(r'\bextractvalue\s*\(\s*pkg_xmldom\s*,', 'extractvalue(', sql, flags=re.IGNORECASE)
+    # Oracle error-stack introspection has no openGauss counterpart; '' keeps
+    # surrounding || concatenations non-NULL (#144 batch8).
+    sql = re.sub(r'\b(?:dbe_utility|dbms_utility)\.format_error_stack\b', "''", sql, flags=re.IGNORECASE)
+
+    out = []
+    pos = 0
+    for m in re.finditer(r'\bpkg_xmldom\.insertchildxml\s*\(', sql, re.IGNORECASE):
+        lp = sql.index('(', m.start())
+        content, end = _extract_balanced(sql, lp)
+        args = _split_sql_call_args(content)
+        if len(args) < 4:
+            continue
+        xml_e, _path, node_e, val_e = args[0], args[1], args[2], args[3]
+        out.append(sql[pos:m.start()])
+        out.append("concat(" + xml_e + ", '<', " + node_e + ", '>', " + val_e +
+                   ", '</', " + node_e + ", '>')")
+        pos = end
+    if pos:
+        out.append(sql[pos:])
+        sql = ''.join(out)
+    # Package-qualified calls ``pkg_x.fn(...)`` / ``SCHEMA.PKG_X.FN(...)``:
+    # openGauss has no such schemas — the standalone functions are created
+    # unqualified, so strip every leading package/schema qualifier.
+    sql = re.sub(r'\b(?:(?:bigfund|pkg_\w+)\.)+([A-Za-z_]\w*)\s*\(',
+                 r'\1(', sql, flags=re.IGNORECASE)
+    # Remaining qualified refs are package constants/variables with no SQL
+    # counterpart — NULL keeps the expression valid.
+    sql = re.sub(r'\b(?:bigfund|pkg_\w+)\.[A-Za-z_]\w*', 'NULL', sql,
+                 flags=re.IGNORECASE)
+    return sql
+
+
+def _sql_word_at(text: str, i: int, word: str) -> bool:
+    """True if ``word`` occurs at ``i`` with non-identifier boundaries."""
+    n = len(word)
+    if text[i:i + n].lower() != word:
+        return False
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] == '_'):
+        return False
+    j = i + n
+    return j >= len(text) or not (text[j].isalnum() or text[j] == '_')
+
+
+def _paren_depths(text: str) -> list:
+    """Depth BEFORE each char (quotes skipped)."""
+    depths = [0] * len(text)
+    d = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            j = i + 1
+            while j < len(text):
+                if text[j] == "'":
+                    if j + 1 < len(text) and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            for k in range(i, min(j + 1, len(text))):
+                depths[k] = d
+            i = j + 1
+            continue
+        if ch == '"':
+            j = text.find('"', i + 1)
+            j = len(text) if j < 0 else j + 1
+            for k in range(i, min(j, len(text))):
+                depths[k] = d
+            i = j
+            continue
+        depths[i] = d
+        if ch == '(':
+            d += 1
+        elif ch == ')':
+            d = max(0, d - 1)
+        i += 1
+    return depths
+
+
+def _split_where_conjuncts(text: str) -> list:
+    """Split a WHERE body on top-level AND (BETWEEN-aware, paren/quote aware)."""
+    parts, depth, start, i, n = [], 0, 0, 0, len(text)
+    in_between = False
+    while i < n:
+        ch = text[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if text[j] == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif depth == 0:
+            if _sql_word_at(text, i, 'between'):
+                in_between = True
+                i += 7
+                continue
+            if _sql_word_at(text, i, 'and'):
+                if in_between:
+                    in_between = False
+                else:
+                    parts.append(text[start:i])
+                    start = i + 3
+                i += 3
+                continue
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _rewrite_oracle_plus_join(sql: str) -> str:
+    """Rewrite Oracle ``(+)`` outer-join markers to ``LEFT JOIN ... ON``.
+
+    Handles the corpus shapes: comma-separated FROM items where the optional
+    side's columns carry ``(+)`` inside top-level AND conjuncts of the
+    governing WHERE (including UNION branches and subqueries, via paren
+    depth). Bails per-block on unrecognized layouts — those statements were
+    already failing, so a missed rewrite is never a regression.
+    """
+    if '(+)' not in sql:
+        return sql
+    depths = _paren_depths(sql)
+    n = len(sql)
+    groups: dict = {}
+    for m in re.finditer(r'\(\+\)', sql):
+        pi = m.start()
+        d = depths[pi]
+        w = -1
+        j = pi
+        while j >= 5:
+            if depths[j] == d and _sql_word_at(sql, j, 'where'):
+                w = j
+                break
+            j -= 1
+        if w < 0:
+            continue
+        e = n
+        k = w + 5
+        while k < n:
+            if depths[k] == d and (
+                    _sql_word_at(sql, k, 'union') or sql[k] == ')' or
+                    any(_sql_word_at(sql, k, kw) for kw in
+                        ('limit', 'order', 'group', 'having', 'offset',
+                         'fetch', 'for'))):
+                e = k
+                break
+            k += 1
+        groups.setdefault((d, w, e), []).append(pi)
+    if not groups:
+        return sql
+    edits = []
+    for (d, w, e), _pos in groups.items():
+        where_body = sql[w + 5:e]
+        conjuncts = _split_where_conjuncts(where_body)
+        keep_conds = []
+        opt_alias_conds: dict = {}
+        bail = False
+        for c in conjuncts:
+            if '(+)' not in c:
+                keep_conds.append(c)
+                continue
+            # top-level OR inside a (+) conjunct → bail this block
+            _rel = _paren_depths(c)
+            if any(_sql_word_at(c, i, 'or') and _rel[i] == 0
+                   for i in range(len(c) - 1)):
+                bail = True
+                break
+            aliases = {am.group(1).lower() for am in re.finditer(
+                r'([a-zA-Z_]\w*)\s*\.\s*[a-zA-Z_][\w$]*\s*\(\+\)', c)}
+            if len(aliases) != 1:
+                bail = True
+                break
+            al = next(iter(aliases))
+            opt_alias_conds.setdefault(al, []).append(
+                re.sub(r'\(\+\)', '', c).strip())
+        if bail or not opt_alias_conds:
+            continue
+        f = -1
+        j = w
+        while j >= 4:
+            if depths[j] == d and _sql_word_at(sql, j, 'from'):
+                f = j
+                break
+            j -= 1
+        if f < 0:
+            continue
+        from_body = sql[f + 4:w]
+        # split FROM items on depth-0 commas (quote/paren aware)
+        items, d2, s2, i2 = [], 0, 0, 0
+        fb = len(from_body)
+        while i2 < fb:
+            ch = from_body[i2]
+            if ch == "'":
+                jj = i2 + 1
+                while jj < fb:
+                    if from_body[jj] == "'":
+                        if jj + 1 < fb and from_body[jj + 1] == "'":
+                            jj += 2
+                            continue
+                        break
+                    jj += 1
+                i2 = jj + 1
+                continue
+            if ch == '(':
+                d2 += 1
+            elif ch == ')':
+                d2 -= 1
+            elif ch == ',' and d2 == 0:
+                items.append(from_body[s2:i2])
+                s2 = i2 + 1
+            i2 += 1
+        items.append(from_body[s2:])
+        items = [it.strip() for it in items if it.strip()]
+
+        def _item_alias(it: str) -> str:
+            mm = re.search(r'(?:\bas\s+)?([a-zA-Z_]\w*)\s*$', it, re.IGNORECASE)
+            return mm.group(1).lower() if mm else ''
+
+        alias_idx: dict = {}
+        for idx_it, it in enumerate(items):
+            alias_idx.setdefault(_item_alias(it), idx_it)
+        removed = set()
+        joins = []  # (item_index, item_text, on_conds)
+        for al, conds in opt_alias_conds.items():
+            ai = alias_idx.get(al)
+            if ai is None or ai == 0:
+                bail = True
+                break
+            removed.add(ai)
+            joins.append((ai, items[ai], ' AND '.join(conds)))
+        if bail:
+            continue
+        # attach each LEFT JOIN after the nearest surviving predecessor item
+        pending: dict = {}
+        for ai, jit, on in joins:
+            pred = ai - 1
+            while pred >= 0 and pred in removed:
+                pred -= 1
+            if pred < 0:
+                bail = True
+                break
+            pending.setdefault(pred, []).append((jit, on))
+        if bail:
+            continue
+        final_items = []
+        for idx_it, it in enumerate(items):
+            if idx_it in removed:
+                continue
+            seg = it
+            for jit, on in pending.get(idx_it, []):
+                seg += ' LEFT JOIN ' + jit + ' ON ' + on
+            final_items.append(seg)
+        new_where = (' WHERE ' + ' AND '.join(c.strip() for c in keep_conds
+                                             if c.strip()))
+        edits.append((f, e, 'from ' + ', '.join(final_items) + new_where + ' '))
+    if not edits:
+        return sql
+    for st, en, txt_new in sorted(edits, key=lambda x: -x[0]):
+        sql = sql[:st] + txt_new + sql[en:]
+    return sql
+
+
+def _rewrite_intervaltonum(sql: str) -> str:
+    """openGauss lacks Oracle ``INTERVALTONUM``; ``d1 - d2`` yields an interval,
+    so express days as ``extract(epoch)/86400`` (#144 batch8)."""
+    out = []
+    pos = 0
+    for m in re.finditer(r'\bINTERVALTONUM\s*\(', sql, re.IGNORECASE):
+        lp = sql.index('(', m.start())
+        content, end = _extract_balanced(sql, lp)
+        out.append(sql[pos:m.start()])
+        out.append("(extract(epoch from (" + content.strip() + ")) / 86400)")
+        pos = end
+    if pos == 0:
+        return sql
+    out.append(sql[pos:])
+    return ''.join(out)
+
+
+def _mybatis_xml_type(java_type: str) -> str:
+    """Convert a Java type to a MyBatis XML attribute-safe type name.
+
+    Generic types like ``Map<String, Object>`` contain raw ``<``/``>`` which
+    are illegal inside XML attribute values; strip generics and resolve the
+    base type to its fully-qualified name so ``parameterType``/``resultType``
+    remain valid MyBatis type references.
+    """
+    if "<" not in java_type:
+        return java_type.lower() if is_simple_java_type(java_type) else java_type
+    base = java_type.split("<", 1)[0]
+    fq = _KNOWN_IMPORTS.get(base)
+    if fq:
+        return fq
+    if "." in base:
+        return base
+    return base.lower() if is_simple_java_type(base) else base
+
+
 # ── Naming Helpers ─────────────────────────────────────────────
 
 def _java_safe_identifier(s: str) -> str:
@@ -876,6 +1410,21 @@ def snake_to_pascal(s: str) -> str:
     """Convert snake_case to PascalCase."""
     result = "".join(p.capitalize() for p in s.lower().split("_"))
     return _java_safe_identifier(result)
+
+
+def _resolve_local_key(proc, name):
+    """PL/SQL 标识符大小写不敏感：按 lower 匹配 proc.local_vars 中声明的键。
+
+    声明为 ``v_stock_kind``、引用为 ``V_STOCK_KIND`` 时，精确匹配会误判为
+    未知变量（历史缺陷：整过程被降级为 Stub）。命中时返回声明键（保持
+    local_vars 原有大小写），未命中原样返回。
+    """
+    if proc is not None and name and name not in proc.local_vars:
+        nl = str(name).lower()
+        for k in proc.local_vars:
+            if str(k).lower() == nl:
+                return k
+    return name
 
 
 def package_to_classname(pkg_name: str) -> str:
@@ -1040,6 +1589,13 @@ class ProcedureInfo:
     _raw_return_types: list = field(default_factory=list)  # Pre-coercion return expr types for reconciliation
     _dynamic_sql_build_stmts: dict = field(default_factory=dict)  # {stmt_body_idx: var_name}
     local_var_source_lines: dict = field(default_factory=dict)  # var_name -> SQL source line number
+    # Issue #144 batch1b/batch2：记录字段占位符登记（动态注入，mypy 显式声明）
+    _dot_access_exprs: dict = field(default_factory=dict)  # placeholder -> Java 取值表达式（s.get("col")）
+    _dot_access_roots: dict = field(default_factory=dict)  # placeholder -> 记录变量名（s）
+    _loop_vars: set = field(default_factory=set)           # 游标 FOR 循环变量名
+    _active_loop_vars: list = field(default_factory=list)  # 活跃嵌套循环变量栈
+    _inline_unquote_next: bool = False                     # concat 内联后下一字面量去前引号
+    pending_expr_out_args: list = field(default_factory=list)  # R1-P4: expression-position OUT calls needing temp carrier + writeback
 
 
 @dataclass
@@ -1616,6 +2172,26 @@ def _ident_str(part) -> str:
     return str(part) if part is not None else ""
 
 
+_PARAM_MODE_ALIASES = {
+    "in": "IN",
+    "out": "OUT",
+    "inout": "INOUT",
+    "in out": "INOUT",
+    "out in": "INOUT",
+}
+
+
+def _normalize_param_mode(mode) -> Optional[str]:
+    """Canonicalize parser mode spellings (``IN OUT``, ``INOUT``...) to
+    ``IN``/``OUT``/``INOUT`` so every downstream ``mode.upper()`` comparison
+    (``Parameter.is_out``, OUT-param exclusion lists, carrier promotion)
+    sees a single vocabulary."""
+    if not mode:
+        return None
+    key = str(mode).strip().lower()
+    return _PARAM_MODE_ALIASES.get(key, str(mode).strip().upper() or None)
+
+
 def extract_parameters(params_list: list) -> list:
     """Extract parameter info from AST parameter list."""
     result = []
@@ -1657,7 +2233,7 @@ def extract_parameters(params_list: list) -> list:
             name=name,
             java_type=java_type,
             sql_type=sql_type,
-            mode=mode,
+            mode=_normalize_param_mode(mode),
             default_value=p.get("default_value"),
         ))
     # Deduplicate parameter names: PG catalog-style signatures reuse the type
@@ -1734,6 +2310,11 @@ def extract_procedures(ast: dict, source_file: str = "") -> tuple:
                                 default_inferred = _infer_expr_type(default_expr, None)
                                 if _needs_coercion(default_inferred, var_type):
                                     default_val = _coerce_type(default_val, default_inferred, var_type)
+                                _nhk_pv = _nullable_helper_result(default_val)
+                                if _nhk_pv is not None and var_type not in ("Object", "void"):
+                                    default_val = (default_val if (_nhk_pv == "String" and var_type == "String")
+                                                   else (f"_strOrNull({default_val})" if var_type == "String"
+                                                         else _coerce_type(default_val, _nhk_pv, var_type)))
                             package_vars[var_name] = {"java_type": var_type, "default": default_val}
                         elif item_type == "Type":
                             for type_kind, type_data in item_data.items():
@@ -1780,6 +2361,11 @@ def extract_procedures(ast: dict, source_file: str = "") -> tuple:
                                 default_inferred = _infer_expr_type(default_expr, None)
                                 if _needs_coercion(default_inferred, var_type):
                                     default_val = _coerce_type(default_val, default_inferred, var_type)
+                                _nhk_pv = _nullable_helper_result(default_val)
+                                if _nhk_pv is not None and var_type not in ("Object", "void"):
+                                    default_val = (default_val if (_nhk_pv == "String" and var_type == "String")
+                                                   else (f"_strOrNull({default_val})" if var_type == "String"
+                                                         else _coerce_type(default_val, _nhk_pv, var_type)))
                             package_vars[var_name] = {"java_type": var_type, "default": default_val}
                     else:
                         continue
@@ -2172,6 +2758,218 @@ def _extract_dml_target_simple(stmt_data: dict) -> str:
 
 # ── DML / Logic Analyzer ──────────────────────────────────────
 
+def _hoist_cross_block_decls(proc: ProcedureInfo):
+    """兼容包装：对 proc.java_logic_lines 原地应用跨块声明提升。"""
+    proc.java_logic_lines = _hoist_cross_block_lines(proc.java_logic_lines)
+
+
+def _hoist_cross_block_lines(lines: list) -> list:
+    """Issue #144 batch1a：块内声明被兄弟块/EXCEPTION 分支引用 → "找不到符号"。
+
+    PL/SQL 的声明段本就是方法级；生成的 Java 把声明织进了 try/if 子块，
+    PL/SQL 的兄弟 BEGIN 块转成兄弟 try 后引用失效。对「无依赖 rhs」的声明
+    （new ... / null / 字面量）做作用域分析：存在块外引用时提升到方法体首层。
+    字符级花括号配平（跳过字符串字面量）。返回处理后的列表。
+    """
+    n = len(lines)
+    if n == 0:
+        return lines
+
+    # ── 1) 每行起止深度（跳过字符串） ──
+    depths = [0] * (n + 1)
+    d = 0
+    for i, ln in enumerate(lines):
+        depths[i] = d
+        in_str = False
+        esc = False
+        for ch in ln:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\":
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                d += 1
+            elif ch == "}":
+                d -= 1
+    depths[n] = d
+
+    # ── 2) 识别「无依赖 rhs」声明行 ──
+    decl_re = re.compile(
+        r"^(\s*)((?:AtomicReference|java\.util\.concurrent\.atomic\.AtomicReference|Map|HashMap|List|ArrayList|String|StringBuilder|Long|Integer|Double|BigDecimal|java\.math\.BigDecimal|java\.sql\.(?:Date|Timestamp)|int|long|double|boolean|Boolean|Object)"
+        r"(?:<[^;=]*>)?)\s+(\w+)\s*=\s*(.+);\s*$"
+    )
+    rhs_safe_re = re.compile(
+        r"^(new\s+[\w.]+(?:<[^;(]*>)?\s*\((?:[^()]|\([^()]*\))*\)|null|BigDecimal\.ZERO|java\.math\.BigDecimal\.ZERO|[\-\d.]+[LdDfF]?|\"(?:[^\"\\]|\\.)*\"|true|false)\s*(?:\.\w+\(\))*$"
+    )
+    decls = []  # (idx, var, rhs, decl_indent, decl_block_depth)
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if not s or s.startswith("//") or s.startswith("for (") or s.startswith("for("):
+            continue
+        m = decl_re.match(ln)
+        if not m:
+            continue
+        if not rhs_safe_re.match(m.group(4).strip()):
+            continue
+        # for/while 头部里的匹配不是声明（缩进深度即块深度）
+        decls.append((i, m.group(3), m.group(4), m.group(1), depths[i]))
+
+    if not decls:
+        return lines
+
+    # ── 3) 找「块外引用」的声明 ──
+    to_hoist = {}  # var -> decl tuple
+    for idx, var, rhs, indent, block_depth in decls:
+        # 声明行的"块深度"：声明所在块的深度 = depths[idx]（行起始深度）。
+        # 声明语句自身的 { 不改变块深度（rhs 已判定无裸 {）。
+        escaped = False
+        opened_after_decl = depths[idx]
+        for j in range(idx + 1, n):
+            ln = lines[j]
+            s = ln.strip()
+            # 引用检测（跳过注释行；字符串内的出现由逐字符扫描规避）
+            if s and not s.startswith("//") and re.search(rf"\b{re.escape(var)}\b", s):
+                # 当前深度已低于声明块深度 → 块外引用
+                if depths[j] < opened_after_decl + 1 and depths[j] <= opened_after_decl:
+                    to_hoist[var] = (idx, var, rhs, indent)
+                    break
+            # 逐字符更新深度（含字符串感知）
+            in_str = False
+            esc = False
+            for ch in ln:
+                if esc:
+                    esc = False
+                    continue
+                if ch == "\\":
+                    esc = True
+                    continue
+                if ch == '"':
+                    in_str = not in_str
+                    continue
+                if in_str:
+                    continue
+                if ch == "{":
+                    opened_after_decl += 1
+                elif ch == "}":
+                    opened_after_decl -= 1
+
+    if not to_hoist:
+        return lines
+
+    # ── 4) 提升到方法体首层：第一个语句行之前 ──
+    first_stmt = 0
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if s and not s.startswith("//"):
+            first_stmt = i
+            break
+    base_indent = lines[first_stmt][: len(lines[first_stmt]) - len(lines[first_stmt].lstrip())]
+
+    hoist_lines = []
+    for var, (idx, _v, rhs, _ind) in sorted(to_hoist.items(), key=lambda kv: kv[1][0]):
+        # 声明类型从原行提取
+        m = decl_re.match(lines[idx])
+        hoist_lines.append(f"{base_indent}{m.group(2)} {var} = {m.group(4)};")
+    # 从原位置移除（倒序删除避免索引位移）
+    remove_idx = sorted({t[0] for t in to_hoist.values()}, reverse=True)
+    for idx in remove_idx:
+        del lines[idx]
+    lines[first_stmt:first_stmt] = hoist_lines
+    return lines
+
+
+def _hoist_try_scoped_decls(proc: ProcedureInfo):
+    """修复（#verify16）：变量声明落在 try 块内、而 catch/finally 也引用该变量
+    时，catch 中"找不到符号"。将此类声明提升到 try 语句之前。"""
+    lines = proc.java_logic_lines
+    i = 0
+    n = len(lines)
+    changed = True
+    while changed:
+        changed = False
+        i = 0
+        while i < n:
+            stripped = lines[i].strip()
+            if stripped != "try {" and not stripped.startswith("try {"):
+                i += 1
+                continue
+            indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+            ind_len = len(indent)
+            # try 体的结束 = 第一个与 try 同缩进、以 '}' 开头的行（`} catch {`
+            # 行花括号配平，旧的深度计数永远等不到 0，body_end 会越过整个
+            # try/catch，导致 catch 引用检测恒为空、提升永不生效 —— #144）。
+            j = i + 1
+            body_end = None
+            while j < n:
+                s = lines[j].strip()
+                ind = len(lines[j]) - len(lines[j].lstrip())
+                if ind == ind_len and s.startswith("}"):
+                    body_end = j
+                    break
+                j += 1
+            if body_end is None:
+                i += 1
+                continue
+            # catch/finally 区间：从 body_end 起，连续同缩进的 '}…'/catch/finally
+            # 行都算 handler 区；遇到同缩进的普通语句即结束。
+            k = body_end
+            while k + 1 < n:
+                s2 = lines[k + 1].strip()
+                ind2 = len(lines[k + 1]) - len(lines[k + 1].lstrip())
+                if (ind2 == ind_len and not s2.startswith("}")
+                        and not s2.startswith("catch") and not s2.startswith("finally")):
+                    break
+                k += 1
+            catch_end = k
+            tail_text = "\n".join(lines[body_end:catch_end + 1])
+            # try 体内的声明行
+            decl_re = re.compile(r'^(\s*)([A-Za-z_<][\w.<>, ?\[\]]*\s)([A-Za-z_]\w*)\s*=\s*.+;\s*$')
+            body_refs = set()
+            for dline in lines[i + 1:body_end]:
+                md = decl_re.match(dline)
+                if md:
+                    body_refs.add(md.group(3))
+            if not body_refs:
+                i += 1
+                continue
+            tail_text = "\n".join(lines[body_end:catch_end + 1])
+            hoist_list = []
+            for dline in lines[i + 1:body_end]:
+                md = decl_re.match(dline)
+                if not md:
+                    continue
+                var = md.group(3)
+                if re.search(rf'\b{re.escape(var)}\b', tail_text):
+                    hoist_list.append(dline)
+            if hoist_list:
+                hoisted = []
+                hoist_idx = set()
+                for dline in lines[i + 1:body_end]:
+                    if dline in hoist_list:
+                        hoist_idx.add(id(dline))
+                new_body = []
+                for dline in lines[i + 1:body_end]:
+                    if dline in hoist_list:
+                        hoisted.append(dline)
+                    else:
+                        new_body.append(dline)
+                pre = [re.sub(r'^\s+', indent, h, count=1) if not h.startswith(indent) else h for h in hoisted]
+                newlines = lines[:i] + pre + [lines[i]] + new_body + lines[body_end:]
+                proc.java_logic_lines = newlines
+                lines = newlines
+                n = len(newlines)
+                changed = True
+                break
+            i += 1
+
+
 def _promote_out_local_vars(proc: ProcedureInfo, all_packages: dict):
     """Promote local var types to AtomicReference when used as OUT arg holders."""
     if not proc.body:
@@ -2195,18 +2993,53 @@ def _promote_out_local_vars(proc: ProcedureInfo, all_packages: dict):
             # Keep local_var_defaults — codegen wraps it into AtomicReference constructor
             var_java = snake_to_camel(orig_name)
             m_ar = re.match(r'^AtomicReference<(.+)>$', new_type)
-            _string_inner = bool(m_ar and 'String' in m_ar.group(1))
+            _string_inner = bool(m_ar and _inner_type_is_string(m_ar.group(1)))
+
+            def _wrap_rhs(rhs: str) -> str:
+                # 修复（#verify16）：包裹为 AtomicReference<Inner> 时必须把 RHS
+                # 强转到内层类型 —— 否则 `new AtomicReference<>(BigDecimal 表达式)`
+                # 对 AtomicReference<Long> 泛型推断失败，编译报"无法推断类型参数"。
+                if not m_ar:
+                    return rhs
+                inner = m_ar.group(1)
+                _r = rhs.strip()
+                if _r == "null":
+                    return rhs
+                if "TODO: implement" in rhs:
+                    # TODO-stub 类型保真（#144 batch4c）：裸 null 进菱形推断会失败
+                    return _todo_stub_typed(rhs, inner)
+                if inner in _r and ("new " in _r or ".valueOf(" in _r or _r.endswith(f'"{_r.strip(chr(34))}"')):
+                    pass  # 已是同型表达式时仍走一次幂等强转也无妨
+                return _coerce_type(rhs, "Object", inner)
+
             patched = []
             for line in proc.java_logic_lines:
                 if m_ar:
                     m_assign = re.match(rf'^(\s*){re.escape(var_java)} = (.*);\s*$', line)
+                    # 修复（#verify16）：复合行（如 `if (x == null) v = expr;`）
+                    # 同样要包裹 —— 此前只匹配裸赋值行，漏改的行以裸值赋给
+                    # AtomicReference 变量，编译报"无法转换"。
+                    m_cond = None
+                    if not m_assign:
+                        m_cond = re.match(rf'^(\s*(?:if|while)\s*\(.+?\)\s+){re.escape(var_java)} = (.*);\s*$', line)
                     if m_assign and not re.match(r'^new (java\.util\.concurrent\.atomic\.)?AtomicReference<>', m_assign.group(2).strip()):
                         rhs = m_assign.group(2)
-                        if 'String' in m_ar.group(1) and not rhs.strip().startswith('"') and rhs.strip() != 'null':
+                        if _inner_type_is_string(m_ar.group(1)) and not rhs.strip().startswith('"') and rhs.strip() != 'null':
                             rhs = f'String.valueOf({rhs})'
-                        line = f'{m_assign.group(1)}{var_java} = new java.util.concurrent.atomic.AtomicReference<>({rhs});'
-                patched.append(_patch_promoted_var_reads(line, var_java, string_inner=_string_inner,
-                                                          proc=proc, all_packages=all_packages))
+                        line = f'{m_assign.group(1)}{var_java} = new java.util.concurrent.atomic.AtomicReference<>({_wrap_rhs(rhs)});'
+                    elif m_cond and not re.match(r'^new (java\.util\.concurrent\.atomic\.)?AtomicReference<>', m_cond.group(2).strip()):
+                        rhs = m_cond.group(2)
+                        if _inner_type_is_string(m_ar.group(1)) and not rhs.strip().startswith('"') and rhs.strip() != 'null':
+                            rhs = f'String.valueOf({rhs})'
+                        line = f'{m_cond.group(1)}{var_java} = new java.util.concurrent.atomic.AtomicReference<>({_wrap_rhs(rhs)});'
+                try:
+                    patched.extend(_patch_promoted_var_reads(line, var_java, string_inner=_string_inner,
+                                                             proc=proc, all_packages=all_packages))
+                except Exception:
+                    # A malformed line must not abort patching for the
+                    # remaining lines/vars (the caller swallows the whole
+                    # _promote_out_local_vars exception otherwise).
+                    patched.append(line)
             proc.java_logic_lines = patched
 
 
@@ -2296,44 +3129,893 @@ def _strip_get_for_cross_pkg_out_args(line: str, var_java: str, proc: ProcedureI
     return line[: m.start(3)] + new_args_str + line[m.end(3):]
 
 
+def _carrier_inner(java_type: str):
+    """`AtomicReference<T>` → `T`, else None. Parameter.java_type is always
+    the INNER type; carriers only appear in local_vars / generated code."""
+    m = re.match(r'^AtomicReference<(.+)>$', (java_type or "").strip())
+    return m.group(1) if m else None
+
+
+def _inner_type_is_string(inner_type: str) -> bool:
+    """True when the carrier/decl inner type is String-ish. Substring match on
+    "String" alone false-positives on `Map<String, Object>` (#144 batch4c)."""
+    t = (inner_type or "").strip()
+    return "String" in t and "<" not in t
+
+
+def _todo_stub_typed(expr: str, inner_type: str) -> str:
+    """TODO-stub 类型保真（#144 batch4c）：未解析函数渲染为
+    `/* TODO: implement f() — ... */ null`，裸 null 在 AtomicReference<>
+    菱形推断下无法定型（Map/List 内层尤其致命）。按目标内层类型把结尾的
+    null 换成类型保真的空值，保留 TODO 注释本体。"""
+    t = (inner_type or "").strip()
+    if not t:
+        return expr
+    if _inner_type_is_string(t):
+        # String 内层：裸 null 同样无法驱动菱形推断，沿用 String.valueOf 包裹
+        return expr if expr.lstrip().startswith("String.valueOf(") else f"String.valueOf({expr})"
+    # R2-P2: stub 落在 cast/嵌套 diamond 实参位时 `<>` 推断不出目标类型
+    # （HashMap<Object,Object> 不可转 Map<String,Object>）——把内层泛型实参
+    # 显式带上，去掉对推断上下文的依赖。
+    _gen = re.search(r'<([^<>]*(?:<[^<>]*>[^<>]*)*)>', t)
+    _args = f"<{_gen.group(1)}>" if _gen else "<>"
+    if t.startswith(("Map<", "java.util.Map")):
+        stub = f"new java.util.HashMap{_args}()"
+    elif t.startswith(("List<", "java.util.List", "java.util.ArrayList", "Set<", "java.util.Set")):
+        stub = (("new java.util.HashSet" if t.startswith(("Set<", "java.util.Set"))
+                 else "new java.util.ArrayList") + _args + "()")
+    elif t in ("long", "int", "double", "float", "boolean", "char", "byte", "short"):
+        return expr
+    elif t != "Object":
+        stub = f"({t}) null"
+    else:
+        return expr
+    if expr.rstrip().endswith("null"):
+        return re.sub(r'null\s*$', stub, expr)
+    return f"{expr} {stub}"
+
+
+def _fresh_out_tmp(proc) -> str:
+    n = getattr(proc, "_out_tmp_counter", 0) + 1
+    proc._out_tmp_counter = n
+    return f"__out_arg{n}"
+
+
+_CARRIER_COERCE_HELPER = {
+    "Long": "_toLong",
+    "Integer": "_toInteger",
+    "Double": "_toDouble",
+    "java.math.BigDecimal": "_toBigDecimal",
+    "BigDecimal": "_toBigDecimal",
+}
+
+
+def _coerce_carrier_value(expr: str, src_t: str, dst_t: str) -> str:
+    """Null-safe coercion for OUT-carrier seed/write-back values (R2-P2,
+    gh_comment 4733650511). `_coerce_type` numeric→numeric unboxes
+    (`.longValue()`/`.doubleValue()`), which NPEs on a null INOUT input or
+    on a callee-written NULL; the `_toX` helpers propagate null instead.
+    String targets get a null-safe `String.valueOf` (bare valueOf renders
+    null as "null"); everything else keeps `_coerce_type`."""
+    dt = (dst_t or "").strip()
+    helper = _CARRIER_COERCE_HELPER.get(dt)
+    if helper:
+        return f"{helper}({expr})"
+    if dt == "String" and src_t != "String":
+        return f"({expr} == null ? null : String.valueOf({expr}))"
+    return _coerce_type(expr, src_t, dst_t)
+
+
+def _is_promoted_local_java(raw_java: str, proc, target_inner: str = None) -> bool:
+    """True when `raw_java` (as_read=False rendering) names a local var already
+    promoted to an AtomicReference carrier — safe to pass bare at an OUT arg
+    position inside expression-level calls where no pre/post statements can
+    be emitted (#144). When `target_inner` is given, the carrier's inner type
+    must match it (mismatched carriers need a temp+writeback we cannot emit
+    in expression context)."""
+    if not raw_java or not proc:
+        return False
+    bare = raw_java.strip()
+    if not re.match(r'^\w+$', bare):
+        return False
+    for var_name, var_type in (proc.local_vars or {}).items():
+        if snake_to_camel(var_name) == bare and "AtomicReference<" in str(var_type):
+            if target_inner is not None:
+                inner = _carrier_inner(str(var_type))
+                if inner is not None and inner != target_inner:
+                    return False
+            return True
+    return False
+
+
+def _plan_out_arg(arg_ast, arg_java: str, proc: ProcedureInfo, target_inner: str):
+    """OUT-carrier decision matrix (#144): for an OUT/INOUT-position argument
+    decide transit | temp-carrier wrap | temp-carrier + writeback.
+
+    Returns ``(arg_expr, pre_lines, post_lines)`` — pre_lines declare any temp
+    carrier before the call, post_lines write the callee's OUT value back into
+    the caller's variable after it.
+    """
+    arg_var = (_extract_var_name(arg_ast) or "").lower()
+    # Caller OUT param → already an AtomicReference<inner> carrier.
+    for p in proc.parameters:
+        if p.is_out and p.name.lower() == arg_var:
+            if p.java_type == target_inner:
+                return arg_java, [], []
+            tmp = _fresh_out_tmp(proc)
+            # R2-P2 (gh_comment 4733650511): INOUT inherits the caller's
+            # current value — seed the temp carrier with arg_java.get()
+            # coerced to the target inner type; pure OUT starts undefined
+            # in PL/SQL → empty carrier.
+            if p.mode and p.mode.upper() == "INOUT":
+                seed = _coerce_carrier_value(f"{arg_java}.get()", p.java_type, target_inner)
+                pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>({seed});"]
+            else:
+                pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>();"]
+            post = [f"{arg_java}.set({_coerce_carrier_value(f'{tmp}.get()', target_inner, p.java_type)});"]
+            return tmp, pre, post
+    # Caller IN param → plain value; wrap a temp carrier and write the result
+    # back into the (assignable) parameter variable.
+    for p in proc.parameters:
+        if not p.is_out and p.name.lower() == arg_var:
+            tmp = _fresh_out_tmp(proc)
+            pre = [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = new java.util.concurrent.atomic.AtomicReference<>({_coerce_carrier_value(arg_java, p.java_type, target_inner)});"]
+            post = [f"{p.java_name} = {_coerce_carrier_value(f'{tmp}.get()', target_inner, p.java_type)};"]
+            return tmp, pre, post
+    # Local var → _check_call_out_promotions promotes it to a carrier whose
+    # inner type IS the target's, so plain transit is correct.
+    if arg_var and _resolve_local_key(proc, arg_var) in proc.local_vars:
+        return arg_java, [], []
+    # Literal / expression / package var → wrap a temp carrier; the callee's
+    # OUT write has no caller variable to land in. Explicit type argument —
+    # a bare `null`/TODO-stub arg cannot drive diamond inference (#144 batch4c).
+    src_t = _infer_expr_type(arg_ast, proc)
+    wrapped = _coerce_carrier_value(arg_java, src_t, target_inner)
+    return f"new java.util.concurrent.atomic.AtomicReference<{target_inner}>({wrapped})", [], []
+
+
+def _plan_out_arg_expr(arg_ast, proc, target_inner: str, all_packages: dict = None) -> str:
+    """Expression-context variant of `_plan_out_arg` (#144): function calls
+    inside expressions cannot emit pre/post statements inline, so the plan is
+    recorded on ``proc.pending_expr_out_args`` and `_flush_pending_expr_out_args`
+    splices the temp-carrier declaration before / the write-back after the
+    enclosing emitted line (R1-P4, gh_comment 4731279909). Args with no
+    caller-side write-back target (literals, plain expressions) keep the
+    inline `new AtomicReference<target>(value)` degrade."""
+    raw = _expr_to_java(arg_ast, proc, as_read=False, all_packages=all_packages)
+    expr, pre, post = _plan_out_arg(arg_ast, raw, proc, target_inner)
+    if pre or post:
+        proc.pending_expr_out_args.append({"tmp": expr, "pre": list(pre), "post": list(post)})
+    return expr
+
+
+def _flush_pending_expr_out_args(proc, lines: list) -> list:
+    """Splice recorded expression-call OUT writebacks into the emitted body:
+    the temp-carrier declaration goes immediately before the line that uses
+    ``tmp``, the write-back immediately after — mirroring the statement-call
+    pre/post emission of `_plan_out_arg`.
+
+    R2-P3 (gh_comment 4733650514): ``return``/``throw`` lines used to drop
+    the post write-back entirely (it would be unreachable Java), losing the
+    SQL side effect — the caller's OUT carrier kept its pre-call value while
+    the callee had already written a new one. The return/throw expression
+    is now evaluated into a temp first, the write-back runs, and only then
+    is the temp returned/thrown."""
+    pending = getattr(proc, "pending_expr_out_args", None) or []
+    if not pending:
+        return lines
+    proc.pending_expr_out_args = []
+    # Group entries by target line — several pending calls can share one
+    # return expression (`return f(t1) + g(t2)`); the line must be rewritten
+    # once with ALL write-backs between the eval and the return.
+    by_idx: dict = {}
+    for entry in pending:
+        tmp = entry.get("tmp", "")
+        if not tmp:
+            continue
+        idx = next(
+            (i for i, l in enumerate(lines)
+             if re.search(rf'(?<![\w.]){re.escape(tmp)}(?![\w(])', l)),
+            None,
+        )
+        if idx is None:
+            continue
+        by_idx.setdefault(idx, []).append(entry)
+    out = list(lines)
+    offset = 0
+    ret_n = 0
+    for idx in sorted(by_idx):
+        entries = by_idx[idx]
+        line = out[idx + offset]
+        indent = line[:len(line) - len(line.lstrip())]
+        pre = [
+            indent + l.lstrip() if l.strip() else l
+            for e in entries for l in e.get("pre", [])
+        ]
+        post = [
+            indent + l.lstrip() if l.strip() else l
+            for e in entries for l in e.get("post", [])
+        ]
+        stripped = line.strip()
+        m = re.match(r'^(return|throw)\s+(.+);?\s*$', stripped)
+        if m and m.group(2).strip():
+            kw, expr = m.group(1), m.group(2).strip()
+            if expr.endswith(";"):
+                expr = expr[:-1].rstrip()
+            if kw == "return" and getattr(proc, "is_function", False):
+                ret_t = sql_type_to_java(proc.return_type) if proc.return_type else "Object"
+                ret_n += 1
+                tmp_name = f"_exprOutRet{ret_n}"
+                eval_line = f"{indent}{ret_t} {tmp_name} = {expr};"
+                tail_line = f"{indent}return {tmp_name};"
+            elif kw == "throw":
+                ret_n += 1
+                tmp_name = f"_exprOutThrow{ret_n}"
+                eval_line = (f"{indent}java.lang.RuntimeException {tmp_name} = "
+                             f"(java.lang.RuntimeException) ({expr});")
+                tail_line = f"{indent}throw {tmp_name};"
+            else:
+                eval_line = tail_line = None
+            if eval_line is not None:
+                out[idx + offset:idx + offset + 1] = (
+                    pre + [eval_line] + post + [tail_line]
+                )
+                offset += len(pre) + len(post) + 1
+                continue
+        if re.match(r'^(return|throw)\b', stripped):
+            # Bare `return;`/`throw` or a return we cannot type — the method
+            # exits here, so a trailing write-back would be unreachable.
+            post = []
+        out[idx + offset:idx + offset] = pre
+        offset += len(pre)
+        out[idx + offset + 1:idx + offset + 1] = post
+        offset += len(post)
+    return out
+
+
+def _call_arg_spans(line: str, open_paren: int):
+    """Yield (start, end) spans of top-level comma-separated args inside the
+    parens starting at open_paren. Handles nested parens/brackets/strings and
+    skips /* */ and // comments — generated TODO comments contain commas that
+    must not split argument positions (#144 batch4b)."""
+    depth = 0
+    seg_start = open_paren + 1
+    i = open_paren
+    in_str = None
+    in_block_comment = False
+    while i < len(line):
+        c = line[i]
+        if in_block_comment:
+            if c == "*" and i + 1 < len(line) and line[i + 1] == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str:
+            if c == "\\":
+                i += 2
+                continue
+            if c == in_str:
+                in_str = None
+        elif c == "/" and i + 1 < len(line) and line[i + 1] == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        elif c == "/" and i + 1 < len(line) and line[i + 1] == "/":
+            # Line comment swallows the rest of the line — the closing paren
+            # (if any) is commented out, so no complete arg list exists.
+            return
+        elif c in "\"'":
+            in_str = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                if line[seg_start:i].strip():
+                    yield seg_start, i
+                return
+        elif c == "," and depth == 1:
+            yield seg_start, i
+            seg_start = i + 1
+        i += 1
+
+
+def _call_out_positions(recv: str, method: str, arg_count: int, proc: ProcedureInfo,
+                        all_packages: dict):
+    """Return ``(outs, types)`` for `recv.method(...)`, or None when the target
+    signature cannot be resolved. ``outs`` is the set of OUT/INOUT arg indices;
+    ``types[i]`` is the callee's inner java_type at an OUT position (None when
+    ambiguous or not OUT) — used for carrier inner-type mismatch detection
+    (#144 batch4b)."""
+    pkg = all_packages.get(proc.package) if all_packages else None
+    if pkg is None and all_packages and proc.package:
+        # Package keys may differ in case from proc.package (call sites
+        # compare .lower()) — fall back to a case-insensitive lookup.
+        for _k, _v in all_packages.items():
+            _kl = _k.lower()
+            if _kl == proc.package.lower() or _kl.endswith("." + proc.package.lower()) \
+                    or proc.package.lower().endswith("." + _kl):
+                pkg = _v
+                break
+    cands = []
+    if recv == "this":
+        if pkg:
+            _m = method.lower().replace("_", "")
+            cands = [p for p in pkg.procedures
+                     if p.proc_name.lower().replace("_", "") == _m]
+    elif recv.endswith("Mapper"):
+        # Mapper calls never carry OUT carriers — every position is IN.
+        return set(), [None] * arg_count
+    else:
+        # xxxService.method → resolve the target package via the proc's
+        # recorded cross-package service calls (#144).
+        pkg = None
+        for sc in getattr(proc, "service_calls", []) or []:
+            if (sc.service_name or "").lower() == recv.lower():
+                pkg = all_packages.get(sc.package_name) if all_packages else None
+                if pkg is None and all_packages and sc.package_name:
+                    for _k, _v in all_packages.items():
+                        if _k.lower() == sc.package_name.lower():
+                            pkg = _v
+                            break
+                break
+        if pkg:
+            _m = method.lower().replace("_", "")
+            cands = [p for p in pkg.procedures
+                     if p.proc_name.lower().replace("_", "") == _m]
+            if not cands:
+                return None
+        else:
+            return None
+    if not cands and recv == "this" and all_packages:
+        # Top-level/package-split procs can resolve `this.` calls to a proc
+        # stored under a different package key (e.g. functions vs procedures
+        # in one file) — mirror _find_target_proc's source_file fallback.
+        _m = method.lower().replace("_", "")
+        _hits = []
+        for _apk, _api in all_packages.items():
+            for _ap in (_api.procedures if hasattr(_api, "procedures") else []):
+                if _ap.proc_name.lower().replace("_", "") == _m:
+                    _hits.append(_ap)
+        if _hits:
+            same_file = [p for p in _hits if p.source_file == proc.source_file]
+            cands = same_file or _hits
+    if not cands:
+        # this.-call target not resolvable (helper stubs like instrb, or a
+        # package lookup miss): IN positions dominate — dereference carriers
+        # rather than leaving AtomicReference where String is expected (#144).
+        return set(), [None] * arg_count
+    # REFCURSOR OUT 形参不进 Java 签名（#144 batch5g）—— 位置对齐必须
+    # 基于"可见形参数"序列，否则跳过位之后的 OUT 下标整体偏移，
+    # 且 arg_count < len(parameters) 时 types[] 越界。
+    def _vis(tp_list):
+        return [tp for tp in tp_list
+                if not (tp.is_out and getattr(tp, "is_refcursor", False))]
+
+    # Prefer exact-arity match; otherwise union is unsafe → only use positions
+    # that are OUT in EVERY candidate.
+    exact = [p for p in cands
+             if sum(1 for x in _vis(p.parameters)) == arg_count]
+    pool = exact or cands
+    common = None
+    for p in pool:
+        outs = {i for i, tp in enumerate(_vis(p.parameters)) if tp.is_out}
+        common = outs if common is None else (common & outs)
+    common = {i for i in (common or set()) if i < arg_count}
+    types: list = [None] * arg_count
+    for i in common:
+        _ts = {_vis(p.parameters)[i].java_type for p in pool
+               if i < len(_vis(p.parameters))
+               and _vis(p.parameters)[i].is_out}
+        if len(_ts) == 1:
+            types[i] = next(iter(_ts))
+    return common, types
+
+
+def _fix_call_arg_carriers(line: str, var_java: str, proc: ProcedureInfo,
+                           all_packages: dict):
+    """Rewrite bare `var_java` occurrences inside `recv.method(args)` calls:
+    keep the AtomicReference carrier at OUT/INOUT positions, emit `.get()` at
+    IN positions. Non-call occurrences are left for the generic pass.
+
+    Returns ``(line, pre_lines, post_lines)`` — when the carrier's inner type
+    differs from the callee's OUT param type, a typed temp carrier is declared
+    before the call and written back after it (#144 batch4b)."""
+    if not all_packages or proc is None:
+        return line, [], []
+    out = line
+    # Inner type of this var's AtomicReference carrier (None when unknown).
+    carrier_inner = None
+    for _vn, _vt in (proc.local_vars or {}).items():
+        if snake_to_camel(_vn) == var_java:
+            carrier_inner = _carrier_inner(str(_vt))
+            if carrier_inner is not None:
+                break
+    pre_lines: list = []
+    post_lines: list = []
+    _call_prepost: list = []
+    # Process right-to-left so earlier offsets stay valid.
+    matches = list(re.finditer(r'\b((?:this|svc\w*|\w+Mapper|\w+Service)\.(\w+))\s*\(', out))
+    for m in reversed(matches):
+        recv, method = m.group(1).split(".", 1)
+        recv = recv.rsplit(".", 1)[-1] if "." in recv else recv
+        open_paren = m.end() - 1
+        spans = list(_call_arg_spans(out, open_paren))
+        if not spans:
+            continue
+        res = _call_out_positions(recv, method, len(spans), proc, all_packages)
+        if res is None:
+            continue
+        outs, types = res
+        # Rebuild args: for each position, rewrite bare var occurrences.
+        args = [out[s:e] for s, e in spans]
+        changed = False
+        for idx, arg in enumerate(args):
+            # Match the var whether or not it already carries `.get()` —
+            # OUT positions must STRIP a stray `.get()`, IN positions must
+            # ADD one to bare occurrences (#144).
+            if not re.search(rf'(?<![\w.]){re.escape(var_java)}\b', arg):
+                continue
+            if idx in outs:
+                target_inner = types[idx] if types else None
+                if (arg.strip() in (var_java, f"{var_java}.get()")
+                        and carrier_inner and target_inner
+                        and target_inner != carrier_inner):
+                    # Carrier inner ≠ callee OUT inner: transit a typed temp
+                    # carrier and write the result back into the var.
+                    tmp = _fresh_out_tmp(proc)
+                    _call_prepost.append((
+                        m.start(),
+                        [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = "
+                         f"new java.util.concurrent.atomic.AtomicReference<>("
+                         f"{_coerce_type(f'{var_java}.get()', carrier_inner, target_inner)});"],
+                        [f"{var_java}.set({_coerce_type(f'{tmp}.get()', target_inner, carrier_inner)});"],
+                    ))
+                    args[idx] = tmp
+                    changed = True
+                    continue
+                # OUT position: carrier — strip any stray .get() on the var.
+                new_arg = re.sub(rf'\b{re.escape(var_java)}\.get\(\)', var_java, arg)
+            else:
+                # IN position: dereference the carrier.
+                new_arg = re.sub(
+                    rf'(?<![\w.]){re.escape(var_java)}\b(?!\s*\.get\b)(?!\s*\()',
+                    f'{var_java}.get()', arg)
+            if new_arg != arg:
+                args[idx] = new_arg
+                changed = True
+        if not changed:
+            continue
+        close_paren = spans[-1][1]
+        new_call = ", ".join(args)
+        out = out[:open_paren + 1] + new_call + out[close_paren:]
+    for _, _pre, _post in sorted(_call_prepost, key=lambda t: t[0]):
+        pre_lines.extend(_pre)
+        post_lines.extend(_post)
+    return out, pre_lines, post_lines
+
+
+def _wrap_ar_local_assign(line: str, var_java: str, ar_type: str) -> str:
+    """Wrap a bare `var = expr;` (or `if/while (...) var = expr;`) RHS into
+    `new AtomicReference<>(...)` when the local was promoted to a carrier —
+    mirrors the Phase-2.5 assignment patch so lines emitted later by
+    _wrap_try_catch (exception handlers) get the same treatment (#144 batch4b).
+    """
+    m_ar = re.match(r'^AtomicReference<(.+)>$', (ar_type or "").strip())
+    if not m_ar:
+        return line
+    inner = m_ar.group(1)
+
+    def _wrap_rhs(rhs: str) -> str:
+        _r = rhs.strip()
+        if _r == "null":
+            return rhs
+        if "TODO: implement" in rhs:
+            return _todo_stub_typed(rhs, inner)
+        return _coerce_type(rhs, "Object", inner)
+
+    m_assign = re.match(rf'^(\s*){re.escape(var_java)} = (.*);\s*$', line)
+    m_cond = None
+    if not m_assign:
+        m_cond = re.match(rf'^(\s*(?:if|while)\s*\(.+?\)\s+){re.escape(var_java)} = (.*);\s*$', line)
+    if m_assign and not re.match(r'^new (java\.util\.concurrent\.atomic\.)?AtomicReference<>', m_assign.group(2).strip()):
+        rhs = m_assign.group(2)
+        if _inner_type_is_string(inner) and not rhs.strip().startswith('"') and rhs.strip() != 'null':
+            rhs = f'String.valueOf({rhs})'
+        return f'{m_assign.group(1)}{var_java} = new java.util.concurrent.atomic.AtomicReference<>({_wrap_rhs(rhs)});'
+    if m_cond and not re.match(r'^new (java\.util\.concurrent\.atomic\.)?AtomicReference<>', m_cond.group(2).strip()):
+        rhs = m_cond.group(2)
+        if _inner_type_is_string(inner) and not rhs.strip().startswith('"') and rhs.strip() != 'null':
+            rhs = f'String.valueOf({rhs})'
+        return f'{m_cond.group(1)}{var_java} = new java.util.concurrent.atomic.AtomicReference<>({_wrap_rhs(rhs)});'
+    return line
+
+
+def _rewrite_carrier_elem_get(line: str, var_java: str, inner: str | None = None) -> str:
+    """Rewrite indexed element reads `var.get(key)` on a promoted
+    AtomicReference carrier to `var.get().get(key)` — `AR.get(arg)` has no
+    such overload, so a bare `var.get(arg)` is always an element read, never
+    the unwrap (R2-P1). List-typed carriers additionally shift the PL/SQL
+    1-based index: `var.get().get((int)(key)-1)`. Balanced-paren scan so
+    nested args like `String.valueOf(j)` survive; idempotent (`get()` empty
+    arg is skipped, and the inserted `.get().get(` contains no `var.get(`
+    prefix to rematch)."""
+    prefix = f'{var_java}.get('
+    _is_list = inner is not None and re.match(
+        r'^(java\.util\.)?(List|ArrayList|LinkedList|Vector)<', inner.strip()) is not None
+    i = 0
+    while True:
+        j = line.find(prefix, i)
+        if j < 0:
+            break
+        # Same guards as the legacy regex: not `.var.get(` / `xvar.get(`.
+        if j > 0 and (line[j - 1] == '.' or line[j - 1].isalnum() or line[j - 1] == '_'):
+            i = j + len(prefix)
+            continue
+        k = j + len(prefix)
+        depth = 1
+        arg_start = k
+        while k < len(line) and depth:
+            c = line[k]
+            if c == '(':
+                depth += 1
+            elif c == ')':
+                depth -= 1
+            k += 1
+        if depth:
+            break
+        arg = line[arg_start:k - 1]
+        if not arg.strip():
+            # `var.get()` — the carrier unwrap, leave as-is.
+            i = k
+            continue
+        repl = (f'{var_java}.get().get({_to_int_cast_idx(arg, None)}-1)' if _is_list
+                else f'{var_java}.get().get({arg})')
+        line = line[:j] + repl + line[k:]
+        # Resume inside the rewritten arg so nested same-var reads are
+        # rewritten too.
+        i = j + len(f'{var_java}.get().get(')
+    return line
+
+
+def _fix_helper_valueof_line(line: str) -> str:
+    """`Klass.valueOf(<nullable helper>)` の種別不一致を `_toX` に修正:
+    `Integer.valueOf(_dMul(...))`（Double→int overload 無し＝コンパイル
+    エラー）や `BigDecimal.valueOf(_bdMul(...))`（BigDecimal overload 無し）
+    は `_toInteger`/`_toBigDecimal` 等の null 伝播 helper に載せ替える。
+    kind が一致する場合（`Double.valueOf(_dMul(...))` 等）はそのまま。"""
+    _KLASS_KIND = {"Integer": "Integer", "Long": "Long", "Double": "Double"}
+    for _m in re.finditer(r'(?:java\.math\.)?BigDecimal\.valueOf\(|(?:Integer|Long|Double)\.valueOf\(', line):
+        _start = _m.end()
+        _d = 1
+        _i = _start
+        _in_str = False
+        while _i < len(line) and _d > 0:
+            _ch = line[_i]
+            if _in_str:
+                if _ch == '"':
+                    _in_str = False
+            elif _ch == '"':
+                _in_str = True
+            elif _ch == "(":
+                _d += 1
+            elif _ch == ")":
+                _d -= 1
+            _i += 1
+        if _d != 0:
+            continue
+        _arg = line[_start:_i - 1]
+        _kind = _nullable_helper_result(_arg) or _tox_call_kind(_arg)
+        if _kind is None:
+            continue
+        _head = _m.group(0)
+        if _head.endswith("BigDecimal.valueOf("):
+            _repl = _arg if _kind == "java.math.BigDecimal" else f"_toBigDecimal({_arg})"
+        else:
+            _klass = _head.split(".")[0].split("math.")[-1]
+            _want = _KLASS_KIND[_klass]
+            _same = {"Double": "_toDouble", "Integer": "_toInteger",
+                     "Long": "_toLong", "java.math.BigDecimal": "_toBigDecimal"}.get(_kind)
+            _repl = (_arg if _same == f"_to{_want}" else f"_to{_want}({_arg})")
+        line = line[:_m.start()] + _repl + line[_i:]
+        return _fix_helper_valueof_line(line)
+    return line
+
+
+def _collapse_tox_unbox_line(line: str) -> str:
+    """行内の `_toX` 冗長 unbox 包みを畳む:
+    - `((Number) (_toX(...))).longValue()` 等の `(Number)` cast + `.xxxValue()`
+    - `_toX(...).longValue()` 等の直接 unbox
+    `_toX` は既に boxed —— これらは冗長で、helper の null 返却をそのまま
+    拆箱して NPE になる（R3）。accessor と helper kind が一致する場合のみ
+    畳む（`_tox_canonical` と同規約）。平衡括弧走査で文字列リテラルを跨がない。"""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    _tox_prefixes = ("_toLong(", "_toInteger(", "_toDouble(")
+
+    def _scan_close(pos: int) -> int:
+        """pos 文字目が '(' の括弧対の閉じ位置（見つからなければ -1）。"""
+        depth = 0
+        k = pos
+        in_str = False
+        while k < n:
+            ch = line[k]
+            if in_str:
+                if ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0:
+                    return k
+            k += 1
+        return -1
+
+    while True:
+        # 次の候補位置: `((Number)` または `_toX(` の早い方
+        j_num = line.find("((Number)", i)
+        j_tox = -1
+        for _p in _tox_prefixes:
+            _q = line.find(_p, i)
+            if _q >= 0 and (j_tox < 0 or _q < j_tox):
+                j_tox = _q
+        if j_num < 0 and j_tox < 0:
+            out.append(line[i:])
+            break
+        if j_tox >= 0 and (j_num < 0 or j_tox < j_num):
+            # `_toX(...)` 直接 unbox: 呼出の閉じ括弧の直後に `.YValue()`
+            if (j_tox > 0 and (line[j_tox - 1].isalnum() or line[j_tox - 1] in "_.")):
+                # `my_toLong(` 等の識別子内部 —— prefix 誤合を避けて進める
+                out.append(line[i:j_tox + 1])
+                i = j_tox + 1
+                continue
+            open_pos = line.find("(", j_tox)
+            k = _scan_close(open_pos)
+            if k < 0:
+                out.append(line[i:])
+                break
+            call = line[j_tox:k + 1]
+            macc = re.match(r'\s*\.\s*(long|int|double)Value\(\)', line[k + 1:])
+            # `(_toX(...)).YValue()` —— 呼出を包む外側括弧ごと畳む
+            macc_paren = (re.match(r'\s*\)\s*\.\s*(long|int|double)Value\(\)',
+                                   line[k + 1:])
+                          if j_tox > 0 and line[j_tox - 1] == '(' else None)
+            if (macc is not None
+                    and _tox_call_kind(call) == _TOX_ACC_KIND[macc.group(1)]):
+                out.append(line[i:j_tox])
+                out.append(call)
+                i = k + 1 + macc.end()
+            elif (macc_paren is not None
+                    and _tox_call_kind(call) == _TOX_ACC_KIND[macc_paren.group(1)]):
+                out.append(line[i:j_tox - 1])
+                out.append(call)
+                i = k + 1 + macc_paren.end()
+            else:
+                out.append(line[i:k + 1])
+                i = k + 1
+            continue
+        j = j_num
+        # `((Number)` の最初の '(' は j —— 外側ペアの閉じは深さ走査で取得
+        k = _scan_close(j)
+        if k < 0:
+            out.append(line[i:])
+            break
+        wrapper = line[j:k + 1]
+        macc = re.match(r'\s*\.\s*(long|int|double)Value\(\)', line[k + 1:])
+        inner = wrapper[len("((Number)"):-1].strip()
+        if (macc is not None
+                and _tox_call_kind(inner) == _TOX_ACC_KIND[macc.group(1)]):
+            out.append(line[i:j])
+            out.append(inner)
+            i = k + 1 + macc.end()
+        else:
+            # `((Number) (_toX(...)).YValue())` —— unbox が cast の内側にある
+            # 形。内側を _tox_canonical で畳んで wrapper を再構成する
+            # （`((Number) null)` は null-safe で NPE しない）。
+            inner_c = _tox_canonical(inner)
+            if inner_c != inner:
+                out.append(line[i:j])
+                out.append(f"((Number) {inner_c})")
+            else:
+                out.append(line[i:k + 1])
+            i = k + 1
+    return "".join(out)
+
+
 def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = False,
-                              proc: ProcedureInfo = None, all_packages: dict = None) -> str:
+                              proc: ProcedureInfo = None, all_packages: dict = None) -> list:
+    """Return the rewritten line(s): ``[pre..., line, post...]``. Pre/post
+    carry any temp-carrier declarations/writebacks emitted by
+    `_fix_call_arg_carriers` for OUT inner-type mismatches (#144 batch4b)."""
     import re
+    _indent = line[:len(line) - len(line.lstrip())]
+    _pre_lines: list = []
+    _post_lines: list = []
     # Remove .get() from promoted vars passed as OUT args to method/mapper calls
     if f'{var_java}.get()' in line and (re.search(rf'\bthis\.\w+\(', line) or 'Mapper.' in line):
         line = line.replace(f'{var_java}.get()', var_java)
+    # Position-aware carrier handling inside call argument lists (#144):
+    # a promoted var is a carrier ONLY at OUT/INOUT target positions; at IN
+    # positions it must be dereferenced. Runs after the blanket strip so the
+    # per-position decision wins. The old blanket `this.`/`Mapper.` skip left
+    # carriers in IN positions (compile errors).
+    if proc is not None:
+        line, _pre_lines, _post_lines = _fix_call_arg_carriers(line, var_java, proc, all_packages)
+    # Null-guard dereferenced promoted refs in numeric coercion: a cross-service
+    # OUT ref left unset (e.g. by a mock) would NPE on .longValue()/.intValue().
+    # 必须在 patterns_to_skip 之前 —— `this.f(..., vX.get() ...)` 调用行整体
+    # 被 skip，但其中 `((Number) (vX.get())).longValue()` 实参仍需兜底
+    # （#144 batch7：RptAddedFuncStandstill vLastPrice 族）。
+    _vget = f'{var_java}.get()'
+    if f"({_vget} == null ? null" not in line:
+        for _accessor in ("longValue", "intValue", "doubleValue"):
+            _guarded = f"({_vget} == null ? null : ((Number) ({_vget})).{_accessor}())"
+            line = line.replace(f"((Number) ({_vget})).{_accessor}()", _guarded)
+            line = line.replace(f"((Number) {_vget}).{_accessor}()", _guarded)
+    # R3: 裸 `var.longValue()/.intValue()/.doubleValue()` —— 分析期
+    # `_coerce_type` 裸標識子分岐が `.longValue()` を発射し、後段の `.get()`
+    # 補丁で载体解包 `var.get().longValue()` になる。null → NPE なので
+    # `_toX` helper へ（null→null で boxed 伝播）。`.get()` を明示して
+    # おくことで後段補題の二重適用を防ぎ、skip 行（呼出実引数）でも
+    # IN 読みとして正しい。`var.get().XValue()` 形（_fix_call_arg_carriers
+    # 等で .get() が先行付与済み）も同じく処理する。
+    for _vn_, _hlp in (("longValue", "_toLong"),
+                       ("intValue", "_toInteger"),
+                       ("doubleValue", "_toDouble")):
+        line = line.replace(f"{_vget}.{_vn_}()", f"{_hlp}({_vget})")
+        line = re.sub(rf'(?<![\w$.]){re.escape(var_java)}\.{_vn_}\(\)',
+                      f'{_hlp}({var_java}.get())', line)
+    # 上記置換で `((Number) _toX(var.get())).longValue()` の冗長包みが残る
+    # —— `.set()` 等の boxed 受け皿では null 伝播させたいので畳む。
+    line = _collapse_tox_unbox_line(line)
+    line = _fix_helper_valueof_line(line)
+    # R2-P1: 带参元素读 `var.get(key)` 重写必须在 patterns_to_skip 早退之前——
+    # 调用行（this./Service./Mapper. 实参内的 String.valueOf(var.get(k)) 读）
+    # 会命中 skip 而跳过解包，AR.get(arg) 无此重载 → 编译错误。AR.get()
+    # 无参解包不受影响（带参 get 在载体上永远非法，重写恒安全）。
+    _promoted_inner = None
+    if proc is not None:
+        for _vn, _vt in (proc.local_vars or {}).items():
+            if snake_to_camel(_vn) == var_java:
+                _vt_s = str(_vt).strip()
+                _promoted_inner = _carrier_inner(_vt_s)
+                if _promoted_inner is None and re.match(
+                        r'^(java\.util\.)?(Map|List|Set|HashMap|ArrayList|HashSet|LinkedHashMap)<', _vt_s):
+                    _promoted_inner = _vt_s
+                break
+    line = _rewrite_carrier_elem_get(line, var_java, _promoted_inner)
     patterns_to_skip = [
         rf'\b{re.escape(var_java)}\s*=',
         rf'\b{re.escape(var_java)}\.set\s*\(',
         rf'this\.\w+\(.*\b{re.escape(var_java)}\b',
         rf'\w+Mapper\.\w+\(.*\b{re.escape(var_java)}\b',
+        rf'\w+Service\.\w+\(.*\b{re.escape(var_java)}\b',
+        rf'svc\w*\.\w+\(.*\b{re.escape(var_java)}\b',
     ]
     for pat in patterns_to_skip:
         if re.search(pat, line):
-            return line
+            return [_indent + l for l in _pre_lines] + [line] + [_indent + l for l in _post_lines]
     line = re.sub(
-        rf'(?<!\.)(?<!\w){re.escape(var_java)}\b(?!\s*=)(?!\s*\.set)(?!\s*\()',
+        rf'(?<!\.)(?<!\w){re.escape(var_java)}\b(?!\s*=)(?!\s*\.set)(?!\s*\.get\b)(?!\s*\()',
         f'{var_java}.get()',
         line,
     )
-    # Null-guard dereferenced promoted refs in numeric coercion: a cross-service
-    # OUT ref left unset (e.g. by a mock) would NPE on .longValue()/.intValue().
-    _vget = f'{var_java}.get()'
-    for _accessor in ("longValue", "intValue", "doubleValue"):
-        _guarded = f"({_vget} == null ? null : ((Number) ({_vget})).{_accessor}())"
-        line = line.replace(f"((Number) ({_vget})).{_accessor}()", _guarded)
-        line = line.replace(f"((Number) {_vget}).{_accessor}()", _guarded)
+    # #144 batch5: 分析期发射的 BigDecimal 算术/比较实参在 OUT 提升前已定型
+    # （`_bd_operand` 看到的是提升前类型），补丁补 `.get()` 后形如
+    # `bd.subtract(vX.get())` —— 载体内层非 BigDecimal 时实参类型错误，
+    # 统一经 String 回箱。
+    if proc is not None:
+        _ci = None
+        for _vn, _vt in (proc.local_vars or {}).items():
+            if snake_to_camel(_vn) == var_java:
+                _ci = _carrier_inner(str(_vt))
+                break
+        if _ci is not None and "BigDecimal" not in _ci:
+            _vg = f'{var_java}.get()'
+            # 接收者形态 `var.get().add(|subtract(|multiply(|divide(|setScale(|
+            # negate(|compareTo(` —— 分析期按 BigDecimal 局部类型发射方法链，
+            # OUT 提升后 `.get()` 得 Long 无这些方法；经 String 回箱成
+            # BigDecimal 再续链（#144 batch5：DepositSave/RptAddedFunc）。
+            # R3: `String.valueOf(null)`→"null"→NFE。算術/compareTo 消費点は
+            # null→0 を明示（兄弟 `: 0L` 規約と同じ）。`_toBigDecimal` は
+            # helper 未出力でも body 走査で自動補完される。
+            _bd_rebox = (f'java.util.Objects.requireNonNullElse(_toBigDecimal({_vg}), '
+                         f'java.math.BigDecimal.ZERO)')
+            line = re.sub(
+                rf'\b{re.escape(_vg)}\s*\.(add|subtract|multiply|divide|setScale'
+                rf'|negate|remainder|compareTo|abs|movePointLeft|movePointRight)\(',
+                lambda m: f'{_bd_rebox}.{m.group(1)}(',
+                line,
+            )
+            # 括号包裹形态 `(var.get()).setScale(` —— 分析期发射的
+            # `((Number) (var.get())).longValue()` 套层会在 `.get()` 与
+            # 方法名之间插入 `)`（#144 batch5f：RptAddedFuncStandstill）。
+            line = re.sub(
+                rf'\(\s*{re.escape(_vg)}\s*\)\s*\.(add|subtract|multiply|divide'
+                rf'|setScale|negate|remainder|compareTo|abs'
+                rf'|movePointLeft|movePointRight)\(',
+                lambda m: f'{_bd_rebox}.{m.group(1)}(',
+                line,
+            )
+            line = re.sub(
+                rf'\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*'
+                + re.escape(_vg) + r'\s*\)',
+                lambda m: f'.{m.group(1)}({_bd_rebox})',
+                line,
+            )
     if proc is not None and all_packages:
         line = _strip_get_for_cross_pkg_out_args(line, var_java, proc, all_packages)
     if string_inner:
         _vget = f'{var_java}.get()'
-        line = line.replace(f'((Number) ({_vget})).doubleValue()', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = line.replace(f'((Number) {_vget}).doubleValue()', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = line.replace(f'((Number) ({_vget}))', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = line.replace(f'((Number) {_vget})', f'Double.parseDouble(String.valueOf({_vget}))')
-        line = re.sub(rf'(?<![\w.)]){re.escape(_vget)}\s*([*/+\-])', rf'Double.parseDouble(String.valueOf({_vget})) \1', line)
-        line = re.sub(rf'([*/+\-])\s*{re.escape(_vget)}', rf'\1 Double.parseDouble(String.valueOf({_vget}))', line)
-    return line
+        line = line.replace(f'((Number) ({_vget})).doubleValue()', f'_toDouble({_vget})')
+        line = line.replace(f'((Number) {_vget}).doubleValue()', f'_toDouble({_vget})')
+        line = line.replace(f'((Number) ({_vget}))', f'_toDouble({_vget})')
+        line = line.replace(f'((Number) {_vget})', f'_toDouble({_vget})')
+        # `+` 可能是字符串拼接而非算术 —— 行内含字符串字面量时跳过，
+        # 否则 "err:" + var.get() 会被错包成 _toDouble（语义+helper 缺失双杀）。
+        _has_str_lit = '"' in line
+
+        def _wrap_pre(m):
+            if m.group(1) == '+' and _has_str_lit:
+                return m.group(0)
+            return f'_toDouble({_vget}) {m.group(1)}'
+
+        def _wrap_post(m):
+            if m.group(1) == '+' and _has_str_lit:
+                return m.group(0)
+            return f'{m.group(1)} _toDouble({_vget})'
+
+        line = re.sub(rf'(?<![\w.)]){re.escape(_vget)}\s*([*/+\-])', _wrap_pre, line)
+        line = re.sub(rf'([*/+\-])\s*{re.escape(_vget)}', _wrap_post, line)
+    # R2-P5: `_bd*` helper 実引数は BigDecimal 必須 —— carrier 内層が
+    # BigDecimal 以外（Long 等、宣言型の推論と昇格内層がずれる場合を含む）
+    # のとき `_toBigDecimal` で null 伝播変換する。内層型はここで確定済み。
+    if proc is not None and re.search(r'_bd(?:Add|Sub|Mul|Div)\(', line):
+        _inner_bd = None
+        for _vn, _vt in (proc.local_vars or {}).items():
+            if snake_to_camel(_vn) == var_java:
+                _inner_bd = _carrier_inner(str(_vt))
+                break
+        if _inner_bd is not None and "BigDecimal" not in _inner_bd:
+            def _bd_body_fix(body: str) -> str:
+                body = re.sub(rf'(?<!_toBigDecimal\()\b{re.escape(var_java)}\.get\(\)',
+                              f'_toBigDecimal({var_java}.get())', body)
+                body = re.sub(rf'(?<!_toBigDecimal\()(?<![\w.]){re.escape(var_java)}(?!\s*[.(])',
+                              f'_toBigDecimal({var_java}.get())', body)
+                return body
+            # 平衡括弧スキャン —— `_bd*` 呼出の引数部だけを対象にする
+            # （2 段以上のネストした `_toBigDecimal(...)` 実引数も安全）。
+            _out = []
+            _pos = 0
+            for _bm in re.finditer(r'_bd(?:Add|Sub|Mul|Div)\(', line):
+                # 入れ子の `_bd*` 呼出は外側スパンの body 修正で既に処理済み
+                # —— 消費済み範囲内のマッチは捨てる（負 index 化による破壊防止）。
+                if _bm.start() < _pos:
+                    continue
+                _start = _bm.end()
+                _d = 1
+                _i = _start
+                while _i < len(line) and _d > 0:
+                    if line[_i] == "(":
+                        _d += 1
+                    elif line[_i] == ")":
+                        _d -= 1
+                    _i += 1
+                if _d != 0:
+                    continue
+                _out.append(line[_pos:_start])
+                _out.append(_bd_body_fix(line[_start:_i - 1]))
+                _pos = _i - 1
+            if _out:
+                _out.append(line[_pos:])
+                line = "".join(_out)
+    return [_indent + l for l in _pre_lines] + [line] + [_indent + l for l in _post_lines]
 
 
 def _extract_var_name(expr) -> str:
@@ -2345,6 +4027,28 @@ def _extract_var_name(expr) -> str:
             parts = val if isinstance(val, list) else [val]
             return parts[-1] if parts else ""
     return ""
+
+
+def _scan_expr_for_out_calls(node, proc, all_packages, local_var_names, promotions):
+    """Recursively find every FunctionCall/ProcedureCall node anywhere in an
+    expression AST (If/While conditions, Return expressions, BinaryOp
+    operands, nested call arguments, ...) and run the OUT-promotion check.
+    R1-P3 (gh_comment 4731279902): the statement-level walker only inspected
+    direct ProcedureCall/Perform/Assignment-FunctionCall shapes, so a call
+    buried in a condition left its OUT local unpromoted → the generated
+    call passed a plain value where an AtomicReference was required."""
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if key in ("FunctionCall", "ProcedureCall") and isinstance(val, dict):
+                args = val.get("args") or val.get("arguments") or []
+                _check_call_out_promotions(
+                    {"name": val.get("name", []), "arguments": args},
+                    proc, all_packages, local_var_names, promotions,
+                )
+            _scan_expr_for_out_calls(val, proc, all_packages, local_var_names, promotions)
+    elif isinstance(node, list):
+        for item in node:
+            _scan_expr_for_out_calls(item, proc, all_packages, local_var_names, promotions)
 
 
 def _walk_stmts_for_out_promotions(stmts, proc, all_packages, local_var_names, promotions):
@@ -2374,6 +4078,7 @@ def _walk_stmts_for_out_promotions(stmts, proc, all_packages, local_var_names, p
                         proc, all_packages, local_var_names, promotions,
                     )
             _recurse_stmt_for_out_promotions(stmt_data, proc, all_packages, local_var_names, promotions)
+            _scan_expr_for_out_calls(stmt_data, proc, all_packages, local_var_names, promotions)
 
 
 def _recurse_stmt_for_out_promotions(data, proc, all_packages, local_var_names, promotions):
@@ -2605,7 +4310,8 @@ def analyze_procedure(proc: ProcedureInfo, all_packages: dict):
                 default_ast = decl_data.get("default")
                 if default_ast is not None:
                     try:
-                        default_java = _expr_to_java(default_ast, proc)
+                        _decl_bool = (_carrier_inner(java_type) or java_type) in ("Boolean", "boolean")
+                        default_java = _expr_to_java(default_ast, proc, _bool_value=_decl_bool)
                         if java_type.startswith("java.util.List<"):
                             if default_java in ('"{}"', "'{}'"):
                                 default_java = "new java.util.ArrayList<>()"
@@ -2617,6 +4323,14 @@ def analyze_procedure(proc: ProcedureInfo, all_packages: dict):
                         default_inferred = _infer_expr_type(default_ast, proc)
                         if _needs_coercion(default_inferred, java_type):
                             default_java = _coerce_type(default_java, default_inferred, java_type)
+                        # R2-P5: `_d*`/`_bd*` helper results are nullable boxed —
+                        # coerce to the declared type even when the SQL-level
+                        # inferred type already "matches" (Double→Integer etc.).
+                        _nhk_d = _nullable_helper_result(default_java)
+                        if _nhk_d is not None and java_type not in ("Object", "void"):
+                            default_java = (default_java if (_nhk_d == "String" and java_type == "String")
+                                            else (f"_strOrNull({default_java})" if java_type == "String"
+                                                  else _coerce_type(default_java, _nhk_d, java_type)))
                         proc.local_var_defaults[var_name] = default_java
                     except Exception:
                         pass
@@ -2719,6 +4433,13 @@ def analyze_procedure(proc: ProcedureInfo, all_packages: dict):
             _UDF_RETURN_TYPES[(proc.proc_name.lower(), len(proc.parameters))] = "String"
             _record_todo("RETURN_TYPE_RECONCILE", proc,
                          f"return 类型由 {declared} 纠正为 String（body 仅返回 String）")
+
+    # #144 batch5g：mapper 调用实参与接口签名对齐（arity 不一致时按
+    # DmlStatement 重建实参列表 —— 签名构建口径为准）。
+    try:
+        _reconcile_mapper_call_args(proc)
+    except Exception:
+        pass
 
 
 def _inject_inline_comments(proc: ProcedureInfo, checkpoints: list):
@@ -3094,7 +4815,8 @@ def _process_statement(stmt: dict, proc: ProcedureInfo, all_packages: dict, dml_
                         default_ast = decl_data.get("default")
                         if default_ast is not None:
                             try:
-                                default_java = _expr_to_java(default_ast, proc)
+                                _decl_bool = (_carrier_inner(java_type) or java_type) in ("Boolean", "boolean")
+                                default_java = _expr_to_java(default_ast, proc, _bool_value=_decl_bool)
                                 if java_type.startswith("java.util.List<"):
                                     if default_java in ('"{}"', "'{}'"):
                                         default_java = "new java.util.ArrayList<>()"
@@ -3105,6 +4827,11 @@ def _process_statement(stmt: dict, proc: ProcedureInfo, all_packages: dict, dml_
                                 default_inferred = _infer_expr_type(default_ast, proc)
                                 if _needs_coercion(default_inferred, java_type):
                                     default_java = _coerce_type(default_java, default_inferred, java_type)
+                                _nhk_d = _nullable_helper_result(default_java)
+                                if _nhk_d is not None and java_type not in ("Object", "void"):
+                                    default_java = (default_java if (_nhk_d == "String" and java_type == "String")
+                                                    else (f"_strOrNull({default_java})" if java_type == "String"
+                                                          else _coerce_type(default_java, _nhk_d, java_type)))
                                 proc.local_var_defaults[var_name] = default_java
                             except Exception:
                                 pass
@@ -3172,7 +4899,10 @@ def _process_statement(stmt: dict, proc: ProcedureInfo, all_packages: dict, dml_
             if proc.is_autonomous:
                 proc.java_logic_lines.append("// ROLLBACK — auto-rolled-back by @Transactional(propagation = REQUIRES_NEW) on exception")
             else:
-                proc.java_logic_lines.append("try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (NoTransactionException e) { /* no active transaction */ }")
+                # Unique catch var (#144): a hardcoded `e` collides with an
+                # enclosing `catch (Exception e)` — Java forbids redeclaring
+                # a local in an overlapping scope.
+                proc.java_logic_lines.append(f"try {{ TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); }} catch (NoTransactionException {_next_catch_var(proc)}) {{ /* no active transaction */ }}")
                 proc.imports.add("import org.springframework.transaction.NoTransactionException;")
                 proc.imports.add("import org.springframework.transaction.interceptor.TransactionAspectSupport;")
         elif stmt_type == "ProcedureCall":
@@ -3800,6 +5530,10 @@ def _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml
                         proc.local_vars[variable] = "Integer"
                     low = _expr_to_java(range_data.get("low", {"Literal": {"Integer": 0}}), proc, all_packages=all_packages)
                     high = _expr_to_java(range_data.get("high", {"Literal": {"Integer": 0}}), proc, all_packages=all_packages)
+                    # #144: same int coercion as the non-goto path — a Map.get()
+                    # bound emitted raw gives `int <= Object` operand errors.
+                    low = _coerce_for_int(low)
+                    high = _coerce_for_int(high)
                     reverse = range_data.get("reverse", False)
                     if reverse:
                         proc.java_logic_lines.append(f"for ({var_java} = {high}; {var_java} >= {low}; {var_java}--) {{")
@@ -4195,6 +5929,11 @@ def _dml_method_name(dml_type: str, proc_name: str, counter: dict, semantic_key:
     # Issue #35: Use semantic key (target table + operation) for naming.
     # This produces names like "selectOrderByStatus" instead of "selectProcX_2".
     if semantic_key:
+        # #144 batch8: Oracle 非引号标识符大小写不敏感 —— `swh_all_kind` 与
+        # `SWH_ALL_KIND` 是同一表，语义键必须归一，否则两套计数器产出同名
+        # method_id（BigfundMapper.selectSwhAllKind ×2 → MyBatis XML 重复
+        # statement id，ApplicationContext 起不来，353 IT 全挂）。
+        semantic_key = semantic_key.lower()
         # Use (dml_type, semantic_key) as counter key for deduplication
         composite_key = f"{dml_type}_{semantic_key}"
         n = counter.get(composite_key, 0)
@@ -4875,7 +6614,11 @@ def _process_if(if_data: dict, proc: ProcedureInfo, all_packages: dict, dml_coun
 def _process_return(return_data: dict, proc: ProcedureInfo, all_packages: dict = None):
     expr = return_data.get("expression")
     if expr:
-        java_expr = _expr_to_java(expr, proc, all_packages=all_packages)
+        # R2-P6: BOOLEAN 返回值需要保留 SQL UNKNOWN → Java null。
+        _ret_bool = (proc.is_function and proc.return_type
+                     and sql_type_to_java(proc.return_type) in ("Boolean", "boolean"))
+        java_expr = _expr_to_java(expr, proc, all_packages=all_packages,
+                                  _bool_value=bool(_ret_bool))
         _et = _infer_expr_type(expr, proc)
         proc._raw_return_types.append(_et)
         if proc.is_function and proc.return_type:
@@ -4890,7 +6633,15 @@ def _process_return(return_data: dict, proc: ProcedureInfo, all_packages: dict =
                     pass
             if re.search(r'\*/\s*null$', java_expr) and ret_java not in ("Object", "void", ""):
                 java_expr = _type_default(ret_java)
-            if _needs_coercion(_et, ret_java):
+            # 修复（#verify16）：裸 int 字面量 return 到 Long 函数 —— int 无法
+            # 自动加宽为 Long（实测 `return 0;` 编译报 int→Long）。
+            if ret_java in ("Long", "long") and re.fullmatch(r"-?\d+", java_expr.strip()):
+                java_expr = f"{java_expr.strip()}L"
+            # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — the
+            # inferred type may equal ret_java yet the runtime type differs
+            # (Double vs Long), so force the `_toX` reroute.
+            if (_needs_coercion(_et, ret_java)
+                    or _nullable_helper_result(java_expr) is not None):
                 java_expr = _coerce_type(java_expr, _et, ret_java)
         proc.java_logic_lines.append(f"return {java_expr};")
     elif getattr(proc, '_setof_accumulate', False):
@@ -4927,6 +6678,24 @@ def _is_long_expr(expr: str) -> bool:
 
 def _is_bare_int_literal(expr: str) -> bool:
     return bool(re.match(r'^-?\d+$', expr.strip()))
+
+
+def _bare_var_decl_type(expr: str, proc) -> str:
+    """裸标识符表达式的声明 Java 类型（local_vars/parameters，camel 对齐）。"""
+    m = re.match(r'^(\w+)$', expr.strip())
+    if not m or proc is None:
+        return ""
+    vn = m.group(1)
+    t = str((proc.local_vars or {}).get(vn, "") or "")
+    if t:
+        return t
+    for vn2, vt in (proc.local_vars or {}).items():
+        if snake_to_camel(vn2) == vn:
+            return str(vt)
+    for p in proc.parameters:
+        if p.java_name == vn or p.name == vn:
+            return str(p.java_type)
+    return ""
 
 
 def _is_bare_long_literal(expr: str) -> bool:
@@ -4966,7 +6735,16 @@ def _is_primitive_producing(expr: str) -> bool:
         return True
     if re.search(r'\s[+\-]\s', s_no_strings) and re.search(r'(\.(doubleValue|longValue|intValue|floatValue|getTime)\(\)|parse(Double|Long|Int|Float)\(|\(\(Number\)|Math\.|' + _PRIMITIVE_METHOD_RE + r')', s_no_strings):
         return True
+    # #144 batch5: _PRIMITIVE_METHOD_RE 的 `\([^()]*\)` 匹配不到嵌套实参
+    # （indexOf(String.valueOf(x.get(...)))），改用方法名级宽松判定。
+    if re.search(
+            r'\.(indexOf|lastIndexOf|size|length|intValue|longValue|doubleValue'
+            r'|floatValue|compareTo|compareToIgnoreCase|hashCode|charAt'
+            r'|codePointAt|ordinal|getTime|getId|getIndex|getCount|getLength'
+            r'|currentTimeMillis|nanoTime)\s*\(', s_no_strings):
+        return True
     return False
+
 
 
 def _next_catch_var(proc) -> str:
@@ -4975,10 +6753,52 @@ def _next_catch_var(proc) -> str:
     return "e" if n == 0 else f"e{n + 1}"
 
 
+def _paren_cast_operand(expr: str) -> str:
+    """Parenthesize expr when used as a cast operand and it contains
+    top-level operators. `((Number) pN * 2)` binds the cast to `pN` only —
+    `Number * int` is a compile error (#144 r1 R1-P1). Atomic operands
+    (vars, calls, literals, already-parenthesized exprs) pass through
+    unchanged so existing output stays byte-identical."""
+    e = expr.strip()
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in e:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and ch in "+-*/%<>=!&|^?:,":
+            return f"({expr})"
+    return expr
+
+
 def _safe_map_cast(var_type: str, expr: str) -> str:
     # A bare `.get()` result (AtomicReference/Map) may be null — guard before
     # dereferencing so cross-service OUT refs left unset by mocks don't NPE.
     _bare_get = re.match(r'^[\w.]+\.get\(\)$', expr.strip())
+    # R3: `_toX(...)` results are boxed-nullable — pass through (or re-wrap
+    # via the target-kind helper) instead of emitting `((Number) _toX(...)).Y()`
+    # which NPEs on null. Single evaluation, null propagates.
+    # `((Number)(_toX(...))).Y()` 冗長包みも先に畳む（同じ NPE 族）。
+    expr = _tox_canonical(expr)
+    _tk = _tox_call_kind(expr)
+    if _tk is not None:
+        _want = {"Long": "Long", "Integer": "Integer", "int": "Integer",
+                 "long": "Long", "Double": "Double", "double": "Double",
+                 "java.math.BigDecimal": "BigDecimal"}.get(var_type)
+        if _want is not None:
+            return expr if _tk == _want else f"_to{_want}({expr})"
     if _is_primitive_producing(expr):
         if var_type == "Long":
             if _bare_get:
@@ -4998,18 +6818,18 @@ def _safe_map_cast(var_type: str, expr: str) -> str:
     if var_type == "Long":
         return f"({expr} != null ? ({expr} instanceof Number ? ((Number) ({expr})).longValue() : Long.parseLong(String.valueOf({expr}))) : 0L)"
     if var_type in ("Integer", "int"):
-        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {expr}).intValue() : Integer.parseInt(String.valueOf({expr}))) : 0)"
+        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {_paren_cast_operand(expr)}).intValue() : Integer.parseInt(String.valueOf({expr}))) : 0)"
     if var_type == "Double":
-        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {expr}).doubleValue() : Double.parseDouble(String.valueOf({expr}))) : 0.0d)"
+        return f"({expr} != null ? ({expr} instanceof Number ? ((Number) {_paren_cast_operand(expr)}).doubleValue() : Double.parseDouble(String.valueOf({expr}))) : 0.0d)"
     if var_type == "String":
         return f"({expr} != null ? String.valueOf({expr}) : \"\")"
     if "BigDecimal" in var_type:
-        return f"({expr} != null ? ({expr} instanceof java.math.BigDecimal ? (java.math.BigDecimal) {expr} : new java.math.BigDecimal(String.valueOf({expr}))) : java.math.BigDecimal.ZERO)"
+        return f"({expr} != null ? ({expr} instanceof java.math.BigDecimal ? (java.math.BigDecimal) {_paren_cast_operand(expr)} : new java.math.BigDecimal(String.valueOf({expr}))) : java.math.BigDecimal.ZERO)"
     if var_type == "java.sql.Date":
-        return f"({expr} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {expr}).getTime()) : (java.sql.Date) {expr})"
+        return f"({expr} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {_paren_cast_operand(expr)}).getTime()) : (java.sql.Date) {_paren_cast_operand(expr)})"
     if var_type == "Boolean" or var_type == "boolean":
-        return f"(Boolean) {expr}"
-    return f"({var_type}) {expr}"
+        return f"(Boolean) {_paren_cast_operand(expr)}"
+    return f"({var_type}) {_paren_cast_operand(expr)}"
 
 
 def _emit_row_decl(proc: ProcedureInfo, mapper_expr: str, indent: str = ""):
@@ -5027,6 +6847,10 @@ def _emit_dml_with_rowcount(proc: ProcedureInfo, mapper_expr: str, indent: str =
 
 def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
     out_param_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out}
+    # REFCURSOR OUT params are dropped from the signature; writes land on the
+    # `{name}Result` list variable instead of a carrier `.set()`.
+    refcursor_out_names = {snake_to_camel(p.name) for p in proc.parameters
+                           if p.is_out and p.is_refcursor}
     out_string_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out and p.java_type == "String"}
     out_long_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out and p.java_type == "Long"}
     out_integer_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out and p.java_type == "Integer"}
@@ -5065,8 +6889,17 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
                     has_bd_term = True
                     break
         if not has_bd_term:
-            expr_clean = re.sub(r'\b(\d+\.\d+)d\b', r'\1', expr)
-            expr = f"java.math.BigDecimal.valueOf({expr_clean})"
+            # R2-P5: `_bd*` は既に BigDecimal（`valueOf(BigDecimal)` は
+            # 不正）、`_d*`/`_toX` は boxed 可空 —— `valueOf` で剥がすと
+            # NPE/型不一致になるため `_toBigDecimal` で null 安全に変換。
+            _nhk_bd = _nullable_helper_result(expr)
+            if _expr_top_is_bd(expr) or _nhk_bd == "java.math.BigDecimal":
+                pass
+            elif _nhk_bd is not None:
+                expr = f"_toBigDecimal({expr})"
+            else:
+                expr_clean = re.sub(r'\b(\d+\.\d+)d\b', r'\1', expr)
+                expr = f"java.math.BigDecimal.valueOf({expr_clean})"
 
     # Handle composite type field write: target is __MAP_PUT__var__key
     if target.startswith("__MAP_PUT__"):
@@ -5076,25 +6909,62 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
             proc.java_logic_lines.append(f"{var_java}.put(\"{field_key}\", {expr});")
         else:
             proc.java_logic_lines.append(f"{var_java}.put(\"{field_key}\", {expr});")
+    elif target in refcursor_out_names:
+        proc.java_logic_lines.append(f"{target}Result = {expr};")
     elif target in out_param_names:
-        if target in out_string_names and not _is_string_expr(expr):
+        # Bare-null exprs (unconvertible RHS) must stay null — wrapping them
+        # in ((Number) null).longValue() NPEs at runtime (#144 batch8).
+        expr = _tox_canonical(expr)
+        _bn = re.match(r'((?:/\*[^*]*\*/\s*)*)null\s*$', expr.strip())
+        _nhk_out = _nullable_helper_result(expr)
+        if _bn:
+            expr = (_bn.group(1) + 'null').strip()
+        elif _nhk_out is not None and target in out_long_names:
+            # R2-P5: `_d*`/`_bd*` 結果は null 伝播 —— `_toLong` で受ける
+            # （`((Number) _dAdd(..)).longValue()` は null で NPE）。
+            expr = f"_toLong({expr})"
+        elif _nhk_out is not None and target in out_integer_names:
+            expr = f"_toInteger({expr})"
+        elif _nhk_out is not None and target in out_bigdecimal_names:
+            expr = (expr if _nhk_out == "java.math.BigDecimal"
+                    else f"_toBigDecimal({expr})")
+        elif _nhk_out is not None and target in out_string_names:
+            expr = f"_strOrNull({expr})"
+        elif target in out_string_names and not _is_string_expr(expr):
             expr = f"String.valueOf({expr})"
         elif target in out_long_names and _is_string_expr(expr) and not _is_long_expr(expr):
             expr = f"Long.valueOf({expr})"
         elif target in out_long_names and _is_bare_int_literal(expr):
             expr = f"Long.valueOf({expr})"
         elif target in out_long_names and not _is_long_expr(expr):
-            if re.match(r'^[\w.]+\.get\(\)$', expr.strip()):
-                expr = f"({expr} == null ? null : ((Number) {expr}).longValue())"
+            # #144 batch5f: 裸 String 变量（cFailResult 等）—— `(Number) String`
+            # 强转不合法，走 Long.valueOf(String) 重载。
+            if _bare_var_decl_type(expr, proc) == "String":
+                expr = f"Long.valueOf({expr})"
+            elif re.match(r'^[\w.]+\.get\(\)$', expr.strip()):
+                expr = f"({expr} == null ? null : ((Number) {_paren_cast_operand(expr)}).longValue())"
+            elif _tox_call_kind(expr) is not None:
+                # R3: `_toX` 结果已是装箱可空值 —— `.set(Long)` 直接收，
+                # null 即 SQL NULL 传播；异类经 `_toLong` 重包（单次求值）。
+                if _tox_call_kind(expr) != "Long":
+                    expr = f"_toLong({expr})"
             else:
-                expr = f"((Number) {expr}).longValue()"
+                expr = f"((Number) {_paren_cast_operand(expr)}).longValue()"
         elif target in out_integer_names:
             if _is_bare_int_literal(expr):
                 expr = f"Integer.valueOf({expr})"
+            elif _tox_call_kind(expr) is not None:
+                # R3: 同上 —— Integer OUT 参数收装箱可空值，null 传播。
+                if _tox_call_kind(expr) != "Integer":
+                    expr = f"_toInteger({expr})"
             elif ".intValue()" not in expr and "_row.get(" in expr:
-                expr = f"({expr} != null ? ((Number) {expr}).intValue() : 0)"
+                expr = f"({expr} != null ? ((Number) {_paren_cast_operand(expr)}).intValue() : 0)"
             elif ".get(" in expr or "mapper." in expr:
-                expr = f"((Number) {expr}).intValue()"
+                expr = f"((Number) {_paren_cast_operand(expr)}).intValue()"
+            elif _nullable_helper_result(expr) is not None:
+                # R2-P5: `_d*`/`_bd*` は boxed 可空 —— `Integer.valueOf(Double)`
+                # は存在せず unbox も NPE。`_toInteger` で null 伝播変換。
+                expr = f"_toInteger({expr})"
             elif not _is_long_expr(expr) and "Integer" not in expr:
                 expr = f"Integer.valueOf({expr})"
         elif target in out_bigdecimal_names:
@@ -5105,27 +6975,77 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
             elif _is_numeric_literal_expr(expr):
                 expr = f"java.math.BigDecimal.valueOf({expr})"
             elif "mapper." in expr:
-                expr = f"((java.math.BigDecimal) {expr})"
+                expr = f"((java.math.BigDecimal) {_paren_cast_operand(expr)})"
             elif not _is_string_expr(expr):
-                expr = f"new java.math.BigDecimal(String.valueOf({expr}))"
+                expr = f"_toBigDecimal({expr})"
         proc.java_logic_lines.append(f"{target}.set({expr});")
     else:
         if target_var_type and target_var_type.startswith("AtomicReference<"):
             _ar_inner_t = target_var_type[len("AtomicReference<"):-1]
-            if "String" in _ar_inner_t and not expr.strip().startswith('"') and expr.strip() != "null":
+            if "TODO: implement" in expr:
+                expr = _todo_stub_typed(expr, _ar_inner_t)
+            elif _inner_type_is_string(_ar_inner_t) and not expr.strip().startswith('"') and expr.strip() != "null":
                 expr = f"String.valueOf({expr})"
             proc.java_logic_lines.append(f"{target} = new java.util.concurrent.atomic.AtomicReference<>({expr});")
             return
         if target_var_type == "String" and expr.strip().startswith("(Object) "):
             expr = f"String.valueOf({expr.strip()})"
+        # #144 batch5g：String 目标接收含 .get( 的三元 —— 推断类型误报
+        # String（无强转需求）但三元 lub 实为 Object，裸发编译失败
+        # （DepositSave vBeginDate/vEndDate 族）。String.valueOf 幂等、
+        # 保持 null 语义。
+        if (target_var_type == "String" and "?" in expr and ":" in expr
+                and ".get(" in expr
+                and not expr.strip().startswith("String.valueOf(")):
+            expr = f"String.valueOf({expr})"
         if target_var_type and "Timestamp" in target_var_type and "Timestamp" not in expr:
             if "mapper." in expr or "Mapper." in expr or ".select" in expr:
                 expr = _coerce_type(expr, "Object", target_var_type)
+        # #144: LocalDate[Time] expr → java.sql.Date target (Date vars cannot
+        # hold LocalDate; `LocalDate→Date` was a top verify16 error class).
+        if (target_var_type and ("sql.Date" in target_var_type or target_var_type == "java.util.Date")
+                and ("LocalDate" in expr or "localDate" in expr)
+                and "java.sql.Date" not in expr and "java.util.Date" not in expr):
+            expr = _localdate_to_sql_date(expr)
+        # R3: `((Number)(_toX(...))).Y()` 冗長包みを畳む —— 下流の unbox/代入
+        # 分岐がそのまま NPE するため、boxed `_toX` 形に正規化しておく。
+        expr = _tox_canonical(expr)
+        # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — coerce to
+        # the declared target via `_toX` (null propagates) before the
+        # primitive-unbox branches below can NPE or mismatch types.
+        _nhk_asg = _nullable_helper_result(expr)
+        if _nhk_asg is not None and target_var_type:
+            if target_var_type == "String":
+                expr = f"_strOrNull({expr})"
+            elif target_var_type not in ("Object", "void"):
+                expr = _coerce_type(expr, _nhk_asg, target_var_type)
         _m_numlong = re.match(r'^\(\(Number\)\s*\((.*)\)\)\.longValue\(\)$', expr.strip())
         if target_var_type in ("Long", "long") and _m_numlong and _is_primitive_producing(_m_numlong.group(1)):
-            expr = f"(long) ({_m_numlong.group(1)})"
+            _inner_nl = _tox_canonical(_m_numlong.group(1))
+            _tk_nl = _tox_call_kind(_inner_nl)
+            if _tk_nl is not None:
+                # R3: `_toX` 装箱可空 —— Long 目标は null 传播、long 目标は
+                # null→0 で明示決定（`(long)(_toLong(x))` は NPE）。
+                _src_nl = _inner_nl if _tk_nl == "Long" else f"_toLong({_inner_nl})"
+                expr = (_src_nl if target_var_type == "Long"
+                        else f"java.util.Objects.requireNonNullElse({_src_nl}, 0L).longValue()")
+            else:
+                expr = f"(long) ({_inner_nl})"
+        elif target_var_type in ("Long", "long") and _looks_string_java(expr):
+            # #144 batch5: String 拼接产出不能 `(long)` 强转 —— 走 parse
+            # （Oracle 侧本是 to_number/隐式转换语义）。
+            expr = f"Long.parseLong(String.valueOf({expr}))"
         elif target_var_type in ("Long", "long") and _is_primitive_producing(expr) and "longValue" not in expr:
-            expr = f"(long) ({expr})"
+            _tk_a = _tox_call_kind(expr)
+            if _tk_a is not None:
+                # R3: 同上 —— `_is_primitive_producing` は実引数内の
+                # currentTimeMillis/Math. 等で誤爆し得るが、トップレベル
+                # `_toX` は装箱可空なので `(long)` 強转は NPE。
+                _src_a = expr if _tk_a == "Long" else f"_toLong({expr})"
+                expr = (_src_a if target_var_type == "Long"
+                        else f"java.util.Objects.requireNonNullElse({_src_a}, 0L).longValue()")
+            else:
+                expr = f"(long) ({expr})"
         elif target_var_type in ("Long", "long") and expr.strip().startswith("this.") and "longValue" not in expr and ".get()" not in expr:
             expr = _coerce_type(expr, "Object", "Long")
         if target_var_type == "Long" and _is_bare_int_literal(expr):
@@ -5136,7 +7056,13 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
             expr = f"Integer.valueOf({expr})"
         elif target_var_type == "Map<String, Object>" and not expr.startswith("new HashMap") and not expr.startswith("new java.util.HashMap"):
             if not expr.startswith("(") and "Map" not in expr:
-                expr = f"(Map<String, Object>) {expr}"
+                _e4 = expr.strip()
+                if _e4.startswith("String.valueOf(") or (_e4.startswith('"') and _e4.endswith('"')):
+                    # 修复（#verify16）：String→Map 的强转是编译错误（不可转换类型），
+                    # 实测 XMLPARSE 赋值链。装进单键 Map 以保持载体可编译、数据可流转。
+                    expr = f"new java.util.HashMap<>(java.util.Collections.singletonMap(\"_xml\", String.valueOf({_e4})))"
+                else:
+                    expr = f"(Map<String, Object>) {expr}"
             if "Mapper" in expr or "mapper" in expr:
                 proc.java_logic_lines.append(f"{target} = {expr};")
                 proc.java_logic_lines.append(f"if ({target} == null) {target} = new java.util.HashMap<>();")
@@ -5144,7 +7070,22 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
         elif target_var_type and target_var_type not in ("String", "Integer", "int", "Object", "BigDecimal", "java.math.BigDecimal", "Long", "long", "boolean", "Boolean") and ".get(" in expr and not expr.startswith("("):
             expr = f"({target_var_type}) {expr}"
         elif target_var_type in ("BigDecimal", "java.math.BigDecimal") and "mapper." in expr and "BigDecimal" not in expr:
-            expr = f"new java.math.BigDecimal(String.valueOf({expr}))"
+            # String.valueOf(null) → "null" → BigDecimal パースで NumberFormatException。
+            # null セーフな helper 経由にし、後続の null→ZERO 既定で PL/pgSQL の
+            # NULL 代入セマンティクス（呼出側の既定値）を維持する。
+            expr = f"_toBigDecimal({expr})"
+        # #144 batch5f: BigDecimal 目标变量接收非 BD 表达式（getTime() 差值等
+        # long 产出）—— `_process_assignment` 的 Object 门会漏掉无
+        # Mapper/Service/this 标记的算术式；此处兜底。
+        if (target_var_type in ("BigDecimal", "java.math.BigDecimal")
+                and "BigDecimal" not in expr
+                and expr.strip() != "null"
+                and not expr.strip().startswith("java.math.BigDecimal")
+                and not _java_expr_bd_ready(expr)):
+            if _is_primitive_producing(expr):
+                expr = f"java.math.BigDecimal.valueOf({expr})"
+            else:
+                expr = f"_toBigDecimal({expr})"
         proc.java_logic_lines.append(f"{target} = {expr};")
         if ("Mapper" in expr or "mapper" in expr) and target_var_type in ("Long", "Integer", "int"):
             _null_default = "0L" if target_var_type == "Long" else "0"
@@ -5219,11 +7160,67 @@ def _detect_sql_concat_append(assign_data: dict, proc: ProcedureInfo):
     return (var_name, sql_fragment, clause_type)
 
 
+def _expr_top_is_bd(java_expr: str) -> bool:
+    """True when the expression's outermost numeric producer is a BigDecimal
+    method chain (.add/.subtract/.multiply/.divide/.setScale/...) sitting at
+    paren depth 0 — distinguishes `vBd.add(x)` (already BigDecimal) from
+    `Math.pow(bd.valueOf(y))` (primitive double containing BigDecimal
+    subexpressions). Used to skip redundant BigDecimal wraps (#144 batch5)."""
+    e = java_expr.strip()
+    # 剥掉整表达式最外层的成对括号
+    while e.startswith("("):
+        depth = 0
+        wraps = True
+        for i, ch in enumerate(e):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(e) - 1:
+                    wraps = False
+                    break
+        if not wraps or depth != 0:
+            break
+        e = e[1:-1].strip()
+    if _nullable_helper_result(e) == "java.math.BigDecimal":
+        return True
+    e2 = re.sub(r'"(?:[^"\\]|\\.)*"', '""', e)
+    e2 = re.sub(r"'(?:[^'\\]|\\.)*'", "''", e2)
+    for m in re.finditer(
+            r'([A-Za-z_$][\w$]*)\.(add|subtract|multiply|divide|setScale|negate'
+            r'|abs|remainder|movePointLeft|movePointRight|ulp)\(', e2):
+        # Math.abs/StrictMath.* 是原始类型数学函数，不是 BigDecimal 方法。
+        if m.group(1) in ("Math", "StrictMath"):
+            continue
+        d = e2[:m.start()].count("(") - e2[:m.start()].count(")")
+        if d == 0:
+            return True
+    # 链式续段 `(...).setScale(` / `(...).add(` —— 接收者是括号表达式而非
+    # 标识符，上一分支的 `name.method(` 形态匹配不到；这些方法均为
+    # BigDecimal 独占（原始类型无 .add/.setScale），深度 0 命中即可判 BD。
+    for m in re.finditer(
+            r'\)\s*\.(add|subtract|multiply|divide|setScale|negate'
+            r'|remainder|movePointLeft|movePointRight|ulp)\(', e2):
+        # m.start() 指向收尾 `)`，深度须计入它之后才是方法调用点。
+        d = e2[:m.start() + 1].count("(") - e2[:m.start() + 1].count(")")
+        if d == 0:
+            return True
+    return False
+
+
 def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: dict):
     target_expr = assign_data.get("target", {})
     target = _expr_to_java(target_expr, proc, as_read=False)
     expression = assign_data.get("expression", {})
-    java_expr = _expr_to_java(expression, proc, all_packages=all_packages)
+    # R2-P6: BOOLEAN 赋值目标需要保留 SQL UNKNOWN → Java null ——
+    # `p_out := (p_x = 1)` 在 p_x 为 NULL 时应写 null 而非 false。
+    _bool_ctx = False
+    if re.fullmatch(r'[A-Za-z_$][\w$]*', target or ""):
+        _tt = _infer_target_type(target, proc)
+        _tt = _carrier_inner(_tt) or _tt
+        _bool_ctx = _tt in ("Boolean", "boolean")
+    java_expr = _expr_to_java(expression, proc, all_packages=all_packages,
+                              _bool_value=_bool_ctx)
 
     if isinstance(target_expr, dict):
         for tk, tv in target_expr.items():
@@ -5251,10 +7248,12 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
                 else:
                     _is_dotted_pkg_var = False
                 if raw_name and proc:
-                    is_local = raw_name in proc.local_vars
-                    is_param = any(p.name.lower() == raw_name.lower() for p in proc.parameters)
-                    is_const = raw_name in _PACKAGE_CONSTANTS
-                    is_pkg_var = raw_name in _PACKAGE_VARIABLES and not is_local
+                    _raw_decl = _resolve_local_key(proc, raw_name)
+                    _rl = raw_name.lower()
+                    is_local = _raw_decl in proc.local_vars
+                    is_param = any(p.name.lower() == _rl for p in proc.parameters)
+                    is_const = any(k.lower() == _rl for k in _PACKAGE_CONSTANTS)
+                    is_pkg_var = any(k.lower() == _rl for k in _PACKAGE_VARIABLES) and not is_local
                     if not is_local and not is_param and not is_const and not is_pkg_var and not _is_dotted_pkg_var:
                         _stub_key = (proc.name, len(proc.parameters))
                         _add_stub_reason(proc, f"赋值目标 '{raw_name}' 不是局部变量/参数/包变量/常量")
@@ -5285,15 +7284,39 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
                         svc_name = f"{package_to_classname(matched_pkg).lower()}Service"
                         method = java_method_name(func)
                         raw_args = v.get("args", [])
-                        target_proc = _find_target_proc(matched_pkg, func, all_packages, arg_count=len(raw_args))
+                        _arg_ts = [_infer_expr_type(a, proc) if isinstance(a, dict) else "Object" for a in raw_args]
+                        target_proc = _find_target_proc(matched_pkg, func, all_packages, arg_count=len(raw_args), arg_types=_arg_ts)
                         args_java = []
+                        _tout = {i for i, p in enumerate(target_proc.parameters) if p.is_out} if target_proc else set()
                         for i, a in enumerate(raw_args):
+                            if target_proc and i in _tout:
+                                # #144: OUT position — carrier decision matrix;
+                                # expression context degrades writeback to an
+                                # inline value carrier.
+                                args_java.append(_plan_out_arg_expr(a, proc, target_proc.parameters[i].java_type, all_packages))
+                                continue
                             a_java = _expr_to_java(a, proc, all_packages=all_packages)
                             if target_proc and i < len(target_proc.parameters):
-                                a_java = _coerce_java_arg(a_java, target_proc.parameters[i].java_type)
+                                a_java = _coerce_java_arg(a_java, target_proc.parameters[i].java_type, _infer_expr_type(a, proc))
                             args_java.append(a_java)
+                        # #144 batch5g：Oracle DEFAULT 尾参可省略 —— 与
+                        # _process_procedure_call/_expr_to_java 跨包分支同口径
+                        # 补齐（fnc_get_pset 族：:= 赋值右侧的跨包函数调用）。
+                        if target_proc:
+                            _pi = len(args_java)
+                            while _pi < len(target_proc.parameters):
+                                _xp = target_proc.parameters[_pi]
+                                _pi += 1
+                                if _xp.is_out and getattr(_xp, "is_refcursor", False):
+                                    continue
+                                if _xp.is_out:
+                                    args_java.append(f"new java.util.concurrent.atomic.AtomicReference<{_xp.java_type}>(null)")
+                                elif _xp.default_value is not None:
+                                    args_java.append(_param_default_java(_xp))
+                                else:
+                                    args_java.append("null")
                         args = ", ".join(args_java)
-                        if matched_pkg.lower() == proc.package.lower():
+                        if _is_same_merged_service(proc, matched_pkg, all_packages):
                             java_expr = f"this.{method}({args})"
                         else:
                             proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched_pkg))
@@ -5330,7 +7353,11 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
                             if ref_var != var_name and ref_var in proc.sql_concat_chain:
                                 if var_name not in proc.sql_concat_chain:
                                     proc.sql_concat_chain[var_name] = []
-                                proc.sql_concat_chain[var_name].extend(proc.sql_concat_chain[ref_var])
+                                for _entry in proc.sql_concat_chain[ref_var]:
+                                    if _frag_refs_loop_record(_entry[1], proc):
+                                        # 批次2b：循环记录字段片段不外拖（值占位符已覆盖）
+                                        continue
+                                    proc.sql_concat_chain[var_name].append(_entry)
                         build_map = getattr(proc, '_dynamic_sql_build_stmts', {})
                         stmt_idx = getattr(proc, '_current_stmt_idx', -1)
                         if stmt_idx >= 0:
@@ -5367,9 +7394,11 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
             java_expr = "java.math.BigDecimal.ZERO"
         elif _is_numeric_literal(expression):
             java_expr = f"java.math.BigDecimal.valueOf({java_expr})"
-        elif expr_type in ("Integer", "int", "Long", "long", "Double", "double", "Float", "float") and not _already_bd:
+        elif expr_type in ("Integer", "int", "Long", "long", "Double", "double", "Float", "float") and not _already_bd and not _expr_top_is_bd(_top):
             java_expr = f"java.math.BigDecimal.valueOf({java_expr})"
-        elif ".get(" in java_expr and not _already_bd:
+        elif ".get(" in java_expr and not _already_bd and not _expr_top_is_bd(_top):
+            # #144 batch5: 复合表达式内含 .get( （如 i.get("data_date")）且已是
+            # BigDecimal 链时不得再包 —— 内层 (BigDecimal : int) 三元非法。
             java_expr = f"new java.math.BigDecimal(String.valueOf({java_expr} != null ? {java_expr} : 0))"
         elif expr_type == "boolean" or re.match(r'^false\s*/\*', _top):
             java_expr = "java.math.BigDecimal.ZERO /* stub */"
@@ -5680,6 +7709,30 @@ def _process_perform(perform_data: dict, proc: ProcedureInfo, all_packages: dict
                 else:
                     proc.java_logic_lines.append(_comment_perform(f"PERFORM {query}"))
                     return
+                if func.lower() == "pg_advisory_unlock":
+                    # GAUSS 適応済みソースのネイティブ呼出（dbms_lock.release 相当）。
+                    # コメントアウトするとセッションレベルの advisory lock が
+                    # プール接続に残留し、fncTryAdvisoryLock が 60s リトライして
+                    # IT がタイムアウトする（#144 batch8l: ZlManageSb/InOutMgmt）。
+                    _owner_pkg = None
+                    if all_packages and proc.package:
+                        _owner_pkg = all_packages.get(proc.package)
+                        if _owner_pkg is None:
+                            for _k, _v in all_packages.items():
+                                if _k.lower() == proc.package.lower():
+                                    _owner_pkg = _v
+                                    break
+                    if _owner_pkg is not None:
+                        _arg_j = (_expr_to_java(v.get("args", [])[0], proc, as_read=True)
+                                  if v.get("args") else "0L")
+                        proc.java_logic_lines.append(f"mapper.pgAdvisoryUnlock({_arg_j});")
+                        if not any(e[0] == "pgAdvisoryUnlock"
+                                   for e in getattr(_owner_pkg, '_extra_mapper_methods', [])):
+                            _owner_pkg._extra_mapper_methods.append((
+                                "pgAdvisoryUnlock",
+                                "SELECT pg_advisory_unlock(#{pa, jdbcType=BIGINT}) AS val",
+                                "Boolean", '@Param("pa") Long pa'))
+                        return
                 matched_pkg = _find_registered_pkg(pkg, all_packages)
                 if matched_pkg:
                     svc_name = f"{package_to_classname(matched_pkg).lower()}Service"
@@ -5693,16 +7746,15 @@ def _process_perform(perform_data: dict, proc: ProcedureInfo, all_packages: dict
                     resolved_perform_args = []
                     for i, a in enumerate(raw_args):
                         if target_proc_info and i in target_out_indices:
-                            a_java = _expr_to_java(a, proc, as_read=False)
-                            if a_java not in out_param_java_names:
-                                a_java = _expr_to_java(a, proc, as_read=True)
-                        else:
-                            a_java = _expr_to_java(a, proc, as_read=True)
+                            resolved_perform_args.append(_plan_out_arg_expr(
+                                a, proc, target_proc_info.parameters[i].java_type, all_packages))
+                            continue
+                        a_java = _expr_to_java(a, proc, as_read=True)
                         if target_proc_info and i < len(target_proc_info.parameters):
-                            a_java = _coerce_java_arg(a_java, target_proc_info.parameters[i].java_type)
+                            a_java = _coerce_java_arg(a_java, target_proc_info.parameters[i].java_type, _infer_expr_type(a, proc))
                         resolved_perform_args.append(a_java)
                     args = ", ".join(resolved_perform_args)
-                    if matched_pkg.lower() == proc.package.lower():
+                    if _is_same_merged_service(proc, matched_pkg, all_packages):
                         pkg_info = all_packages.get(matched_pkg)
                         proc_exists = pkg_info and any(
                             p.proc_name.lower() == func.lower() for p in pkg_info.procedures
@@ -5748,6 +7800,10 @@ def _process_for(for_data: dict, proc: ProcedureInfo, all_packages: dict, dml_co
     _loop_var_restored = variable not in proc.local_vars
     if _loop_var_restored:
         proc.local_vars[variable] = "Integer"
+        # #144 batch4d: 标量 FOR range 变量 —— `':' || n` 拼接产出的是
+        # 位置绑定文本（:1、:2…），n 是构造期文本而非运行期 mapper 参数
+        proc._for_range_vars = getattr(proc, '_for_range_vars', set())
+        proc._for_range_vars.add(variable)
 
     _dml_count_before = len(proc.dml_statements)
 
@@ -5763,27 +7819,44 @@ def _process_for(for_data: dict, proc: ProcedureInfo, all_packages: dict, dml_co
         high = _coerce_for_int(high_expr)
         reverse = range_data.get("reverse", False)
 
+        _active_loops = getattr(proc, '_active_loop_vars', None)
+        if _active_loops is None:
+            _active_loops = proc._active_loop_vars = []
         _var_bare_used = any(re.match(rf'^\s*{var_java} = ', l) for l in proc.java_logic_lines)
-        if _var_bare_used:
+        # #144: a `for (int i …)` nested inside another loop that already
+        # binds `i` in an enclosing scope is a javac "already defined" error —
+        # force the `_alias` form so the inner loop gets its own variable.
+        _var_shadowed = var_java in _active_loops
+        if _var_bare_used or _var_shadowed:
             _alias = f"_{var_java}"
+            if _alias in _active_loops:
+                _alias = f"__{var_java}"
             if reverse:
                 proc.java_logic_lines.append(f"for (int {_alias} = {high}; {_alias} >= {low}; {_alias}--) {{")
             else:
                 proc.java_logic_lines.append(f"for (int {_alias} = {low}; {_alias} <= {high}; {_alias}++) {{")
             proc.java_logic_lines.append(f"{var_java} = {_alias};")
-            for s in _iter_statements(body_stmts):
-                _process_statement(s, proc, all_packages, dml_counter)
+            _active_loops.append(_alias)
+            try:
+                for s in _iter_statements(body_stmts):
+                    _process_statement(s, proc, all_packages, dml_counter)
+            finally:
+                _active_loops.pop()
             _indent_last_lines(proc, 1)
             proc.java_logic_lines.append("}")
             return
 
-        if reverse:
-            proc.java_logic_lines.append(f"for (int {var_java} = {high}; {var_java} >= {low}; {var_java}--) {{")
-        else:
-            proc.java_logic_lines.append(f"for (int {var_java} = {low}; {var_java} <= {high}; {var_java}++) {{")
+        _active_loops.append(var_java)
+        try:
+            if reverse:
+                proc.java_logic_lines.append(f"for (int {var_java} = {high}; {var_java} >= {low}; {var_java}--) {{")
+            else:
+                proc.java_logic_lines.append(f"for (int {var_java} = {low}; {var_java} <= {high}; {var_java}++) {{")
 
-        for s in _iter_statements(body_stmts):
-            _process_statement(s, proc, all_packages, dml_counter)
+            for s in _iter_statements(body_stmts):
+                _process_statement(s, proc, all_packages, dml_counter)
+        finally:
+            _active_loops.pop()
         _indent_last_lines(proc, 1)
         proc.java_logic_lines.append("}")
     elif "Query" in kind:
@@ -5881,6 +7954,10 @@ def _process_for(for_data: dict, proc: ProcedureInfo, all_packages: dict, dml_co
             proc.java_logic_lines.append(f"for (int {index_var} = 0; {index_var} < {result_var}.size(); {index_var}++) {{")
             proc.java_logic_lines.append(f"    found = {index_var} < {result_var}.size();")
             proc.java_logic_lines.append(f"    Map<String, Object> {var_java} = {result_var}.get({index_var});")
+            # Issue #144 batch3：循环体处理期间循环变量必须注册为 Map，
+            # 否则 r_date.xxx 走不到 ColumnRef 多段分支 → "TODO: xxx() */ null"
+            proc.local_vars[variable] = "Map<String, Object>"
+            proc._loop_vars.add(variable)
             for s in _iter_statements(body_stmts):
                 _process_statement(s, proc, all_packages, dml_counter)
             _indent_last_lines(proc, 1)
@@ -5908,6 +7985,9 @@ def _process_for(for_data: dict, proc: ProcedureInfo, all_packages: dict, dml_co
                     f"List<Map<String, Object>> {list_var} = mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, sql_text))});"
                     )
                     proc.java_logic_lines.append(f"for (Map<String, Object> {var_java} : {list_var}) {{")
+                    # Issue #144 batch3：同上 —— 游标 FOR 循环变量注册为 Map
+                    proc.local_vars[variable] = "Map<String, Object>"
+                    proc._loop_vars.add(variable)
                     for s in _iter_statements(body_stmts):
                         _process_statement(s, proc, all_packages, dml_counter)
                     _indent_last_lines(proc, 1)
@@ -5922,6 +8002,15 @@ def _process_for(for_data: dict, proc: ProcedureInfo, all_packages: dict, dml_co
         proc.java_logic_lines.append(f"// TODO: FOR loop with unsupported kind: {list(kind.keys())}")
         _record_todo("FOR_UNSUPPORTED_KIND", proc, str(list(kind.keys())))
 
+    # #144 batch5g：记录型循环变量（FOR r IN cursor/%ROWTYPE，循环体内注册为
+    # Map<String,Object>）的 DML 引用是 `r.field` 记录字段访问 —— 需要按字段
+    # 展开为 #{r_field} 占位符 + r.get("field") 实参，而不是整记录 Integer 形参
+    # （InstControl selectVDatInstStatusInfo/selectVDatInstBaseInfoS 族：
+    # Map 实参 vs Integer 形参编译失败）。
+    _loop_var_is_record = (
+        _loop_var_restored
+        and str(proc.local_vars.get(variable, "")).startswith("Map<")
+    )
     if _loop_var_restored and variable in proc.local_vars:
         del proc.local_vars[variable]
 
@@ -5930,10 +8019,37 @@ def _process_for(for_data: dict, proc: ProcedureInfo, all_packages: dict, dml_co
             sql_raw = dml.sql_text or ""
             uses_loop_var = (var_java in set(re.findall(r'[#\$]\{(\w+)', sql_raw))
                              or re.search(rf'\b{re.escape(variable)}\b', sql_raw, re.IGNORECASE))
-            if uses_loop_var:
-                already_has = any(jn == var_java for jn, _ in dml.extra_params)
-                if not already_has:
-                    dml.extra_params.append((var_java, "Integer"))
+            if not uses_loop_var:
+                continue
+            if _loop_var_is_record:
+                _masked, _restore_lits_rl = _mask_sql_literals(sql_raw)
+                _rec_fields: list = []
+
+                def _rec_field_repl(m, _v=variable, _proc=proc, _flds=_rec_fields):
+                    _flds.append(m.group(1))
+                    return "#{" + _record_field_placeholder([_v, m.group(1)], _proc) + "}"
+
+                _sql_new = re.sub(
+                    rf'(?<![\w$#{{}}]){re.escape(variable)}\.(\w+)',
+                    _rec_field_repl, _masked)
+                dml.sql_text = _restore_lits_rl(_sql_new)
+                if getattr(dml, "base_sql", None):
+                    _bm, _brl = _mask_sql_literals(dml.base_sql)
+                    dml.base_sql = _brl(re.sub(
+                        rf'(?<![\w$#{{}}]){re.escape(variable)}\.(\w+)',
+                        _rec_field_repl, _bm))
+                for _rf in _rec_fields:
+                    _ph = f"{variable}_{_rf}"
+                    if not any(jn == _ph for jn, _ in dml.extra_params):
+                        dml.extra_params.append((_ph, "Object"))
+                # 整记录裸引用兜底（少见）：Map 实参 → Object 形参可编译。
+                if re.search(rf'\b{re.escape(variable)}\b', dml.sql_text, re.IGNORECASE):
+                    if not any(jn == var_java for jn, _ in dml.extra_params):
+                        dml.extra_params.append((var_java, "Object"))
+                continue
+            already_has = any(jn == var_java for jn, _ in dml.extra_params)
+            if not already_has:
+                dml.extra_params.append((var_java, "Integer"))
 
 
 def _process_while(while_data: dict, proc: ProcedureInfo, all_packages: dict, dml_counter: dict):
@@ -6140,7 +8256,7 @@ def _apply_using_args_to_sql(sql_text: str, using_arg_names: list, proc: Procedu
                 java = p.java_type
                 break
         if not jdbc and arg_name in proc.local_vars:
-            java = proc.local_vars[arg_name]
+            java = _carrier_inner_java_type(proc.local_vars[arg_name])
             jdbc = java_type_to_jdbc(java)
         if jdbc and java:
             placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -6148,6 +8264,11 @@ def _apply_using_args_to_sql(sql_text: str, using_arg_names: list, proc: Procedu
             placeholder = f'#{{{java_name}}}'
         sql_text = re.sub(
             rf':\s*{pos}(?!\d)',
+            placeholder,
+            sql_text
+        )
+        sql_text = re.sub(
+            rf'\${pos}(?!\d)',
             placeholder,
             sql_text
         )
@@ -6496,6 +8617,579 @@ def _qualify_ambiguous_group_order(sql: str) -> str:
     return sql
 
 
+_FROM_STOP_KW = frozenset({
+    'where', 'group', 'order', 'limit', 'offset', 'fetch', 'union',
+    'intersect', 'except', 'on', 'using', 'inner', 'left', 'right',
+    'full', 'cross', 'natural', 'join', 'and', 'or', 'having', 'for',
+    'window', 'qualify', 'start', 'connect', 'returning', 'values',
+    'set', 'select', 'with', 'when', 'then', 'else', 'end', 'case',
+})
+
+
+def _from_clause_aliases(sql: str) -> set:
+    """Collect table aliases from every FROM/JOIN clause, including
+    comma-separated table lists and derived tables (#144 batch8)."""
+    aliases = set()
+    n = len(sql)
+    pos = 0
+    while True:
+        m = re.search(r'\b(?:from|join)\b', sql[pos:], re.IGNORECASE)
+        if not m:
+            break
+        j = pos + m.end()
+        while j < n:
+            while j < n and sql[j].isspace():
+                j += 1
+            if j >= n:
+                break
+            if sql[j] == '(':
+                depth = 0
+                k = j
+                while k < n:
+                    if sql[k] == '(':
+                        depth += 1
+                    elif sql[k] == ')':
+                        depth -= 1
+                        if depth == 0:
+                            k += 1
+                            break
+                    k += 1
+                j = k
+                am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', sql[j:])
+                if am and am.group(1).lower() not in _FROM_STOP_KW:
+                    aliases.add(am.group(1).lower())
+                    j += am.end()
+                break
+            tm = re.match(r'[a-zA-Z_][\w.]*', sql[j:])
+            if not tm:
+                break
+            j += tm.end()
+            am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', sql[j:])
+            if am and am.group(1).lower() not in _FROM_STOP_KW:
+                aliases.add(am.group(1).lower())
+                j += am.end()
+            while j < n and sql[j].isspace():
+                j += 1
+            if j < n and sql[j] == ',':
+                j += 1
+                continue
+            break
+        pos = max(j, pos + m.end())
+    return aliases
+
+
+def _from_clause_alias_tables(seg: str) -> dict:
+    """FROM/JOIN 段的 别名->底层表名 映射（派生表/表函数为 ''）。
+
+    与 _from_clause_aliases 同策略，但记录每个项的底层表名，供列归属
+    目录（TYPE_OVERRIDES）查询；括号内的 from/join 属于子查询作用域，
+    不计入本段。无显式别名的表以表名自身为键。
+    """
+    pairs = {}
+    n = len(seg)
+    pos = 0
+    depth = 0
+    scan = 0
+    while True:
+        m = re.search(r'\b(?:from|join)\b', seg[pos:], re.IGNORECASE)
+        if not m:
+            break
+        ks = pos + m.start()
+        while scan < ks:
+            if seg[scan] == '(':
+                depth += 1
+            elif seg[scan] == ')':
+                depth -= 1
+            scan += 1
+        j = pos + m.end()
+        if depth == 0:
+            while j < n:
+                while j < n and seg[j].isspace():
+                    j += 1
+                if j >= n:
+                    break
+                if seg[j] == '(':
+                    d = 0
+                    k = j
+                    while k < n:
+                        if seg[k] == '(':
+                            d += 1
+                        elif seg[k] == ')':
+                            d -= 1
+                            if d == 0:
+                                k += 1
+                                break
+                        k += 1
+                    j = k
+                    am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', seg[j:])
+                    if am and am.group(1).lower() not in _FROM_STOP_KW:
+                        pairs[am.group(1).lower()] = ''
+                        j += am.end()
+                    while j < n and seg[j].isspace():
+                        j += 1
+                    if j < n and seg[j] == ',':
+                        j += 1
+                        continue
+                    break
+                tm = re.match(r'[a-zA-Z_][\w.]*', seg[j:])
+                if not tm:
+                    break
+                tbl = tm.group(0).rstrip('.').split('.')[-1].lower()
+                j += tm.end()
+                # 表函数/ORDINALITY 列表后的括号组（from f(x) g）
+                _jj = j
+                while _jj < n and seg[_jj].isspace():
+                    _jj += 1
+                if _jj < n and seg[_jj] == '(':
+                    d = 0
+                    k = _jj
+                    while k < n:
+                        if seg[k] == '(':
+                            d += 1
+                        elif seg[k] == ')':
+                            d -= 1
+                            if d == 0:
+                                k += 1
+                                break
+                        k += 1
+                    j = k
+                    am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', seg[j:])
+                    if am and am.group(1).lower() not in _FROM_STOP_KW:
+                        pairs[am.group(1).lower()] = ''
+                        j += am.end()
+                    while j < n and seg[j].isspace():
+                        j += 1
+                    if j < n and seg[j] == ',':
+                        j += 1
+                        continue
+                    break
+                am = re.match(r'\s+(?i:as\s+)?([a-zA-Z_]\w*)', seg[j:])
+                if am and am.group(1).lower() not in _FROM_STOP_KW:
+                    pairs[am.group(1).lower()] = tbl
+                    j += am.end()
+                elif tbl:
+                    pairs[tbl] = tbl
+                while j < n and seg[j].isspace():
+                    j += 1
+                if j < n and seg[j] == ',':
+                    j += 1
+                    continue
+                break
+        pos = max(j, pos + m.end())
+    return pairs
+
+
+_TABLE_COLS_CACHE: dict = {}
+_TABLE_COLS_CACHE_LEN = -1
+
+
+def _catalog_table_cols() -> dict:
+    """TYPE_OVERRIDES -> {table_lower: {col_lower}}，随目录增长惰性重建。"""
+    global _TABLE_COLS_CACHE, _TABLE_COLS_CACHE_LEN
+    if len(TYPE_OVERRIDES) != _TABLE_COLS_CACHE_LEN:
+        _TABLE_COLS_CACHE = {}
+        for (_t, _c) in TYPE_OVERRIDES:
+            _TABLE_COLS_CACHE.setdefault(str(_t).lower(), set()).add(str(_c).lower())
+        _TABLE_COLS_CACHE_LEN = len(TYPE_OVERRIDES)
+    return _TABLE_COLS_CACHE
+
+
+def _qualify_bare_pred_cols(sql: str) -> str:
+    """Qualify bare predicate columns whose alias is uniquely determined.
+
+    Source SQL often leaves WHERE-predicate columns unqualified
+    (``AND gddm IN (...)``). When the statement joins tables that share the
+    column name the result is "column reference is ambiguous". If exactly one
+    FROM alias already qualifies that column elsewhere in the statement, the
+    bare reference almost certainly means that alias (#144 batch8).
+    """
+    aliases = _from_clause_aliases(sql)
+    if len(aliases) < 2:
+        return sql
+    col_quals: dict = {}
+    for _qm in re.finditer(r'\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)', sql):
+        _q, _c = _qm.group(1).lower(), _qm.group(2).lower()
+        if _q in aliases:
+            col_quals.setdefault(_c, set()).add(_q)
+    if not col_quals:
+        return sql
+    _pred_re = re.compile(
+        r'\b(?:and|or|where|on|having)\s+([a-zA-Z_]\w*)\s+'
+        r'(?:not\s+in\s*\(|in\s*\(|=|<>|!=|\x3c=|\x3e=|\x3c|\x3e|like\b|between\b)',
+        re.IGNORECASE)
+    # 括号内自带 FROM 的子查询/派生表有独立别名作用域 —— 其中的裸列
+    # 不能用外层别名限定（#144 batch8s：pp.sub_partner_code 自引用）。
+    _lit_spans = [m.span() for m in re.finditer(r"'(?:[^'\\]|\\.|'')*'", sql)]
+    _cmt_spans = [m.span() for m in re.finditer(r'--[^\n]*|/\*.*?\*/', sql, re.DOTALL)]
+    _spans_sorted = sorted(_lit_spans + _cmt_spans)
+    _depth = [0] * len(sql)
+    _d = 0
+    _si = 0
+    _stack = []
+    _subq_spans = []
+    for _i, _ch in enumerate(sql):
+        while _si < len(_spans_sorted) and _i >= _spans_sorted[_si][1]:
+            _si += 1
+        if _si < len(_spans_sorted) and _spans_sorted[_si][0] <= _i < _spans_sorted[_si][1]:
+            _depth[_i] = _d
+            continue
+        _depth[_i] = _d
+        if _ch == '(':
+            _stack.append(_i)
+            _d += 1
+        elif _ch == ')':
+            if _stack:
+                _open = _stack.pop()
+                if re.search(r'\bfrom\b', sql[_open:_i + 1], re.IGNORECASE):
+                    _subq_spans.append((_open, _i + 1))
+            _d -= 1
+
+    def _in_subquery(p: int) -> bool:
+        for _s, _e in _subq_spans:
+            if _s < p < _e:
+                return True
+        return False
+
+    def _in_lit_cmt(p: int) -> bool:
+        for _s, _e in _lit_spans:
+            if _s <= p < _e:
+                return True
+        for _s, _e in _cmt_spans:
+            if _s <= p < _e:
+                return True
+        return False
+
+    _branch_kw_re = re.compile(
+        r'(?<![\w])(?:where|group|having|order|union|intersect|except|'
+        r'limit|offset|fetch|for|window|qualify)\b', re.IGNORECASE)
+
+    def _pred_fallback_alias(pos: int, col: str) -> str:
+        """谓词裸列的目录+modal 兜底（#144 batch8t：inst_num）。
+
+        无限定证据时，先按 DDL 目录找唯一归属表；归属不明（视图/
+        推断表）时取本分支投影里出现最多的别名（驱动表惯例）。"""
+        _dp = _depth[pos]
+        _sel_end = -1
+        for _sm in re.finditer(r'\bselect\b', sql[:pos], re.IGNORECASE):
+            if _depth[_sm.start()] <= _dp and not _in_lit_cmt(_sm.start()):
+                _sel_end = _sm.end()
+        if _sel_end < 0:
+            return ''
+        _fp = -1
+        for _fm in re.finditer(r'\bfrom\b', sql[_sel_end:pos], re.IGNORECASE):
+            _cand = _sel_end + _fm.start()
+            if _depth[_cand] <= _dp and not _in_lit_cmt(_cand):
+                _fp = _cand
+                break
+        if _fp < 0:
+            return ''
+        _d0 = _depth[_fp]
+        _end = len(sql)
+        _i = _fp + 4
+        while _i < len(sql):
+            if _depth[_i] < _d0:
+                _end = _i
+                break
+            if not _in_lit_cmt(_i):
+                if sql[_i] == ';' or (sql[_i] == ')' and _depth[_i] == _d0):
+                    _end = _i
+                    break
+                if _depth[_i] == _d0 and _branch_kw_re.match(sql, _i):
+                    _end = _i
+                    break
+            _i += 1
+        _br = _from_clause_alias_tables(sql[_fp:_end])
+        if not _br:
+            return ''
+        _cat_cols = _catalog_table_cols()
+        _owners = [a for a, tb in _br.items()
+                   if tb and col in _cat_cols.get(tb, ())]
+        if len(_owners) == 1:
+            return str(_owners[0])
+        _acount: dict = {}
+        _sel_list = sql[_sel_end:_fp]
+        for _am in re.finditer(r'\b([a-zA-Z_]\w*)\.', _sel_list):
+            _a = _am.group(1).lower()
+            if _a in _br:
+                _acount[_a] = _acount.get(_a, 0) + 1
+        if not _acount:
+            return ''
+        _modal, _modal_n = max(_acount.items(), key=lambda kv: kv[1])
+        if _modal_n < 2:
+            return ''
+        if len(_owners) > 1 and _modal not in _owners:
+            return ''
+        return str(_modal)
+
+    out = []
+    pos = 0
+    for _pm in _pred_re.finditer(sql):
+        if _in_subquery(_pm.start(1)):
+            continue
+        _col = _pm.group(1).lower()
+        _quals = col_quals.get(_col)
+        if _quals and len(_quals) != 1:
+            # 多个 UNION 分支/表共用列名时全局限定符不唯一 —— 回退到
+            # 本 SELECT 分支的 SELECT 列表：列名在投影里唯一带前缀的别名
+            # 即裸列归属（#144 batch8o: out_trd_gh_jy 的 `AND gddm IN(...)`，
+            # t.gddm 在投影、t2/t3/pt.gddm 在其它分支）。
+            _bq = _select_list_qualifier(sql, _pm.start(), _col, aliases)
+            if _bq:
+                _quals = {_bq}
+        if not _quals:
+            _fb = _pred_fallback_alias(_pm.start(1), _col)
+            if _fb:
+                _quals = {_fb}
+        if not _quals or len(_quals) != 1:
+            continue
+        if sql[max(0, _pm.start(1) - 1):_pm.start(1)] == '.':
+            continue
+        _al = next(iter(_quals))
+        out.append(sql[pos:_pm.start(1)])
+        out.append(_al + '.' + sql[_pm.start(1):_pm.end(1)])
+        pos = _pm.end(1)
+    if pos:
+        out.append(sql[pos:])
+        return ''.join(out)
+    return sql
+
+
+_SQL_WORDS = frozenset({
+    'select', 'from', 'where', 'and', 'or', 'not', 'in', 'is', 'null', 'like',
+    'between', 'case', 'when', 'then', 'else', 'end', 'as', 'on', 'join',
+    'inner', 'left', 'right', 'full', 'outer', 'cross', 'union', 'all', 'distinct',
+    'by', 'group', 'having', 'order', 'asc', 'desc', 'limit', 'offset', 'fetch',
+    'first', 'next', 'rows', 'only', 'with', 'recursive', 'over', 'partition',
+    'true', 'false', 'exists', 'any', 'some', 'cast', 'extract', 'interval',
+    'insert', 'into', 'values', 'update', 'set', 'delete', 'using', 'returning',
+    'for', 'of', 'at', 'to', 'natural', 'lateral', 'tablesample', 'filter',
+    'within', 'array', 'row', 'collate', 'current_date', 'current_timestamp',
+    'localtimestamp', 'current_time', 'localtime', 'session_user', 'current_user',
+    'user', 'current_role', 'current_catalog', 'current_schema', 'similar',
+    'escape', 'ilike', 'isnull', 'notnull', 'isdistinct', 'table', 'column',
+    'window', 'range', 'unbounded', 'preceding', 'following', 'current', 'row',
+    'year', 'month', 'day', 'hour', 'minute', 'second', 'epoch', 'dow', 'doy',
+    'quarter', 'week', 'decade', 'century', 'millennium', 'timezone',
+    'timezone_hour', 'timezone_minute', 'isodow', 'isoyear',
+})
+
+
+def _qualify_bare_select_cols(sql: str) -> str:
+    """SELECT 列表里的裸列消歧（#144 batch8p：UNION 分支内 `t.gddm, gdxm`
+    混合限定，裸 gdxm/bs/decode(bs,...) 跨表同名列 → ambiguous）。
+
+    每个 SELECT..FROM 段统计投影里出现最多的表别名（modal），裸列仅当该列
+    在语句中被 ≥1 个别名限定过、且 modal 别名也限定过它（或唯一限定者）时
+    才改写 —— 保守策略，无法确定时保持原样。
+    """
+    aliases = _from_clause_aliases(sql)
+    if len(aliases) < 2:
+        return sql
+    col_quals: dict = {}
+    for _qm in re.finditer(r'\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)', sql):
+        _q, _c = _qm.group(1).lower(), _qm.group(2).lower()
+        if _q in aliases:
+            col_quals.setdefault(_c, set()).add(_q)
+    if not col_quals:
+        return sql
+
+    # 字面量/注释区间（在整个 sql 上预计算，select_list 内按偏移判断）
+    _lit_spans = [m.span() for m in re.finditer(r"'(?:[^'\\]|\\.|'')*'", sql)]
+    _cmt_spans = [m.span() for m in re.finditer(r'--[^\n]*|/\*.*?\*/', sql, re.DOTALL)]
+    # #{...}/${...} 占位符内部（jdbcType=/javaType= 等属性不是列名）
+    _ph_spans = [m.span() for m in re.finditer(r'#\{[^}]*\}|\$\{[^}]*\}', sql)]
+
+    def _in_spans(p: int) -> bool:
+        for _s, _e in _lit_spans:
+            if _s <= p < _e:
+                return True
+        for _s, _e in _cmt_spans:
+            if _s <= p < _e:
+                return True
+        for _s, _e in _ph_spans:
+            if _s <= p < _e:
+                return True
+        return False
+
+    # 逐字符括号深度（跳过字面量/注释），用于把每个 select 绑定到
+    # 同层级的 from —— 否则外层 select 列表会吞掉标量子查询内容，
+    # 子查询裸列被误用外层别名限定（gauss_complete_examples 语义回归）。
+    _spans_sorted = sorted(_lit_spans + _cmt_spans + _ph_spans)
+    _depth = [0] * len(sql)
+    _d = 0
+    _si = 0
+    for _i, _ch in enumerate(sql):
+        while _si < len(_spans_sorted) and _i >= _spans_sorted[_si][1]:
+            _si += 1
+        if _si < len(_spans_sorted) and _spans_sorted[_si][0] <= _i < _spans_sorted[_si][1]:
+            _depth[_i] = _d
+            continue
+        _depth[_i] = _d
+        if _ch == '(':
+            _d += 1
+        elif _ch == ')':
+            _d -= 1
+
+    # 每个 select 的投影区间 (sel_end, from_pos)；from 必须与 select 同深度
+    _select_regions: list = []  # (sel_start, sel_end, from_pos)
+    for _sm in re.finditer(r'\bselect\b', sql, re.IGNORECASE):
+        if _in_spans(_sm.start()):
+            continue
+        _d0 = _depth[_sm.start()]
+        _seg_start = _sm.end()
+        _from_pos = -1
+        for _fm in re.finditer(r'\bfrom\b', sql[_seg_start:], re.IGNORECASE):
+            _fp = _seg_start + _fm.start()
+            if _depth[_fp] == _d0 and not _in_spans(_fp):
+                _from_pos = _fp
+                break
+        if _from_pos < 0:
+            continue
+        _select_regions.append((_sm.start(), _seg_start, _from_pos))
+    if not _select_regions:
+        return sql
+
+    _cat_cols = _catalog_table_cols()
+    _branch_end_re = re.compile(
+        r'(?<![\w])(?:where|group|having|order|union|intersect|except|'
+        r'limit|offset|fetch|for|window|qualify)\b', re.IGNORECASE)
+
+    def _branch_alias_tables(from_pos: int) -> dict:
+        """该 SELECT 分支 FROM 子句的 别名->表名 映射。
+
+        分支结束于同层级的 where/group/order/union 等关键字、闭合本层
+        括号的 ')'、';' 或深度回落。"""
+        _d0 = _depth[from_pos]
+        end = len(sql)
+        i = from_pos + 4
+        while i < len(sql):
+            if _depth[i] < _d0:
+                end = i
+                break
+            if not _in_spans(i):
+                if sql[i] == ';' or (sql[i] == ')' and _depth[i] == _d0):
+                    end = i
+                    break
+                if _depth[i] == _d0 and _branch_end_re.match(sql, i):
+                    end = i
+                    break
+            i += 1
+        return _from_clause_alias_tables(sql[from_pos:end])
+
+    edits = []  # (start, end, replacement)
+    for _sel_start, _seg_start, _sel_end in _select_regions:
+        select_list = sql[_seg_start:_sel_end]
+        _br_alias_tbl = None
+        # modal alias：投影里 `alias.` 出现次数最多者
+        _acount: dict = {}
+        for _am in re.finditer(r'\b([a-zA-Z_]\w*)\.', select_list):
+            _ap = _seg_start + _am.start()
+            if any(_js > _sel_start and _je <= _ap < _jf
+                   for _js, _je, _jf in _select_regions):
+                continue
+            _a = _am.group(1).lower()
+            if _a in aliases:
+                _acount[_a] = _acount.get(_a, 0) + 1
+        if not _acount:
+            continue
+        _modal, _modal_n = max(_acount.items(), key=lambda kv: kv[1])
+        if _modal_n < 2:
+            continue
+        # 裸列候选：标识符 token，前面不是 . / 词字符 / #{ / ${ / '，
+        # 后面不是 (（函数名）也不是 .；排除 SQL 关键字、AS 之后的别名、
+        # 字符串字面量内部。
+        _prev_word = ''
+        for _tm in re.finditer(r'[a-zA-Z_]\w*', select_list):
+            _ts = _seg_start + _tm.start()
+            # 嵌套 select 的投影归内层 select 处理，外层跳过
+            if any(_js > _sel_start and _je <= _ts < _jf
+                   for _js, _je, _jf in _select_regions):
+                continue
+            _tok = _tm.group(0)
+            _tl = _tok.lower()
+            _before = select_list[max(0, _tm.start() - 1):_tm.start()]
+            _after = select_list[_tm.end():_tm.end() + 1]
+            if (_before in '.\'"' or _after == '.' or _after == '('
+                    or _tl in _SQL_WORDS or _in_spans(_ts)):
+                _prev_word = _tl
+                continue
+            if _prev_word == 'as':
+                _prev_word = _tl
+                continue
+            if _br_alias_tbl is None:
+                _br_alias_tbl = _branch_alias_tables(_sel_end)
+            _quals = col_quals.get(_tl)
+            # 限定符必须属于本分支 FROM —— 全局 col_quals 会把其它
+            # UNION 分支的别名带进来（#144 batch8t：分支3 的裸 sbsj
+            # 不能落到只在分支2 出现的 t）。
+            _cands = [a for a in (_quals or ()) if a in _br_alias_tbl]
+            if len(_cands) == 1:
+                _al = _cands[0]
+            elif _modal in _cands:
+                _al = _modal
+            elif _cands:
+                _prev_word = _tl
+                continue
+            else:
+                # 无本分支限定证据：用 DDL 目录判定列归属 —— 列只存在于
+                # 一个分支表时直接取该别名（#144 batch8t：stock_quantity
+                # 只在 dat_trd_etfbulletin(g)，modal t 是错的）；目录
+                # 无法确定时退回 modal 主导别名。
+                _owners = [a for a, tb in _br_alias_tbl.items()
+                           if tb and _tl in _cat_cols.get(tb, ())]
+                if len(_owners) == 1:
+                    _al = _owners[0]
+                elif len(_owners) > 1 and _modal in _owners:
+                    _al = _modal
+                elif _owners:
+                    _prev_word = _tl
+                    continue
+                else:
+                    _al = _modal
+            # 前面是运算符/逗号/左括号/SELECT 起始才算裸列位置
+            _prevc = select_list[max(0, _tm.start() - 2):_tm.start()].rstrip()
+            if _prevc and _prevc[-1] not in '(,=<>+-*/%|&^~!:;? \t\n':
+                _prev_word = _tl
+                continue
+            edits.append((_ts, _ts + len(_tok), _al + '.' + _tok))
+            _prev_word = _tl
+    if not edits:
+        return sql
+    out = []
+    pos = 0
+    for _s, _e, _r in sorted(edits):
+        if _s < pos:
+            continue
+        out.append(sql[pos:_s])
+        out.append(_r)
+        pos = _e
+    out.append(sql[pos:])
+    return ''.join(out)
+
+
+def _select_list_qualifier(sql: str, pos: int, col: str, aliases: set) -> str:
+    """裸谓词列的分支内消歧：取 pos 所在 SELECT 分支投影列表里唯一
+    限定该列的别名；无法唯一确定时返回 ''。"""
+    kws = list(re.finditer(r'\b(select|union|from)\b', sql[:pos], re.IGNORECASE))
+    sel_end = None
+    for _km in reversed(kws):
+        if _km.group(1).lower() == 'select':
+            sel_end = _km.end()
+            break
+    if sel_end is None:
+        return ''
+    _frm = re.search(r'\bfrom\b', sql[sel_end:pos], re.IGNORECASE)
+    if not _frm:
+        return ''
+    select_list = sql[sel_end:sel_end + _frm.start()]
+    found = set()
+    for _qm in re.finditer(r'\b([a-zA-Z_]\w*)\.' + re.escape(col) + r'\b', select_list, re.IGNORECASE):
+        _a = _qm.group(1).lower()
+        if _a in aliases:
+            found.add(_a)
+    return next(iter(found)) if len(found) == 1 else ''
+
+
 def _rewrite_select_alias_columns(sql: str) -> str:
     import re as _re
     _ALIASES = {
@@ -6713,8 +9407,50 @@ def _find_registered_pkg(pkg: str, all_packages: dict):
     return None
 
 
-def _find_target_proc(pkg_name: str, proc_name: str, all_packages: dict, arg_count: int = None):
-    """Find a ProcedureInfo by package and procedure name. If arg_count is given, prefer overload with matching param count."""
+def _is_same_merged_service(proc, matched_pkg: str, all_packages: dict) -> bool:
+    """True when caller and callee emit into the SAME Service class.
+
+    Same-package calls are trivial; the interesting case is the
+    same-source-file multi-package merge (rust 009 merge_file_packages
+    语义): one SQL file defines several PACKAGEs whose procedures all land
+    in a single PackageInfo/Service. A qualified call like
+    `other_pkg.helper(...)` must then render `this.helper(...)` — the
+    `{svcName}.helper` form references a field that is never injected
+    (#144 batch6b, issue_144_crossblock_decl).
+    """
+    if not matched_pkg:
+        return False
+    if matched_pkg.lower() == (getattr(proc, "package", "") or "").lower():
+        return True
+    pkg_info = None
+    if all_packages:
+        pkg_info = all_packages.get(matched_pkg)
+        if pkg_info is None:
+            for _k, _v in all_packages.items():
+                if _k.lower() == matched_pkg.lower():
+                    pkg_info = _v
+                    break
+    if pkg_info is None:
+        return False
+    _proc_key = (getattr(proc, "proc_name", "") or "").lower()
+    _proc_pkg = (getattr(proc, "package", "") or "").lower()
+    for p in getattr(pkg_info, "procedures", []) or []:
+        if p is proc:
+            return True
+        if ((p.proc_name or "").lower() == _proc_key
+                and (getattr(p, "package", "") or "").lower() == _proc_pkg):
+            return True
+    return False
+
+
+def _find_target_proc(pkg_name: str, proc_name: str, all_packages: dict, arg_count: Optional[int] = None, arg_types: Optional[list] = None):
+    """Find a ProcedureInfo by package and procedure name. If arg_count is given, prefer overload with matching param count.
+
+    多个同 arity 重载时（#verify16），按 (实参类型 → 形参类型) 兼容度评分选最优：
+    实测 prc_auto_send_mail_interface 有 6/9/10/11 参重载，仅按 arity 选中 9 参
+    （String×7 形参）而调用方第 7 参是 Map —— 11 参重载（Map p_i_param_list）
+    才是正确目标。
+    """
     if not all_packages:
         return None
     pkg = all_packages.get(pkg_name)
@@ -6723,10 +9459,51 @@ def _find_target_proc(pkg_name: str, proc_name: str, all_packages: dict, arg_cou
     candidates = [p for p in pkg.procedures if p.proc_name.lower() == proc_name.lower()]
     if not candidates:
         return None
+
+    def _compat_score(p) -> int:
+        if not arg_types:
+            return 0
+        s = 0
+        for i, a in enumerate(arg_types):
+            if i >= len(p.parameters):
+                break
+            pt = p.parameters[i].java_type
+            if not a or a in ("Object", "") or pt in ("Object", "Map<String, Object>", "void"):
+                s += 1
+            elif a == pt:
+                s += 2
+            elif (a in ("Long", "long", "Integer", "int", "Double", "double", "Float", "float", "java.math.BigDecimal")
+                  and pt in ("Long", "long", "Integer", "int", "Double", "double", "Float", "float", "java.math.BigDecimal")):
+                s += 1
+            elif pt == "String" and "AtomicReference" not in a and a != "Map<String, Object>":
+                s += 1
+            elif a.startswith("AtomicReference") and pt.startswith("AtomicReference"):
+                s += 1
+        return s
+
     if arg_count is not None:
+        # 类型兼容度优先（#verify16）：同 arity 候选多个，或存在更高 arity 但
+        # 形参类型与实参更匹配的重载（DEFAULT 尾参补齐）时，按评分选择。
+        if arg_types:
+            _scored = [p for p in candidates if len(p.parameters) >= arg_count]
+            if _scored:
+                _scored.sort(key=lambda p: (-_compat_score(p), len(p.parameters)))
+                if _compat_score(_scored[0]) > 0:
+                    return _scored[0]
         exact = [p for p in candidates if len(p.parameters) == arg_count]
         if exact:
+            if len(exact) > 1 and arg_types:
+                exact.sort(key=lambda p: -_compat_score(p))
             return exact[0]
+        # SQL 调用可省略带 DEFAULT 的尾参（#verify16）：优先选择能容纳全部
+        # 实参的最小重载，配合调用侧的 DEFAULT 补齐逻辑（对齐跨包 Issue-136-G）。
+        _fits = [p for p in candidates if len(p.parameters) >= arg_count]
+        if _fits:
+            if len(_fits) > 1 and arg_types:
+                _fits.sort(key=lambda p: (-_compat_score(p), len(p.parameters)))
+            else:
+                _fits.sort(key=lambda p: len(p.parameters))
+            return _fits[0]
     return candidates[0]
 
 
@@ -6824,17 +9601,43 @@ def _process_procedure_call(call_data: dict, proc: ProcedureInfo, all_packages: 
     if matched_pkg:
         svc_name = f"{package_to_classname(matched_pkg).lower()}Service"
         method = java_method_name(func)
-        target_proc_info = _find_target_proc(matched_pkg, func, all_packages, arg_count=len(args))
+        # #144 batch5g：传入实参类型参与重载评分 —— 同 arity 重载（如
+        # inst_log 的 VARCHAR2/MAP 变体）仅靠 arg_count 会选错目标。
+        _call_arg_types = [_infer_expr_type(a, proc) if isinstance(a, dict) else "Object" for a in args]
+        target_proc_info = _find_target_proc(matched_pkg, func, all_packages, arg_count=len(args), arg_types=_call_arg_types)
         out_param_java_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out}
         target_out_indices = set()
+        # #144 batch5g：REFCURSOR OUT 形参不在 Java 签名中（结果走返回值/
+        # {name}Result 列表）——实参位要整体跳过并把调用返回值赋给
+        # 对应游标结果变量（procInOutManagementFlow/prcCheckData12 族）。
+        target_refcursor_indices = set()
         if target_proc_info:
             target_out_indices = {i for i, p in enumerate(target_proc_info.parameters) if p.is_out}
+            target_refcursor_indices = {
+                i for i, p in enumerate(target_proc_info.parameters)
+                if p.is_out and p.is_refcursor
+            }
         resolved_args = []
+        _refcursor_result_vars: list = []
+        _pre_call_lines: list = []
+        _post_call_lines: list = []
         for i, a in enumerate(args):
+            if target_proc_info and i in target_refcursor_indices:
+                _rcv = _extract_var_name_from_expr(a)
+                if _rcv:
+                    _refcursor_result_vars.append(f"{snake_to_camel(_rcv)}Result")
+                continue
             if target_proc_info and i in target_out_indices:
-                # OUT/INOUT args pass the caller's AtomicReference itself — never dereferenced
+                # OUT/INOUT args go through the carrier decision matrix (#144):
+                # transit on inner-type match, temp carrier + writeback on
+                # mismatch, typed wrap for plain values — never a bare
+                # dereference.
+                _tp = target_proc_info.parameters[i]
                 raw_java = _expr_to_java(a, proc, as_read=False)
-                resolved_args.append(raw_java)
+                _expr, _pre, _post = _plan_out_arg(a, raw_java, proc, _tp.java_type)
+                resolved_args.append(_expr)
+                _pre_call_lines.extend(_pre)
+                _post_call_lines.extend(_post)
             else:
                 a_java = _expr_to_java(a, proc, as_read=True)
                 if target_proc_info and i < len(target_proc_info.parameters):
@@ -6849,17 +9652,42 @@ def _process_procedure_call(call_data: dict, proc: ProcedureInfo, all_packages: 
                             if a_java_type in ("long", "Long", "int", "Integer", "double", "Double", "float", "Float", "java.math.BigDecimal"):
                                 a_java = f"String.valueOf({a_java})"
                     else:
-                        a_java = _coerce_java_arg(a_java, tptype)
+                        a_java = _coerce_java_arg(a_java, tptype, _infer_expr_type(a, proc))
+                        # #144 batch5g：自定义 RECORD 形参接收 Map/Object 实参
+                        # （跨包 record 类型本地按 Map 建模）—— 经 Object 中转
+                        # 显式 cast 到被调方 Service 限定的 record 类型。
+                        _src_t = _infer_expr_type(a, proc)
+                        if (_looks_like_custom_record(tptype) and a_java != "null"
+                                and _src_t != tptype
+                                and (_src_t in ("Object", "Map", "Map<String, Object>", "")
+                                     or ".get(" in a_java or "HashMap" in a_java)):
+                            _qsvc = f"{package_to_classname(getattr(target_proc_info, 'package', '') or '')}Service"
+                            _qt = f"{_qsvc}.{tptype}" if _qsvc != "Service" else tptype
+                            a_java = f"({_qt}) (Object) {a_java}"
                 resolved_args.append(a_java)
         if target_proc_info:
-            while len(resolved_args) < len(target_proc_info.parameters):
-                _pad = target_proc_info.parameters[len(resolved_args)]
+            # Java 签名不含 REFCURSOR OUT 位 —— 按可见形参数补齐尾参。
+            _java_param_count = sum(
+                1 for _p in target_proc_info.parameters
+                if not (_p.is_out and _p.is_refcursor)
+            )
+            _java_params = [
+                _p for _p in target_proc_info.parameters
+                if not (_p.is_out and _p.is_refcursor)
+            ]
+            while len(resolved_args) < _java_param_count:
+                _pad = _java_params[len(resolved_args)]
                 if _pad.is_out:
-                    resolved_args.append("new java.util.concurrent.atomic.AtomicReference<>(null)")
+                    # Typed carrier — diamond inference cannot type `<>(null)`.
+                    resolved_args.append(f"new java.util.concurrent.atomic.AtomicReference<{_pad.java_type}>(null)")
+                elif _pad.default_value is not None:
+                    # Oracle DEFAULT 尾参可省略（#144 batch5g：inst_log 的
+                    # p_i_result_type/p_i_user_code）——补默认值字面量。
+                    resolved_args.append(_param_default_java(_pad))
                 else:
                     resolved_args.append("null")
         args_java = ", ".join(resolved_args)
-        is_self_call = (matched_pkg.lower() == proc.package.lower())
+        is_self_call = _is_same_merged_service(proc, matched_pkg, all_packages)
         if is_self_call:
             pkg_info = all_packages.get(matched_pkg)
             proc_exists = pkg_info and any(
@@ -6879,7 +9707,13 @@ def _process_procedure_call(call_data: dict, proc: ProcedureInfo, all_packages: 
         if not is_self_call:
             proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched_pkg))
         call_target = f"this.{method}" if is_self_call else f"{svc_name}.{method}"
-        proc.java_logic_lines.append(f"{call_target}({args_java});")
+        proc.java_logic_lines.extend(_pre_call_lines)
+        if len(_refcursor_result_vars) == 1:
+            # REFCURSOR OUT → 被调方法返回 List<Map<...>>，落到游标结果变量。
+            proc.java_logic_lines.append(f"{_refcursor_result_vars[0]} = {call_target}({args_java});")
+        else:
+            proc.java_logic_lines.append(f"{call_target}({args_java});")
+        proc.java_logic_lines.extend(_post_call_lines)
     else:
         full_name = ".".join(func_name_parts)
         UNRESOLVED_CALLS.append(UnresolvedCall(
@@ -6905,11 +9739,23 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                 if _exc_var_name and _exc_var_name in _PACKAGE_VARIABLES:
                     _PACKAGE_VAR_WRITTEN.add(_exc_var_name)
                 expr_raw = sv.get("expression", {})
-                expr = _expr_to_java(expr_raw, proc, all_packages=all_packages)
+                _bool_ctx = False
+                if re.fullmatch(r'[A-Za-z_$][\w$]*', target or ""):
+                    _tt = _infer_target_type(target, proc)
+                    _tt = _carrier_inner(_tt) or _tt
+                    _bool_ctx = _tt in ("Boolean", "boolean")
+                expr = _expr_to_java(expr_raw, proc, all_packages=all_packages,
+                                     _bool_value=_bool_ctx)
                 errm_repl = "__SQLERRM__" if in_catch else '""'
                 expr = re.sub(r'\bsqlerrm\b', errm_repl, expr, flags=re.IGNORECASE)
                 expr = re.sub(r'\bsqlcode\b', 'String.valueOf(-1)', expr, flags=re.IGNORECASE)
-                if target in out_java_names:
+                # REFCURSOR OUT params are dropped from the signature; their
+                # value lives in the `{name}Result` list — never emit `.set()`.
+                if target in {snake_to_camel(p.name) for p in proc.parameters
+                              if p.is_out and p.is_refcursor}:
+                    _lines.append(f"{indent}{target}Result = {expr};")
+                elif target in out_java_names:
+                    expr = _tox_canonical(expr)
                     if target in out_string_names and not _is_string_expr(expr):
                         expr = f"String.valueOf({expr})"
                     elif target in out_long_names and _is_string_expr(expr) and not _is_long_expr(expr):
@@ -6917,7 +9763,16 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                     elif target in out_long_names and _is_bare_int_literal(expr):
                         expr = f"Long.valueOf({expr})"
                     elif target in out_long_names and not _is_long_expr(expr):
-                        expr = f"((Number) {expr}).longValue()"
+                        # #144 batch5f: 裸 String 变量 —— `(Number) String` 强转
+                        # 不合法（InOutManagement catch 块 cFailResult）。
+                        if _bare_var_decl_type(expr, proc) == "String":
+                            expr = f"Long.valueOf({expr})"
+                        elif _tox_call_kind(expr) is not None:
+                            # R3: `_toX` 装箱可空值直接进 `.set()`，null 传播。
+                            if _tox_call_kind(expr) != "Long":
+                                expr = f"_toLong({expr})"
+                        else:
+                            expr = f"((Number) {_paren_cast_operand(expr)}).longValue()"
                     elif target in out_bigdecimal_names:
                         if _is_bare_int_literal(expr):
                             expr = f"java.math.BigDecimal.valueOf({expr})"
@@ -6926,9 +9781,9 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                         elif _is_numeric_literal_expr(expr):
                             pass
                         elif "mapper." in expr:
-                            expr = f"((java.math.BigDecimal) {expr})"
+                            expr = f"((java.math.BigDecimal) {_paren_cast_operand(expr)})"
                         elif not _is_string_expr(expr):
-                            expr = f"new java.math.BigDecimal(String.valueOf({expr}))"
+                            expr = f"_toBigDecimal({expr})"
                     _lines.append(f"{indent}{target}.set({expr});")
                 else:
                     if target.startswith("__MAP_PUT__"):
@@ -7025,71 +9880,31 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                 _lines.append(f"{indent}return;")
             elif sk == "ProcedureCall":
                 if all_packages:
-                    func_name_parts = sv.get("name", [])
-                    call_args = sv.get("arguments", [])
-                    if len(func_name_parts) >= 3:
-                        pkg = func_name_parts[-2]
-                        func = func_name_parts[-1]
-                    elif len(func_name_parts) == 2:
-                        pkg = func_name_parts[0]
-                        func = func_name_parts[1]
-                    elif len(func_name_parts) == 1 and proc.package:
-                        pkg = proc.package
-                        func = func_name_parts[0]
-                    else:
-                        _lines.append(f"{indent}// CALL {'.'.join(func_name_parts)}(...)")
-                        continue
-                    if func.lower() == "raise_application_error":
-                        for _rl in _emit_raise_application_error(call_args, proc):
-                            _lines.append(f"{indent}{_rl}")
-                        continue
-                    matched = _find_registered_pkg(pkg, all_packages)
-                    if matched:
-                        svc_name = f"{package_to_classname(matched).lower()}Service"
-                        method = java_method_name(func)
-                        target_proc_info = _find_target_proc(matched, func, all_packages, arg_count=len(call_args))
-                        _out_param_java_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out}
-                        _target_out_indices = set()
-                        if target_proc_info:
-                            _target_out_indices = {i for i, p in enumerate(target_proc_info.parameters) if p.is_out}
-                        _resolved = []
-                        for i, a in enumerate(call_args):
-                            if target_proc_info and i in _target_out_indices:
-                                raw_java = _expr_to_java(a, proc, as_read=False)
-                                _resolved.append(raw_java)
-                            else:
-                                a_java = _expr_to_java(a, proc, as_read=True)
-                                if target_proc_info and i < len(target_proc_info.parameters):
-                                    tptype = target_proc_info.parameters[i].java_type
-                                    if tptype == "String":
-                                        if ".get(" in a_java:
-                                            a_java = f"String.valueOf({a_java})" if ".get(" in a_java else f"(String) {a_java}"
-                                        elif not a_java.startswith('"'):
-                                            a_java_type = _infer_expr_type(a, proc)
-                                            if a_java_type == "Object":
-                                                a_java_type = _infer_target_type(a_java, proc)
-                                            if a_java_type in ("long", "Long", "int", "Integer", "double", "Double", "float", "Float", "java.math.BigDecimal"):
-                                                a_java = f"String.valueOf({a_java})"
-                                            # Type inference unavailable for a bare variable — String.valueOf
-                                            # is identity for String vars and numeric-safe otherwise
-                                            elif a_java_type == "Object" and re.match(r'^[a-zA-Z_]\w*$', a_java):
-                                                a_java = f"String.valueOf({a_java})"
-                                    else:
-                                        a_java = _coerce_java_arg(a_java, tptype)
-                                _resolved.append(a_java)
-                        args_java = ", ".join(_resolved)
-                        is_self_call = (matched.lower() == proc.package.lower())
-                        if not is_self_call:
-                            proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched))
-                        call_target = f"this.{method}" if is_self_call else f"{svc_name}.{method}"
-                        _lines.append(f"{indent}{call_target}({args_java});")
-                    else:
-                        full_name = ".".join(func_name_parts)
-                        _lines.append(f"{indent}// CALL {full_name}(...)")
+                    # #144 batch5g：委托给 _process_procedure_call —— handler
+                    # 内调用同样需要 arg_types 重载评分、REFCURSOR 跳过与
+                    # DEFAULT 尾参补齐（inst_log/procSaveInOutLog 族）。
+                    # 其产出追加在 java_logic_lines 尾部，搬入 _lines 并加
+                    # handler 缩进。
+                    _pc_mark = len(proc.java_logic_lines)
+                    _process_procedure_call(sv, proc, all_packages)
+                    for _pl in proc.java_logic_lines[_pc_mark:]:
+                        _lines.append(f"{indent}{_pl}" if _pl.strip() else _pl)
+                    del proc.java_logic_lines[_pc_mark:]
                 else:
-                    _lines.append(f"{indent}// log error")
+                    _lines.append(f"{indent}// CALL {'.'.join(sv.get('name', []))}(...)")
             elif sk == "Perform":
-                _lines.append(f"{indent}// log error")
+                if all_packages:
+                    # #144 batch8m: handler 内 PERFORM は従来一律ドロップ
+                    # （`// log error`）—— pg_advisory_unlock 等ネイティブ
+                    # 解放呼出も消え、advisory lock が漏洩して IT タイムアウト
+                    # していた。ProcedureCall と同じく _process_perform に委譲。
+                    _pc_mark = len(proc.java_logic_lines)
+                    _process_perform(sv, proc, all_packages)
+                    for _pl in proc.java_logic_lines[_pc_mark:]:
+                        _lines.append(f"{indent}{_pl}" if _pl.strip() else _pl)
+                    del proc.java_logic_lines[_pc_mark:]
+                else:
+                    _lines.append(f"{indent}// PERFORM {sv.get('query', '')}")
             else:
                 _lines.append(f"{indent}// {sk}")
     return _lines
@@ -7188,23 +10003,68 @@ def _wrap_try_catch(body_lines: list, handlers: list, proc: ProcedureInfo, all_p
         result = body_lines
 
     resolved = []
-    in_catch = False
-    catch_var = "e"
+    # Scope-aware marker resolution (#144): `__SQLERRM__` is only meaningful
+    # inside a catch handler, where it must name THAT catch's variable. The
+    # old flat `in_catch` latch never reset, so a marker in a try body that
+    # followed a nested `} catch` resolved to the inner (out-of-scope)
+    # variable — e.g. `e3.getMessage()` inside the outer try → 找不到符号.
+    # Track a stack of try/catch frames instead: `try {` pushes, a
+    # `} catch (Exception var) {` line swaps the top frame for a catch
+    # frame carrying `var`, and every other `{`/`}` pushes/pops an "other"
+    # frame so if/for/while braces stay balanced.
+    _frames = []  # each: "try" | "other" | ("catch", varname)
+
+    def _innermost_catch():
+        # Nearest enclosing try/catch frame wins: "other" frames (if/for/…)
+        # are transparent, but a nested `try` shadows an outer catch —
+        # sqlerrm inside a nested try body is not the outer catch's error.
+        for _f in reversed(_frames):
+            if _f == "try":
+                return None
+            if isinstance(_f, tuple):
+                return _f
+        return None
+
     for line in result:
-        _cm = re.match(r'\s*}\s*catch\s*\(\s*[\w.]+\s+(\w+)\s*\)', line)
-        if _cm:
-            in_catch = True
-            catch_var = _cm.group(1)
+        _in_catch = _innermost_catch()
         if "__SQLERRM__" in line:
-            replacement = f"{catch_var}.getMessage()" if in_catch else '""'
+            replacement = f"{_in_catch[1]}.getMessage()" if _in_catch else '""'
             line = line.replace("__SQLERRM__", replacement)
         if "__SQLCODE__" in line:
-            replacement = "String.valueOf(-1)" if in_catch else "\"00000\""
+            replacement = "String.valueOf(-1)" if _in_catch else "\"00000\""
             line = line.replace("__SQLCODE__", replacement)
         if "__SQLSTATE__" in line:
-            replacement = "\"00000\"" if in_catch else "\"00000\""
+            replacement = "\"00000\"" if _in_catch else "\"00000\""
             line = line.replace("__SQLSTATE__", replacement)
         resolved.append(line)
+
+        # Update the frame stack from this line's structural tokens, in
+        # order: `try {`, `} catch (…) {`, `} finally {`, then bare braces.
+        _struct = re.finditer(
+            r'try\s*\{|\}\s*catch\s*\([^)]*?\b(\w+)\s*\)\s*\{|\}\s*finally\s*\{|[{}]',
+            line,
+        )
+        for _m in _struct:
+            _tok = _m.group(0)
+            if _tok.rstrip().endswith("catch") or "catch" in _tok:
+                # `} catch (Exception var) {` — the `}` closes the try
+                # frame, the catch frame opens in its place.
+                if _frames and _frames[-1] == "try":
+                    _frames.pop()
+                elif _frames:
+                    _frames.pop()
+                _frames.append(("catch", _m.group(1)))
+            elif _tok.rstrip().endswith("finally") or "finally" in _tok:
+                if _frames:
+                    _frames.pop()
+                _frames.append("other")
+            elif _tok.strip() == "try {" or _tok.rstrip().endswith("try {") or re.match(r'try\s*\{', _tok):
+                _frames.append("try")
+            elif _tok == "{":
+                _frames.append("other")
+            elif _tok == "}":
+                if _frames:
+                    _frames.pop()
 
     return _merge_duplicate_catches(resolved)
 
@@ -7224,12 +10084,24 @@ def _process_case_stmt(case_data: dict, proc: ProcedureInfo, all_packages: dict,
     else_stmts = case_data.get("else_stmts", [])
 
     operand_type = _infer_expr_type(case_data.get("expression", {}), proc)
-    is_primitive = operand_type in ("int", "Integer", "long", "Long", "short", "Short", "byte", "Byte", "double", "Double", "float", "Float", "boolean", "Boolean")
+    # R1-P5: boxed integral types are not primitive — `==` is reference
+    # equality; route them through strict SQL 3VL value comparison.
+    is_primitive = operand_type in ("int", "long", "short", "byte", "double", "float", "boolean")
+    operand_num_kind = _boxed_num_kind(operand_type) if not is_primitive else None
     first = True
     for when in whens:
         cond = _expr_to_java(when.get("condition", {}), proc, all_packages=all_packages)
         keyword = "if" if first else "} else if"
-        cmp = f"{operand} == {cond}" if is_primitive else f"java.util.Objects.equals({operand}, {cond})"
+        if operand_num_kind:
+            _cond_type = _infer_expr_type(when.get("condition", {}), proc)
+            _cond_kind = _boxed_num_kind(_cond_type)
+            if _cond_kind and _cond_kind != operand_num_kind:
+                cond = _coerce_type(cond, _cond_type, operand_num_kind)
+            cmp = _num_eq3vl(operand, cond, operand_num_kind, negated=False) or f"{operand} == {cond}"
+        elif is_primitive:
+            cmp = f"{operand} == {cond}"
+        else:
+            cmp = f"java.util.Objects.equals({operand}, {cond})"
         proc.java_logic_lines.append(f"{keyword} ({cmp}) {{")
         first = False
         for s in _iter_statements(when.get("stmts", [])):
@@ -7473,7 +10345,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                 java = p.java_type
                                 break
                         if not jdbc and arg_name in proc.local_vars:
-                            java = proc.local_vars[arg_name]
+                            java = _carrier_inner_java_type(proc.local_vars[arg_name])
                             jdbc = java_type_to_jdbc(java)
                         if jdbc and java:
                             placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -7505,7 +10377,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                 java = p.java_type
                                 break
                         if not jdbc and arg_name in proc.local_vars:
-                            java = proc.local_vars[arg_name]
+                            java = _carrier_inner_java_type(proc.local_vars[arg_name])
                             jdbc = java_type_to_jdbc(java)
                         if jdbc and java:
                             placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -7635,7 +10507,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                     java = p.java_type
                                     break
                             if not jdbc and arg_name in proc.local_vars:
-                                java = proc.local_vars[arg_name]
+                                java = _carrier_inner_java_type(proc.local_vars[arg_name])
                                 jdbc = java_type_to_jdbc(java)
                             if jdbc and java:
                                 placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -7715,6 +10587,8 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                 seen.add(arg_java)
                                 var_type = proc.local_vars.get(arg_name, "Object")
                                 extra.append((arg_java, var_type))
+                _dot_access_exprs.update(getattr(proc, "_dot_access_exprs", {}))
+                extra = _append_dot_access_params(proc, sql_text, extra)
                 param_args = _build_param_args_from_template(proc, template_params, extra, sql_text, _dot_access_exprs)
                 _add_dml(proc, DmlStatement(
                     sql_type=sql_type,
@@ -7760,7 +10634,6 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
 
     dynamic_template = proc.dynamic_sql_templates.get(var_name) if var_name else None
     concat_chain = proc.sql_concat_chain.get(var_name, []) if var_name else []
-
     if dynamic_template and not sql_text:
         sql_template, template_params = dynamic_template
         sql_text = sql_template
@@ -7780,7 +10653,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                             java = p.java_type
                             break
                     if not jdbc and arg_name in proc.local_vars:
-                        java = proc.local_vars[arg_name]
+                        java = _carrier_inner_java_type(proc.local_vars[arg_name])
                         jdbc = java_type_to_jdbc(java)
                     if jdbc and java:
                         placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
@@ -7837,9 +10710,46 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                 arg_type = p.java_type
                                 break
                         extra.append((arg_java, arg_type))
-        param_args = _build_param_args_from_template(proc, template_params, extra, sql_text)
+        extra = _append_dot_access_params(proc, sql_text, extra)
+        param_args = _build_param_args_from_template(proc, template_params, extra, sql_text, getattr(proc, "_dot_access_exprs", None))
         dynamic_conditions = _collect_dynamic_conditions(proc, var_name)
         if dynamic_conditions:
+            # #144 batch4d：concat-chain 片段里的位置绑定标记同样要落到
+            # USING 参数（基础模板已替换，片段此前原样漏进 <if>）。
+            # 字面 :N 是绝对位置；$k 是片段内相对序号，按基础模板已用
+            # 绑定数 + 前序片段累计做偏移，还原 EXECUTE 时的 :N 语义。
+            def _uph_for(pos_idx: int) -> str | None:
+                if pos_idx < 1 or pos_idx > len(using_args) or not isinstance(using_args[pos_idx - 1], dict):
+                    return None
+                _uan = _extract_var_name_from_expr(using_args[pos_idx - 1].get("argument", {}))
+                if not _uan:
+                    return None
+                _ujn = snake_to_camel(_uan)
+                _ujdbc = _uja = None
+                for _p in proc.parameters:
+                    if _p.name.lower() == _uan.lower():
+                        _ujdbc = sql_type_to_jdbc(_p.sql_type)
+                        _uja = _p.java_type
+                        break
+                if not _ujdbc and _uan in proc.local_vars:
+                    _uja = _carrier_inner_java_type(proc.local_vars[_uan])
+                    _ujdbc = java_type_to_jdbc(_uja)
+                return (f'#{{{_ujn}, jdbcType={_ujdbc}, javaType={_uja}}}'
+                        if _ujdbc and _uja else f'#{{{_ujn}}}')
+
+            _bind_off = max((int(m) for m in re.findall(r'\$(\d+)', sql_template)), default=0)
+            for _dc in dynamic_conditions:
+                for _pos, _uarg in enumerate(using_args, 1):
+                    _uph = _uph_for(_pos)
+                    if _uph:
+                        _dc.sql_fragment = re.sub(rf':\s*{_pos}(?!\d)', _uph, _dc.sql_fragment)
+                _marks = sorted({int(m) for m in re.findall(r'\$(\d+)', _dc.sql_fragment)})
+                for _k in _marks:
+                    _uph = _uph_for(_bind_off + _k)
+                    if _uph:
+                        _dc.sql_fragment = re.sub(rf'\${_k}(?!\d)', _uph, _dc.sql_fragment)
+                if _marks:
+                    _bind_off += max(_marks)
             _dc_refs = set()
             for dc in dynamic_conditions:
                 _dc_refs.update(re.findall(r'[#\$]\{(\w+)', dc.sql_fragment))
@@ -7911,6 +10821,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                 result_type = proc.local_vars.get(first_var, "Object")
         elif sql_type == "select":
             result_type = "Map<String, Object>"
+        extra = _append_dot_access_params(proc, sql_text, extra)
         _add_dml(proc, DmlStatement(
             sql_type=sql_type,
             method_id=mapper_method,
@@ -8169,8 +11080,15 @@ def _reconstruct_sql_from_concat(expr: dict, proc: ProcedureInfo):
     return (sql_template, param_list)
 
 
-def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureInfo):
-    """Recursively flatten BinaryOp(||) into template parts."""
+def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureInfo, _bind_seq: list | None = None):
+    """Recursively flatten BinaryOp(||) into template parts.
+
+    `_bind_seq` 是单次顶层展平内的位置绑定序号计数（`:'' || <for-var>`
+    构造文本 → `$1`/`$2`…，由 USING 位置替换消费）；递归共享、顶层各自
+    从 1 开始，保证同一表达式重复展平结果确定（concat-chain 去重依赖）。
+    """
+    if _bind_seq is None:
+        _bind_seq = [0]
     if not isinstance(expr, dict):
         return
 
@@ -8180,8 +11098,8 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                 proc._inline_unquote_next = False
             op = val.get("op", "")
             if op == "||":
-                _flatten_concat(val.get("left", {}), parts, param_list, proc)
-                _flatten_concat(val.get("right", {}), parts, param_list, proc)
+                _flatten_concat(val.get("left", {}), parts, param_list, proc, _bind_seq)
+                _flatten_concat(val.get("right", {}), parts, param_list, proc, _bind_seq)
             else:
                 parts.append(f" {_java_op_symbol(op)} ")
         elif key == "Literal":
@@ -8204,8 +11122,38 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
             var_parts = val if isinstance(val, list) else [val]
             var_name = var_parts[-1] if var_parts else ""
             if var_name:
-                if var_name in proc.sql_expr_vars:
-                    inline_sql, inline_params = _inline_sql_expr(proc.sql_expr_vars[var_name], proc)
+                _sexpr = proc.sql_expr_vars.get(var_name)
+                _sexpr_kind = next(iter(_sexpr), "") if isinstance(_sexpr, dict) else ""
+                # #144 batch8o：赋值链别名（v := w / v := r.col）不是 SQL 表达式，
+                # 内联会把 _typed_placeholder 的 #{...} 打进标识符位置
+                # （updateUpdateBaseInfo 的 `UPDATE #{vTableName}`）。
+                # Literal.String 保存的是 SQL 片段文本本身，concat 语义是值原样
+                # 拼接 —— 直接内联内容；此前 _expr_to_sql_fragment 再包一层引号
+                # 产生 `' AND t.usage = 'T''` 非法字面量。
+                _sexpr_is_alias = _sexpr_kind in ("PlVariable", "ColumnRef")
+                if (isinstance(_sexpr, dict) and _sexpr_kind == "Literal"
+                        and isinstance(_sexpr.get("Literal"), dict)
+                        and "String" in _sexpr["Literal"]):
+                    parts.append(_sexpr["Literal"]["String"])
+                    proc.inlined_sql_vars.add(var_name)
+                    proc._inline_unquote_next = True
+                    continue
+                if (var_name in proc.sql_expr_vars and not _sexpr_is_alias
+                        and isinstance(_sexpr, dict)):
+                    inline_sql, inline_params = _inline_sql_expr(_sexpr, proc)
+                    if _frag_refs_loop_record(inline_sql, proc):
+                        # Issue #144 batch2b：该变量的拼接链在循环体内引用了循环记录
+                        # 字段（j.column_name）；模板只需值占位符，展开会把循环变量
+                        # 越界引用拖进循环外的 mapper 调用（找不到符号）。
+                        java_name = snake_to_camel(var_name)
+                        is_identifier = _is_identifier_context(parts)
+                        if is_identifier:
+                            parts.append(f"${{{java_name}}}")
+                        else:
+                            parts.append(f"#{{{java_name}}}")
+                        param_list.append((java_name, is_identifier))
+                        proc._inline_unquote_next = True
+                        continue
                     if parts and parts[-1].rstrip().endswith("'"):
                         last = parts[-1].rstrip()
                         parts[-1] = last[:-1].rstrip()
@@ -8215,6 +11163,23 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                     proc._inline_unquote_next = True
                 else:
                     java_name = snake_to_camel(var_name)
+                    _prev = parts[-1].rstrip() if parts else ""
+                    # 前导字面量须以 ':' 结尾且冒号前有 SQL 内容（`= :`、`IN (:`
+                    # 形态）；孤立的 ':' 字面量（IN 子句构造器 ':' || i）不算——
+                    # 那种变量整体作为 #{param} 值传递，不是模板绑定记号。
+                    _is_bind_prefix = (_prev.endswith(":")
+                                       and bool(_prev[:-1].strip())
+                                       and var_name in getattr(proc, "_for_range_vars", set()))
+                    if _is_bind_prefix:
+                        # #144 batch4d：' = :' || <for-range-var> 是位置绑定索引
+                        # 构造文本（产出 :1、:2…），绑定值由 USING 侧提供；
+                        # 不能落成 ${n}/#{n} 参数——n 的作用域在循环内，
+                        # EXECUTE 调用点在循环外（javac 找不到符号）。
+                        # 前导 ':' 随 $k 一起被 USING 位置替换消费。
+                        _bind_seq[0] += 1
+                        parts[-1] = parts[-1].rstrip()[:-1]
+                        parts.append(f"${_bind_seq[0]}")
+                        continue
                     is_identifier = _is_identifier_context(parts)
                     if is_identifier:
                         parts.append(f"${{{java_name}}}")
@@ -8250,7 +11215,28 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                 func_sql = _function_call_to_sql(func_name, args, proc)
                 parts.append(func_sql)
             else:
-                parts.append(f"/* FunctionCall:{func_name} */")
+                is_identifier = _is_identifier_context(parts)
+                # #144 batch8o：标识符位置的字符串函数（SET t.upper(trim(col)) = :1
+                # 动态列名）无法用 #{} 绑定 —— 落成 ${ph} 原文替换，实参由
+                # _dot_access_exprs 携带等价 Java 表达式。值位置必须保留 SQL
+                # 函数本身（nvl/upper 是逐行求值，不能在 Java 侧算一次）。
+                _fj = (_sql_string_func_to_java(func_name, val.get("args", []), proc)
+                       if is_identifier else None)
+                if _fj is not None:
+                    _ph = f"vFuncExpr{len(param_list)}"
+                    while any(n == _ph for n, _t in param_list):
+                        _ph += "x"
+                    if not hasattr(proc, "_dot_access_exprs"):
+                        proc._dot_access_exprs = {}
+                    proc._dot_access_exprs[_ph] = _fj
+                    _lvkey = "v_func_expr_" + _ph[len("vFuncExpr"):]
+                    if _lvkey not in proc.local_vars:
+                        proc.local_vars[_lvkey] = "String"
+                    param_list.append((_ph, True))
+                    parts.append(f"${{{_ph}}}")
+                else:
+                    _fsql = _sql_func_call_to_sql(func_name, val.get("args", []), proc, param_list)
+                    parts.append(_fsql if _fsql is not None else f"/* FunctionCall:{func_name} */")
         elif key == "SysDate" or (isinstance(val, str) and val == "SysDate"):
             parts.append("CURRENT_TIMESTAMP")
 
@@ -8266,6 +11252,22 @@ def _is_identifier_context(parts: list) -> bool:
         return True
     trailing = parts[-1].rstrip() if parts else ""
     if trailing.endswith("'"):
+        # リテラル片は引用符を保持したまま ('t.' / 'UPDATE ' 等) —— 外側の
+        # 閉じ引用符ではなく内側の末尾で判定する。't.' → 修飾列名、
+        # 'UPDATE ' → テーブル名位置は識別子（#144 batch8m:
+        # selectParInstCheckRule の `t.#{isCheck}` / updateUpdateBaseInfo の
+        # `UPDATE #{vTableName}` 構文エラー族）。
+        _inner = trailing
+        if len(_inner) >= 2 and _inner.startswith("'"):
+            _inner = _inner[1:]
+        if _inner.endswith("'"):
+            _inner = _inner[:-1]
+        _inner_r = _inner.rstrip()
+        if _inner_r.endswith("."):
+            return True
+        _tail_kw = _inner_r.lower().rsplit(None, 1)[-1] if _inner_r.split() else ""
+        if _tail_kw in ("update", "from", "join", "into", "table", "truncate"):
+            return True
         return False
     if trailing.endswith("=") or trailing.endswith("= '") or trailing.endswith("='"):
         return False
@@ -8277,12 +11279,12 @@ def _typed_placeholder(var_name: str, proc: ProcedureInfo) -> str:
     var_type = None
     for vn, vt in proc.local_vars.items():
         if snake_to_camel(vn) == java_name:
-            var_type = vt
+            var_type = _carrier_inner_java_type(vt)
             break
     if not var_type:
         for p in proc.parameters:
             if p.java_name == java_name:
-                var_type = p.java_type
+                var_type = _carrier_inner_java_type(p.java_type)
                 break
     jdbc = java_type_to_jdbc(var_type) if var_type else None
     if jdbc and var_type:
@@ -8318,6 +11320,86 @@ def _function_call_to_sql(func_name: str, args: list, proc: ProcedureInfo) -> st
     return f"{func_name}()"
 
 
+_DYNAMIC_SQL_FUNC_WHITELIST = frozenset({
+    "upper", "lower", "trim", "initcap", "translate", "substr", "substring",
+    "instr", "position", "length", "lengthb", "lpad", "rpad", "replace",
+    "concat", "nvl", "nvl2", "coalesce", "nullif", "decode", "greatest",
+    "least", "to_char", "to_date", "to_number", "to_timestamp",
+    "add_months", "months_between", "last_day", "next_day", "trunc",
+    "round", "abs", "mod", "power", "sqrt", "sign", "ceil", "floor",
+    "regexp_replace", "regexp_substr", "regexp_like", "regexp_instr",
+    "regexp_count", "json_value", "json_query", "xmlconcat",
+})
+
+
+def _sql_func_call_to_sql(func_name: str, args: list, proc: ProcedureInfo,
+                          param_list: list) -> str | None:
+    """值位置的函数调用 → `fn(#{arg},...)` SQL 文本（白名单内）。
+
+    实参经 `_expr_to_sql_fragment` 转占位符、`_collect_fragment_params` 登记
+    参数；任一实参不可转换（返回 `?`）时整体放弃，回退注释。
+    """
+    fn = (func_name or "").lower()
+    if fn not in _DYNAMIC_SQL_FUNC_WHITELIST:
+        return None
+    arg_sqls = []
+    _tmp_params: list = []
+    for arg in args:
+        s = _expr_to_sql_fragment(arg, proc)
+        if not s or s == "?":
+            return None
+        arg_sqls.append(s)
+        _collect_fragment_params(arg, _tmp_params, proc)
+    param_list.extend(_tmp_params)
+    return f"{fn}({', '.join(arg_sqls)})"
+
+
+def _sql_func_arg_to_java(arg: dict, proc: ProcedureInfo) -> str | None:
+    """单个函数实参 → Java 表达式；无法转换时返回 None。"""
+    if not isinstance(arg, dict):
+        return None
+    for k, v in arg.items():
+        if k == "PlVariable":
+            vp = v if isinstance(v, list) else [v]
+            vn = vp[-1] if vp else ""
+            return snake_to_camel(vn) if vn else None
+        if k == "Literal":
+            if isinstance(v, dict) and "String" in v:
+                return '"' + str(v["String"]).replace("\\", "\\\\").replace('"', '\\"') + '"'
+            if isinstance(v, dict) and ("Integer" in v or "Float" in v):
+                return str(v.get("Integer", v.get("Float")))
+            return None
+        if k == "FunctionCall":
+            fn = v.get("name", [])
+            fname = fn[-1] if isinstance(fn, list) and fn else (fn if isinstance(fn, str) else "")
+            return _sql_string_func_to_java(fname, v.get("args", []), proc)
+        if k == "ColumnRef":
+            return None
+    return None
+
+
+def _sql_string_func_to_java(func_name: str, args: list, proc: ProcedureInfo) -> str | None:
+    """SQL 字符串函数 → 等价 Java 表达式（供 ${} 标识符实参使用）。
+
+    仅覆盖 upper/lower/trim/nvl 单返回值函数；任一实参不可转换时返回 None，
+    由调用方回退为 /* FunctionCall:xxx */ 注释。
+    """
+    fn = (func_name or "").lower()
+    if fn == "nvl" and len(args) >= 2:
+        a = _sql_func_arg_to_java(args[0], proc)
+        b = _sql_func_arg_to_java(args[1], proc)
+        if a is not None and b is not None:
+            return f"({a} != null ? {a} : {b})"
+        return None
+    if fn in ("upper", "lower", "trim") and len(args) == 1:
+        inner = _sql_func_arg_to_java(args[0], proc)
+        if inner is None:
+            return None
+        method = {"upper": "toUpperCase", "lower": "toLowerCase", "trim": "trim"}[fn]
+        return f"({inner}).{method}()"
+    return None
+
+
 def _inline_binaryop_sql(binop: dict, proc: ProcedureInfo) -> str:
     """Convert a BinaryOp (non-concat) to inline SQL for function args."""
     op = binop.get("op", "")
@@ -8328,6 +11410,73 @@ def _inline_binaryop_sql(binop: dict, proc: ProcedureInfo) -> str:
     elif op == "+":
         return f"{left_sql} + {right_sql}"
     return f"{left_sql} {op} {right_sql}"
+
+
+def _is_record_field_ref(parts: list, proc: ProcedureInfo) -> bool:
+    """`s.diff_column` 形态：root 是游标 FOR 循环记录变量（生成 Java 为 Map）。"""
+    if not parts or len(parts) < 2:
+        return False
+    root = parts[0]
+    if root in getattr(proc, "_loop_vars", set()):
+        return True
+    return str(proc.local_vars.get(root, "")).startswith("Map<")
+
+
+def _record_field_placeholder(parts: list, proc: ProcedureInfo) -> str:
+    """记录字段引用 → MyBatis 占位符名，并登记 Java 取值表达式（`s.get("diff_column")`）。
+
+    Issue #144 batch1b：动态 SQL 片段里 `s.diff_column`（游标 FOR 记录字段）此前被
+    `_expr_to_sql_fragment` 兜底成 `?`、参数名退化为裸 `diffColumn` —— 生成
+    `mapper.selectGenXml_39(tableName, diffColumn, diffValue)` 引用不存在的局部变量
+    （javac「找不到符号」）。这里统一成 `#{s_diff_column}` 占位符 + `s.get(...)` 实参，
+    与 USING 参数里既有的 dot-access 处理保持一致。
+    """
+    root = parts[0]
+    field = "_".join(parts[1:])
+    placeholder = f"{root}_{field}"
+    if not hasattr(proc, "_dot_access_exprs"):
+        proc._dot_access_exprs = {}
+    if not hasattr(proc, "_dot_access_roots"):
+        proc._dot_access_roots = {}
+    proc._dot_access_exprs[placeholder] = f'{snake_to_camel(root)}.get("{field}")'
+    proc._dot_access_roots[placeholder] = root
+    return placeholder
+
+
+def _frag_refs_loop_record(frag: str, proc: ProcedureInfo) -> bool:
+    """片段是否引用了循环记录字段占位符（j_column_name ← j.column_name）。
+
+    Issue #144 batch2b：这类片段只在对应循环体内有效；concat-chain 合并把它
+    拖进循环外的模板会在调用点生成循环变量越界引用（找不到符号）。
+    """
+    dot_roots = getattr(proc, "_dot_access_roots", {})
+    if not dot_roots:
+        return False
+    loop_vars = getattr(proc, "_loop_vars", set())
+    frag = frag or ""
+    # ① 注册过的占位符（#{j_column_name}）
+    for ph in re.findall(r'[#\$]\{(\w+)', frag):
+        if ph in dot_roots and dot_roots[ph] in loop_vars:
+            return True
+    # ② 点号形态（${j.columnName} / #{j.columnName}）
+    for root in re.findall(r'[#\$]\{(\w+)\.\w+', frag):
+        if root in loop_vars:
+            return True
+    return False
+
+
+def _append_dot_access_params(proc: ProcedureInfo, sql_text: str, extra: list) -> list:
+    """把 SQL 中出现的记录字段占位符补进 mapper 的 extra_params（类型 Object）。"""
+    dot = getattr(proc, "_dot_access_exprs", {})
+    if not dot:
+        return extra
+    refs = set(re.findall(r'[#\$]\{(\w+)', sql_text or ""))
+    seen = {jn for jn, _ in extra}
+    for ph in dot:
+        if ph in refs and ph not in seen:
+            seen.add(ph)
+            extra.append((ph, "Object"))
+    return extra
 
 
 def _expr_to_sql_fragment(expr: dict, proc: ProcedureInfo) -> str:
@@ -8357,6 +11506,10 @@ def _expr_to_sql_fragment(expr: dict, proc: ProcedureInfo) -> str:
             func_name = func_name_parts[-1] if func_name_parts else ""
             args = val.get("args", [])
             return _function_call_to_sql(func_name, args, proc)
+        elif key == "ColumnRef":
+            cp = val if isinstance(val, list) else [val]
+            if _is_record_field_ref(cp, proc):
+                return f"#{{{_record_field_placeholder(cp, proc)}}}"
     return "?"
 
 
@@ -8385,6 +11538,9 @@ def _collect_fragment_params(expr: dict, params: list, proc: ProcedureInfo):
                 _collect_fragment_params(arg, params, proc)
         elif key == "ColumnRef":
             cp = val if isinstance(val, list) else [val]
+            if _is_record_field_ref(cp, proc):
+                params.append((_record_field_placeholder(cp, proc), False))
+                continue
             cn = cp[-1] if cp else ""
             if cn:
                 jn = snake_to_camel(cn)
@@ -8496,7 +11652,7 @@ def _process_call_text(sql: str, proc: ProcedureInfo, all_packages: dict):
             svc_name = f"{package_to_classname(matched_pkg).lower()}Service"
             method = java_method_name(func)
             java_args = _convert_sql_args_to_java(args_str, proc)
-            is_self_call = (matched_pkg.lower() == proc.package.lower())
+            is_self_call = _is_same_merged_service(proc, matched_pkg, all_packages)
             if not is_self_call:
                 proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched_pkg))
             call_target = f"this.{method}" if is_self_call else f"{svc_name}.{method}"
@@ -8576,6 +11732,11 @@ SQL_FUNCTION_MAP = {
     "lower": "String.valueOf({args}).toLowerCase()",
     "trim": "__EXPR__String.valueOf({args0}).trim()",
     "length": "__EXPR__String.valueOf({args0}).length()",
+    # XML 函数（FunctionCall 形式；AST 专用变体见 _expr_to_java 的 Xml* 分支）
+    "getstringval": "__EXPR__String.valueOf({args0})",
+    "extractvalue": "__EXPR___extractValue({args0}, {args1})",
+    "xmlparse": "__EXPR__String.valueOf({args0})",
+    "xmlconcat": "__HANDLER__",
     "to_char": "__HANDLER__",
     "to_number": "Long.valueOf",
     "intervaltonum": "__EXPR__({args0})",
@@ -8589,7 +11750,9 @@ SQL_FUNCTION_MAP = {
     "substr": "String.valueOf({args0}).substring({args1})",
     "substrb": "String.valueOf({args0}).substring({args1})",
     "substring": "String.valueOf({args0}).substring({args1})",
-    "replace": "String.valueOf({args0}).replace({args1}, {args2})",
+    # #144 batch7: Oracle REPLACE 任一实参 NULL → 结果 NULL；Java
+    # String.replace 对 null 实参抛 NPE —— 走 _oracleStrReplace helper。
+    "replace": "_oracleStrReplace({args0}, {args1}, {args2})",
     "lpad": "__HANDLER__",
     "rpad": "__HANDLER__",
     "nvl": "__EXPR__({args0} != null ? {args0} : {args1})",
@@ -8684,6 +11847,16 @@ SQL_FUNCTION_MAP = {
 
 SQL_EXPR_FUNCTIONS = {k for k, v in SQL_FUNCTION_MAP.items() if v.startswith("__EXPR__")}
 
+# R3: これらの関数テンプレートは実引数を数値剥離（Math.floor/%/signum/
+# Math.pow 等）するため、`_toX` の null 返却で NPE になる。null→0 の
+# 非 null 保証形に置き換える対象。NVL/COALESCE/NULLIF 等の null 伝播系や
+# String コンテキストの関数は含めない。
+_TOX_ARG_SAFE_FUNCS = {
+    "greatest", "least", "floor", "trunc", "mod", "power", "sign", "chr",
+    "max", "min", "sqrt", "log", "exp", "sin", "cos", "tan", "asin",
+    "acos", "atan", "atan2", "radians", "degrees",
+}
+
 
 # SpecialFunction handler: converts ogsql SpecialFunction AST nodes to Java expressions.
 # ogsql uses SpecialFunction for SQL built-ins that employ special keyword syntax
@@ -8704,12 +11877,12 @@ def _sf_substr(val, proc, _expr_to_java_fn):
     if len(args_java) >= 3:
         start = args_java[1]
         length = args_java[2]
-        start_int = f"(int)({start})" if _might_be_long(start, proc) else f"({start})"
-        length_int = f"(int)({length})" if _might_be_long(length, proc) else f"({length})"
+        start_int = _to_int_cast(start, proc) if _might_be_long(start, proc) else f"({start})"
+        length_int = _to_int_cast(length, proc) if _might_be_long(length, proc) else f"({length})"
         return f"_substr({s_expr}, {start_int}, {length_int})"
     elif len(args_java) == 2:
         start = args_java[1]
-        start_int = f"(int)({start})" if _might_be_long(start, proc) else f"({start})"
+        start_int = _to_int_cast(start, proc) if _might_be_long(start, proc) else f"({start})"
         return f"_substr({s_expr}, {start_int})"
     return f"{s_expr}"
 
@@ -8727,6 +11900,73 @@ def _might_be_long(expr: str, proc) -> bool:
             if camel in stripped and var_type in ("Long", "long"):
                 return True
     return False
+
+
+def _to_int_cast(expr: str, proc) -> str:
+    """int 上下文的安全强转（#144 batch5）：`(int)(x)` 对装箱 Long/BigDecimal
+    不合法（Long→int 无直接转型），裸装箱变量走 `.intValue()`（Number 公有
+    方法，Long/Integer/BigDecimal/Double 均可用）；原始类型/复合表达式维持
+    `(int)(...)`。"""
+    s = expr.strip()
+    _BOXED_NUM = ("Long", "Integer", "java.math.BigDecimal", "Double",
+                  "Float", "java.lang.Long", "java.lang.Integer",
+                  "java.lang.Double", "java.lang.Float")
+    # R2-P5: `_toX`/`_d*`/`_bd*` helpers return BOXED null-propagating values —
+    # `(int)(_dSub(...))` is an illegal Double→int cast and a bare `.intValue()`
+    # would NPE on SQL NULL. int contexts cannot hold null, so mask to 0
+    # (same convention as the `(x != null ? x : 0)` ternaries).
+    _nh_kind = _nullable_helper_result(s) or _tox_call_kind(s)
+    if _nh_kind in ("Long", "Integer", "Double", "java.math.BigDecimal"):
+        _nh_zero = {"Long": "0L", "Integer": "0", "Double": "0.0d",
+                    "java.math.BigDecimal": "java.math.BigDecimal.ZERO"}[_nh_kind]
+        return (f"java.util.Objects.requireNonNullElse({s}, {_nh_zero})"
+                f".intValue()")
+    if proc is not None:
+        for vn, vt in (proc.local_vars or {}).items():
+            if snake_to_camel(vn) == s:
+                if vt in ("long", "int", "double", "float", "short", "byte"):
+                    return f"(int)({expr})"
+                if vt in _BOXED_NUM:
+                    return f"{s}.intValue()"
+                if vt == "Object" or "Number" in vt:
+                    return f"((Number) ({s})).intValue()"
+                return f"(int)({expr})"
+        for p in proc.parameters:
+            if p.java_name == s:
+                if p.java_type in ("long", "int", "double", "float", "short", "byte"):
+                    return f"(int)({expr})"
+                if p.java_type in _BOXED_NUM:
+                    return f"{s}.intValue()"
+                if p.java_type == "Object" or "Number" in p.java_type:
+                    return f"((Number) ({s})).intValue()"
+                return f"(int)({expr})"
+    return f"(int)({expr})"
+
+
+def _to_int_cast_idx(expr: str, proc) -> str:
+    """List-index int context: identical to the historical `(int)(expr)`
+    emission, except top-level `_toX`/`_d*`/`_bd*` helper results (boxed,
+    null-propagating) route through `_to_int_cast`'s null-safe branch —
+    `(int)(_dSub(...))` is an illegal Double→int cast (R2-P5)."""
+    s = expr.strip()
+    if _nullable_helper_result(s) or _tox_call_kind(s):
+        return _to_int_cast(expr, proc)
+    return f"(int)({expr})"
+
+
+def _looks_string_java(expr: str) -> bool:
+    """文本级 String 产出判定 —— `_is_string_expr`/`_is_primitive_producing`
+    启发式都会漏 `String.format(...) + ....replace(...)` 这类复合拼接，
+    `(long)` 强转前再兜一层（#144 batch5）。
+    已含数值安全形态（instanceof Number / .longValue() / _toXxx helper）的
+    表达式不再视作 String 拼接（#144 batch5f：避免对安全三元重复 parseLong）。"""
+    if ("instanceof Number" in expr or ".longValue()" in expr
+            or ".intValue()" in expr or "_toLong(" in expr
+            or "_toInteger(" in expr or "_toDouble(" in expr):
+        return False
+    return bool(re.search(
+        r'String\.(format|valueOf|join|copyValueOf)\(|\.replace\(|\.concat\(|'
+        r'_substr\(|\.toString\(\)|\.getMessage\(\)', expr))
 
 
 def _sf_overlay(val, proc, _expr_to_java_fn):
@@ -8887,6 +12127,15 @@ def _sf_group_concat(val, proc, _expr_to_java_fn):
     return f"/* TODO: GROUP_CONCAT requires manual translation */ String.join(\", \", java.util.Collections.emptyList())"
 
 
+def _sf_xmlconcat(val, proc, _expr_to_java_fn):
+    """XMLCONCAT(a, b, ...) — FunctionCall 形式的空安全拼接（与 XmlConcat AST 分支共用 _xmlConcat）。"""
+    args = val.get("args", []) if isinstance(val, dict) else []
+    args_java = [_expr_to_java_fn(a, proc) for a in args]
+    if not args_java:
+        return "null"
+    return f"_xmlConcat({', '.join(args_java)})"
+
+
 SPECIAL_FUNCTION_MAP = {
     "substr": _sf_substr,
     "substring": _sf_substr,
@@ -8899,6 +12148,7 @@ SPECIAL_FUNCTION_MAP = {
     "current_time": _sf_current_timestamp,
     "group_concat": _sf_group_concat,
     "interval": _sf_interval,
+    "xmlconcat": _sf_xmlconcat,
 }
 
 
@@ -8952,19 +12202,25 @@ def _handle_function(func_name, args_java, proc):
     if func_name == "abs":
         if args_java:
             arg = args_java[0]
+            arg = _unwrap_nullsafe_tox(arg) or arg
             if _is_bigdecimal_expr(arg, proc):
-                return f"({arg}).abs()"
-            if ".get(" in arg:
-                arg = f"((Number)({arg} != null ? {arg} : 0)).doubleValue()"
-            return f"Math.abs({arg})"
+                # R2-P5: ABS(NULL)→NULL —— `_bdAbs` が null を伝播。
+                return f"_bdAbs({_to_bd_nullable(arg)})"
+            # R2-P5: ABS(NULL)→NULL —— `_dUnary` が null を伝播し、
+            # 実引数は一度だけ評価される。
+            return (f"_dUnary({_to_double_nullable(arg)}, "
+                    f"v -> Math.abs(v))")
         return "Math.abs(0)"
 
     elif func_name == "ceil":
         if args_java:
             arg = args_java[0]
+            arg = _unwrap_nullsafe_tox(arg) or arg
             if _is_bigdecimal_expr(arg, proc):
-                return f"({arg}).setScale(0, java.math.RoundingMode.CEILING)"
-        return f"Math.ceil({args_java[0]})"
+                return f"_bdCeil({_to_bd_nullable(arg)})"
+            return (f"_dUnary({_to_double_nullable(arg)}, "
+                    f"v -> Math.ceil(v))")
+        return "Math.ceil(0)"
 
     elif func_name == "decode":
         if len(args_java) < 3:
@@ -8998,22 +12254,22 @@ def _handle_function(func_name, args_java, proc):
             return False
 
         if len(args_java) >= 2:
-            arg0 = args_java[0]
+            arg0 = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
             _scale = args_java[1] if len(args_java) > 1 else "0"
-            _scale_int = f"Integer.parseInt(String.valueOf({_scale}))" if not re.match(r'^-?\d+$', _scale.strip()) else _scale
-            _scale_dbl = _scale if re.match(r'^-?\d+(\.\d+)?[dDfFlL]?$', _scale.strip()) else f"Double.parseDouble(String.valueOf({_scale}))"
+            # R2-P5: ROUND(NULL, n)→NULL / ROUND(x, NULL)→NULL —— `_dRound`/
+            # `_bdRound` が値・scale 双方の null を伝播し、各実引数は一度だけ
+            # 評価される（Math.round の null→0 誤折を廃止）。
+            _scale_d = _to_double_nullable(_scale)
+            _scale_i = (_scale if re.match(r'^-?\d+$', _scale.strip())
+                        else f"_toInteger({_tox_canonical(_scale)})")
             if _is_bd_arg(arg0):
-                return f"({arg0}).setScale((int)({_scale_int}), java.math.RoundingMode.HALF_UP)"
-            # Non-BigDecimal: use Math.round with scale — round(x * 10^n) / 10^n
-            _is_primitive = any(op in arg0 for op in (" / ", " * ", " + ", " - ")) or arg0.endswith("d") or arg0.endswith("f") or arg0.endswith("D")
-            if _is_primitive:
-                return f"(double) Math.round(({arg0}) * Math.pow(10, {_scale_dbl})) / Math.pow(10, {_scale_dbl})"
-            return f"(double) Math.round(Double.parseDouble(String.valueOf({arg0})) * Math.pow(10, {_scale_dbl})) / Math.pow(10, {_scale_dbl})"
+                return f"_bdRound({_to_bd_nullable(arg0)}, {_scale_i})"
+            return f"_dRound({_to_double_nullable(arg0)}, {_scale_d})"
         elif len(args_java) == 1:
-            arg0 = args_java[0]
+            arg0 = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
             if _is_bd_arg(arg0):
-                return f"({arg0}).setScale(0, java.math.RoundingMode.HALF_UP)"
-            return f"Math.round({arg0})"
+                return f"_bdRound({_to_bd_nullable(arg0)}, 0)"
+            return f"_dRound({_to_double_nullable(arg0)}, 0.0)"
         return "null"
 
     elif func_name == "to_char":
@@ -9040,10 +12296,31 @@ def _handle_function(func_name, args_java, proc):
                             break
             if _is_date_arg:
                 return f"new java.text.SimpleDateFormat(\"{java_fmt}\").format({date_expr})"
+            # #144 batch7: date_expr 已是 Date/Timestamp 类型时，
+            # String.valueOf(date) 只产 "yyyy-mm-dd"（无时间部分），
+            # Timestamp.valueOf 必抛 IllegalArgumentException ——
+            # 直接取 getTime()（DepositUtil v_last_day 族）。
+            if re.search(r'java\.sql\.Timestamp|java\.sql\.Date|java\.util\.Date', date_expr):
+                return f"new java.text.SimpleDateFormat(\"{java_fmt}\").format(new java.util.Date(({date_expr}).getTime()))"
             return f"new java.text.SimpleDateFormat(\"{java_fmt}\").format(new java.util.Date(java.sql.Timestamp.valueOf(String.valueOf({date_expr})).getTime()))"
         num_fmt = args_java[1].strip('"').strip("'")
-        num_fmt_java = num_fmt.replace("FM", "").replace(",", "").replace("9", "#").replace("0", "0")
-        return f"new java.text.DecimalFormat(\"{num_fmt_java}\").format({args_java[0]})"
+        # #144 batch7: Oracle 掩码修饰符 fm/fx（任意大小写）不是输出字符，
+        # 须先剥离；Java DecimalFormat 整数部分要求 '#'（可选位）全部
+        # 先于 '0'（必填位），而 Oracle 掩码常见 0…0# 逆序 → 重排。
+        num_fmt_java = (num_fmt.replace("FM", "").replace("fm", "")
+                        .replace("FX", "").replace("fx", "")
+                        .replace(",", "").replace("9", "#"))
+        _int_part, _dot, _frac_part = num_fmt_java.partition(".")
+        if "#" in _int_part and "0" in _int_part and re.fullmatch(r'[#0]+', _int_part):
+            num_fmt_java = ("#" * _int_part.count("#") + "0" * _int_part.count("0")
+                            + _dot + _frac_part)
+        # #144 batch7: NEXTVAL/CURRVAL 等桩值是 `/* … */ null` ——
+        # DecimalFormat.format(null) 抛 "Cannot format given Object as a
+        # Number"，以 BigDecimal.ZERO 兜底（_1FncGetTrdSeq 族）。
+        _fmt_arg = args_java[0]
+        if _fmt_arg.strip() == "null" or re.search(r'/\*\s*(NEXTVAL|CURRVAL|TODO|UNSUPPORTED)', _fmt_arg):
+            _fmt_arg = "java.math.BigDecimal.ZERO"
+        return f"new java.text.DecimalFormat(\"{num_fmt_java}\").format({_fmt_arg})"
 
     elif func_name == "date_trunc":
         if len(args_java) < 2:
@@ -9111,7 +12388,7 @@ def _handle_function(func_name, args_java, proc):
             # Without parens: indexOf(x) + 1.equals(0) is parsed as float literal "1.equals".
             if len(args_java) >= 3:
                 start = args_java[2]
-                start_cast = f"(int)({start})" if _might_be_long(start, proc) else f"({start})"
+                start_cast = _to_int_cast(start, proc) if _might_be_long(start, proc) else f"({start})"
                 return f"({s_expr}.indexOf({sub_wrapped}, Math.max(0, {start_cast} - 1)) + 1)"
             return f"({s_expr}.indexOf({sub_wrapped}) + 1)"
         return "0"
@@ -9274,7 +12551,10 @@ def _handle_function(func_name, args_java, proc):
 
     elif func_name == "lpad":
         if len(args_java) >= 3:
-            return f"String.format(\"%\" + ({args_java[1]}) + \"s\", {args_java[0]}).replace(\" \", {args_java[2]})"
+            _pad_java = args_java[2]
+            if not _pad_java.strip().startswith('"'):
+                _pad_java = f"String.valueOf({_pad_java})"
+            return f"String.format(\"%\" + ({args_java[1]}) + \"s\", {args_java[0]}).replace(\" \", {_pad_java})"
         elif len(args_java) == 2:
             return f"String.format(\"%\" + ({args_java[1]}) + \"s\", {args_java[0]}).replace(\" \", \" \")"
         return args_java[0] if args_java else '""'
@@ -9345,6 +12625,21 @@ def _infer_expr_type(expr, proc: ProcedureInfo) -> str:
             if len(parts) >= 2:
                 var_name_raw = parts[0]
                 field_name = parts[-1]
+                if proc is not None:
+                    # #144 batch5: 记录字段优先取声明类型（custom_types），
+                    # 字段名启发式仅作兜底（float_rate→Object 类失配）。
+                    _base_type = proc.local_vars.get(var_name_raw, "")
+                    if not _base_type:
+                        for pp in proc.parameters:
+                            if pp.name.lower() == str(var_name_raw).lower():
+                                _base_type = pp.java_type
+                                break
+                    if (_base_type and "Map" not in _base_type
+                            and _base_type != "Object"
+                            and not _base_type.startswith("List<")):
+                        _decl_ft = _resolve_custom_field_type(_base_type, field_name, proc)
+                        if _decl_ft:
+                            return _decl_ft
                 if proc is not None and var_name_raw in proc.local_vars:
                     var_type = proc.local_vars[var_name_raw]
                     if var_type == "Map<String, Object>":
@@ -9407,9 +12702,14 @@ def _infer_expr_type(expr, proc: ProcedureInfo) -> str:
                 for t in (t1, t2):
                     if t in ("Integer", "int", "Double", "double", "Float", "float"):
                         return t if t[0].isupper() else t.capitalize()
-                for t in (t1, t2):
-                    if t == "String":
+                # #144 batch5f: Java 三元 `cond ? Object : String` 的 lub 是
+                # Object 而非 String —— 仅当两侧均为 String 时才报 String，
+                # 否则交给 Object→目标类型的转换路径（String.valueOf 兜底）。
+                if t1 == "String" or t2 == "String":
+                    if t1 == "String" and t2 == "String":
                         return "String"
+                    _other = t2 if t1 == "String" else t1
+                    return "String" if _other == "String" else "Object"
                 return t1 if t1 != "Object" else t2
             if func_name in _STRING_FUNC_RETURN:
                 return "String"
@@ -9502,21 +12802,51 @@ def _is_numeric_literal_expr(java_str: str) -> bool:
 
 
 def _coerce_for_int(expr: str) -> str:
+    # R2-P5: `_d*`/`_bd*`/`_toX` boxed-nullable results can't feed `int`
+    # loop bounds directly — route through the null-safe int cast.
+    if _nullable_helper_result(expr) or _tox_call_kind(expr):
+        return _to_int_cast_idx(expr, None)
     if ".get(" in expr and not expr.startswith("("):
         safe_expr = re.sub(r'\.get\(([^)]+)\)', r'.getOrDefault(\1, 0)', expr)
-        return f"((Number) {safe_expr}).intValue()"
+        return f"((Number) {_paren_cast_operand(safe_expr)}).intValue()"
     if re.match(r'^-?\d+[Ll]$', expr.strip()):
         return expr.rstrip('lL')
     return expr
 
 
-def _coerce_java_arg(a_java: str, target_type: str) -> str:
+def _java_primitive_kind(expr: str) -> str | None:
+    """文本级原始值类型探测：long/int/double/float/boolean 或 None。
+
+    仅识别无歧义形态 —— xxxValue() 解包、显式原始值强转、原始值后缀
+    字面量。不做类型推断，保守返回 None。
+    """
+    s = expr.strip()
+    for suf, kind in ((".longValue()", "long"), (".intValue()", "int"),
+                      (".doubleValue()", "double"), (".floatValue()", "float"),
+                      (".booleanValue()", "boolean"), (".shortValue()", "int")):
+        if s.endswith(suf):
+            return kind
+    m = re.match(r"^\((long|int|double|float|boolean|short|byte|char)\)\s*", s)
+    if m:
+        return {"short": "int", "byte": "int", "char": "int"}.get(m.group(1), m.group(1))
+    if re.fullmatch(r"-?\d+[lL]?", s):
+        return "long" if s[-1] in "lL" else "int"
+    if re.fullmatch(r"-?\d+\.\d+[dDfF]?", s):
+        return "double" if s[-1] in "dD" or "." in s else "float"
+    if s in ("true", "false"):
+        return "boolean"
+    return None
+
+
+def _coerce_java_arg(a_java: str, target_type: str, source_type: str = None) -> str:
     """Coerce a Java argument expression to match the target parameter type.
 
     Handles edge cases where PL/pgSQL implicit type coercion needs explicit Java conversion:
     - Empty string ``\"\"`` passed to numeric parameters → zero value (0L, 0, etc.)
     - Numeric literal passed to BigDecimal parameter → BigDecimal.valueOf()
     - Map.get() result to typed parameter → cast expression
+    - String-typed source → numeric target → parse* (#144: `(Number)` cast on a
+      String is a compile error; the source type must travel with the arg).
     """
     # Empty string '' in PL/pgSQL passed to a numeric/boolean parameter.
     # _coerce_java_arg returns zero-values (0L, 0, BigDecimal.ZERO, etc.) for function call args
@@ -9546,9 +12876,39 @@ def _coerce_java_arg(a_java: str, target_type: str) -> str:
     # BigDecimal target with numeric literal
     if "BigDecimal" in target_type and _is_numeric_literal_expr(a_java):
         return f"java.math.BigDecimal.valueOf({a_java})"
+    # String 表达式传给 Map 形参（#verify16 实测 instLog 明细参数）：
+    # Java 无 String→Map 转换，装进单键 Map 保持可编译、数据可流转。
+    if "Map<String, Object>" in target_type and (a_java.startswith("String.valueOf(") or (
+            a_java.startswith('"') and a_java.endswith('"'))):
+        return f'new java.util.HashMap<String, Object>(java.util.Collections.singletonMap("_msg", {a_java}))'
+    # 裸 int 字面量传给 Long 形参 —— Java 不会 int→Long 自动加宽（#verify16，
+    # 实测：fnc_com_get_marketrate(..., 1) 对 Long p_i_par_kind 编译报
+    # "int无法转换为java.lang.Long"）。
+    if target_type in ("long", "Long") and re.fullmatch(r"-?\d+", a_java.strip()):
+        return f"{a_java.strip()}L"
     # Numeric literal to String parameter
     if target_type == "String" and _is_numeric_literal_expr(a_java):
         return f"String.valueOf({a_java})"
+    # 原始值 → 装箱类型 (#144 batch5g)：`long`→`Long`、`int`→`Integer` 等
+    # 无隐式转换，需 Xxx.valueOf(...)（prcCheckData12 的 .longValue() 实参族）。
+    _prim_kind = _java_primitive_kind(a_java)
+    _boxed_for = {"long": "Long", "int": "Integer", "double": "Double",
+                  "float": "Float", "boolean": "Boolean"}
+    if _prim_kind and target_type == _boxed_for[_prim_kind]:
+        return f"{target_type}.valueOf({a_java})"
+    # Map 形参接收 .get()/Object 实参 —— 裸 Object→Map 无转换，需显式
+    # cast（#144 batch5：cursor 行 get / 嵌套集合 get 传 Map 形参）。
+    if "Map<" in target_type and (".get(" in a_java or source_type == "Object"):
+        _s = a_java.strip()
+        # #144 batch5g：diamond `new HashMap<>(...)` 推断为 HashMap<String,String>
+        # 等具体参数化类型，与 Map<String,Object> 形参不兼容 —— 显式类型实参。
+        if _s.startswith("new java.util.HashMap<>("):
+            return "new java.util.HashMap<String, Object>(" + _s[len("new java.util.HashMap<>("):]
+        if _s.startswith("new HashMap<>("):
+            return "new java.util.HashMap<String, Object>(" + _s[len("new HashMap<>("):]
+        if not _s.startswith(("(Map", "(java.util.Map", "new java.util.HashMap",
+                              "new HashMap", "null")):
+            return f"({target_type}) {a_java}"
     # Map.get() or List.get() result needs casting to target type
     if ".get(" in a_java and target_type not in ("Object", "Map<String, Object>"):
         if target_type in ("long", "Long"):
@@ -9560,9 +12920,42 @@ def _coerce_java_arg(a_java: str, target_type: str) -> str:
         if target_type == "String":
             return f"String.valueOf({a_java})" if ".get(" in a_java else f"(String) {a_java}"
         if target_type == "java.sql.Date":
-            return f"({a_java} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {a_java}).getTime()) : (java.sql.Date) {a_java})"
+            return f"({a_java} instanceof java.sql.Timestamp ? new java.sql.Date(((java.sql.Timestamp) {_paren_cast_operand(a_java)}).getTime()) : (java.sql.Date) {_paren_cast_operand(a_java)})"
         return f"({target_type}) {a_java}"
+    # String-typed source → numeric target: `(Number) stringExpr` does not
+    # compile, so parse explicitly (#144 — type carried from _infer_expr_type).
+    if source_type == "String" and (
+        target_type in ("long", "Long", "int", "Integer", "double", "Double", "float", "Float")
+        or "BigDecimal" in target_type
+    ):
+        # Null-safe: PL/pgSQL NULL must reach the param as null, not NPE.
+        _sv = f"String.valueOf({a_java})"
+        if target_type in ("long", "Long"):
+            return f"({a_java} == null ? null : Long.parseLong({_sv}))"
+        if target_type in ("int", "Integer"):
+            return f"({a_java} == null ? null : Integer.parseInt({_sv}))"
+        if "BigDecimal" in target_type:
+            return f"({a_java} == null ? null : new java.math.BigDecimal({_sv}))"
+        if target_type in ("double", "Double"):
+            return f"({a_java} == null ? null : Double.parseDouble({_sv}))"
+        if target_type in ("float", "Float"):
+            return f"({a_java} == null ? null : Float.parseFloat({_sv}))"
     if target_type == "String":
+        # #144 batch5f: Map/List 源实参传 String 形参 —— String.valueOf 兜底
+        # （AutoSendMail vParamList、PpmXmlManage p 等 BULK 收集变量误型）。
+        if source_type and ("Map<" in source_type or "List<" in source_type
+                            or source_type in ("Map", "List", "Map<String, Object>")):
+            return f"String.valueOf({a_java})"
+        # #144 batch5: Object 源实参（mapper/未解析函数/.get() 返回 Object）
+        # 传 String 形参 —— String.valueOf 兜底（null 保持 null 语义）。
+        if source_type == "Object" and a_java != "null" and not a_java.startswith('"'):
+            return f"String.valueOf({a_java})"
+        # #144 batch5: BigDecimal/数值类型实参传 String 形参 —— PL/pgSQL 隐式
+        # 转换，Java 需 String.valueOf（推断类型经 source_type 传入，实参
+        # 文本本身不含 "BigDecimal" 字样，如 vSettlementFrequency）。
+        if source_type and ("BigDecimal" in source_type or source_type in
+                            ("long", "Long", "int", "Integer", "double", "Double", "float", "Float")):
+            return f"String.valueOf({a_java})"
         if "BigDecimal" in a_java or re.search(r'\b\w*[Bb]ig[Dd]ecimal\w*\b', a_java):
             return f"{a_java}.toString()"
         if ".get(" in a_java:
@@ -9571,6 +12964,21 @@ def _coerce_java_arg(a_java: str, target_type: str) -> str:
             return f"String.valueOf({a_java})"
     if target_type == "java.sql.Date" and a_java.startswith('"') and a_java.endswith('"'):
         return f"java.sql.Date.valueOf({a_java})"
+    # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — route through
+    # `_toX` for numeric targets (null propagates) instead of passing a
+    # Double where Long/Integer is expected (compile error) or unboxing.
+    _nhk_arg = _nullable_helper_result(a_java)
+    if _nhk_arg is not None:
+        _nh_arg_w = {"long": "_toLong", "Long": "_toLong",
+                     "int": "_toInteger", "Integer": "_toInteger",
+                     "double": "_toDouble", "Double": "_toDouble",
+                     "java.math.BigDecimal": "_toBigDecimal"}.get(target_type)
+        if _nh_arg_w is not None:
+            _nh_arg_same = {"Double": "_toDouble", "Integer": "_toInteger",
+                            "java.math.BigDecimal": "_toBigDecimal"}.get(_nhk_arg)
+            return a_java if _nh_arg_same == _nh_arg_w else f"{_nh_arg_w}({a_java})"
+        if target_type == "String":
+            return f"_strOrNull({a_java})"
     if target_type in ("int", "Integer"):
         if re.search(r'\.getTime\(\)|\.longValue\(\)|[0-9]L\b', a_java):
             return f"(int)({a_java})"
@@ -9659,6 +13067,24 @@ _BD_RETURNING_METHODS = frozenset({
 })
 
 
+def _java_expr_bd_ready(expr: str) -> bool:
+    """文本级 BigDecimal 产出判定 —— `_expr_is_bigdecimal_producing` 之外，
+    同包/跨包 UDF 调用按 _UDF_RETURN_TYPES 声明返回类型识别（#144 batch5f：
+    `this.calcDeptTotalSalary(...)` 返回 BigDecimal 但文本无 BD 标记，
+    再包 valueOf 会产生 BigDecimal.valueOf(BigDecimal) 编译错）。"""
+    if _expr_is_bigdecimal_producing(expr):
+        return True
+    m = re.match(r'^\s*\(*\s*(?:this\.|[\w]+Service\.)?(\w+)\s*\(', expr)
+    if m:
+        jname = m.group(1)
+        for (fn, _argc), rt in _UDF_RETURN_TYPES.items():
+            if snake_to_camel(fn).lower() == jname.lower():
+                if "BigDecimal" in rt:
+                    return True
+                return False
+    return False
+
+
 def _expr_is_bigdecimal_producing(expr: str) -> bool:
     s = expr.strip()
     if s.startswith((
@@ -9697,6 +13123,211 @@ def _expr_is_timestamp_producing(expr: str) -> bool:
     return False
 
 
+def _top_call_is_value_method(expr: str) -> bool:
+    """顶层调用是否为 .xxxValue() 原始值方法（#verify16）。
+
+    只有这种情况才真正无需 Object→具体类型强转。原 _is_primitive_producing
+    的 rstrip 尾锚会把「最后一个实参以 .longValue() 结尾」的外层调用
+    （this.fnc(..., ((Number) v).longValue())）误判为 primitive，导致
+    Object→BigDecimal/String 强转被跳过、生成代码编译失败。
+    """
+    s = (expr or "").strip()
+    if not s.endswith(")"):
+        return False
+    depth = 0
+    top_open = -1
+    for i in range(len(s) - 1, -1, -1):
+        if s[i] == ')':
+            depth += 1
+        elif s[i] == '(':
+            depth -= 1
+            if depth == 0:
+                top_open = i
+                break
+    if top_open < 0:
+        return False
+    head = s[:top_open]
+    m = re.search(r'\.(intValue|longValue|doubleValue|floatValue)$', head)
+    return bool(m)
+
+
+_TOX_KINDS = ("Long", "Integer", "Double", "BigDecimal")
+
+
+def _tox_call_kind(expr: str) -> str | None:
+    """Kind ("Long"/"Integer"/"Double"/"BigDecimal") when `expr` is exactly a
+    top-level `_toX(...)` helper call, else None. The helpers return BOXED
+    nullable values (R1-P5: null on NULL input) — unboxing consumers must
+    not emit `((Number) _toX(...)).xxxValue()` or arithmetic on the result
+    without a null decision (R3: NPE regression)."""
+    s = expr.strip()
+    # 剥一层整体外层括号：`(_toLong(x))` 与 `_toLong(x)` 同义。
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        _whole = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i != len(s) - 1:
+                    _whole = False
+                    break
+        if not _whole:
+            break
+        s = s[1:-1].strip()
+    m = re.match(r'^_to(Long|Integer|Double|BigDecimal)\(', s)
+    if not m:
+        return None
+    depth = 0
+    for i, ch in enumerate(s):
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                return m.group(1) if s[i + 1:].strip() == "" else None
+    return None
+
+
+_TOX_UNBOX_RE = re.compile(
+    r'^\(\(Number\)\s*(.*?)\s*\)?\s*\.\s*(long|int|double)Value\(\)\s*$', re.S)
+_TOX_ACC_KIND = {"long": "Long", "int": "Integer", "double": "Double"}
+
+
+def _tox_canonical(expr: str) -> str:
+    """`_toX` 呼び出しの冗長 unbox 包みを畳み、boxed `_toX(...)` を返す:
+    - `((Number) (_toX(...))).longValue()` 等の `(Number)` cast + `.xxxValue()`
+    - `_toX(...).longValue()` 等の直接 unbox
+    `_toX` は既に boxed —— これらは冗長で、helper の null 返却をそのまま
+    拆箱して NPE になる（R3）。accessor と helper kind が一致する場合のみ
+    畳む（`_toLong` を `.doubleValue()` で受ける等の型変換は潰さない）。"""
+    s = expr.strip()
+    m = _TOX_UNBOX_RE.match(s)
+    if m:
+        inner, acc = m.group(1), m.group(2)
+        if _tox_call_kind(inner) == _TOX_ACC_KIND[acc]:
+            return inner.strip()
+        return expr
+    m2 = re.match(r'^(.*?)\s*\.\s*(long|int|double)Value\(\)\s*$', s)
+    if m2:
+        head = m2.group(1).strip()
+        if _tox_call_kind(head) == _TOX_ACC_KIND[m2.group(2)]:
+            return head
+    return expr
+
+
+def _tox_nullsafe_boxed(expr: str) -> str | None:
+    """`expr` がトップレベル `_toX(...)` 呼び出しなら、算術/剥離コンテキスト用に
+    `requireNonNullElse` で null→0 に倒した「非 null 保証の同種 boxed」形を返す。
+    BigDecimal は double コンテキストで使えないため `.doubleValue()` を付ける。
+    そうでなければ None。（R3: `_toX` は null を返し得る。）"""
+    expr = _tox_canonical(expr)
+    k = _tox_call_kind(expr)
+    if k is None:
+        return None
+    d = {"Long": "0L", "Integer": "0", "Double": "0.0d",
+         "BigDecimal": "java.math.BigDecimal.ZERO"}[k]
+    out = f"java.util.Objects.requireNonNullElse({expr}, {d})"
+    return f"{out}.doubleValue()" if k == "BigDecimal" else out
+
+
+def _tox_nullsafe_double(expr: str) -> str | None:
+    """`expr` がトップレベル `_toX(...)` 呼び出しなら、算術コンテキスト用に
+    null→0 の primitive double 形を返す。そうでなければ None。
+    （R3: `_toX` は null を返し得るため `* Math.pow` 等で NPE になる。
+    算術の NULL 既定はこのコードベースの数値読み取り規約どおり 0。）"""
+    expr = _tox_canonical(expr)
+    k = _tox_call_kind(expr)
+    if k is None or k == "BigDecimal":
+        return None
+    d = {"Long": "0L", "Integer": "0", "Double": "0.0d"}[k]
+    return f"((Number) java.util.Objects.requireNonNullElse({expr}, {d})).doubleValue()"
+
+
+# ── R2-P5: NULL-propagating numeric helpers ─────────────────────
+#
+# `_toX` helpers return null on NULL input (R1-P5), but the R3 consumer
+# guards folded that null back to 0 (`requireNonNullElse(..., 0)`), so
+# `NULL + 1` evaluated to 1 and `ROUND(NULL, 2)` to 0 — openGauss ground
+# truth is NULL for both. The `_d*`/`_bd*` helpers below take each operand
+# EXACTLY ONCE (single evaluation, safe for impure operands) and propagate
+# null through the operation. They are emitted per-service on demand via
+# the `_post_need`/`all_body_text` helper blocks.
+
+_NULLABLE_NUM_HELPER_RESULT = {
+    "_dAdd": "Double", "_dSub": "Double", "_dMul": "Double",
+    "_dDiv": "Double", "_dUnary": "Double", "_dBin": "Double",
+    "_dRound": "Double", "_dMod": "Double",
+    "_dTrunc": "Integer", "_dSign": "Integer",
+    "_dChr": "String",
+    "_bdAdd": "java.math.BigDecimal", "_bdSub": "java.math.BigDecimal",
+    "_bdMul": "java.math.BigDecimal", "_bdDiv": "java.math.BigDecimal",
+    "_bdRound": "java.math.BigDecimal", "_bdAbs": "java.math.BigDecimal",
+    "_bdCeil": "java.math.BigDecimal",
+}
+
+def _nullable_helper_result(expr: str) -> str | None:
+    """Return type ("Double"/"Integer"/"String"/"java.math.BigDecimal") when
+    `expr` is a top-level `_d*`/`_bd*` null-propagating helper call, else
+    None. Whole-expression parens are tolerated."""
+    s = (expr or "").strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        whole = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i != len(s) - 1:
+                    whole = False
+                    break
+        if not whole:
+            break
+        s = s[1:-1].strip()
+    for name, rt in _NULLABLE_NUM_HELPER_RESULT.items():
+        if s.startswith(name + "("):
+            return rt
+    return None
+
+
+def _to_double_nullable(expr: str) -> str:
+    """Coerce an emitted operand expression to a NULLABLE `Double` for the
+    `_d*` helpers: `_toDouble(x)` already maps null/empty/"null"→null,
+    Number→doubleValue, String→parse. `_toX`/`_d*` boxed results are reused
+    directly when already Double-typed (avoids `_toDouble(_toDouble(x))`)."""
+    x = _tox_canonical(expr.strip())
+    if _tox_call_kind(x) == "Double" or _nullable_helper_result(x) == "Double":
+        return x
+    return f"_toDouble({x})"
+
+
+def _to_bd_nullable(expr: str) -> str:
+    """Coerce an emitted operand to a NULLABLE `java.math.BigDecimal` for
+    the `_bd*` helpers (`_toBigDecimal` is null-safe and idempotent on
+    BigDecimal inputs)."""
+    x = _tox_canonical(expr.strip())
+    if _tox_call_kind(x) == "BigDecimal" or _nullable_helper_result(x) == "java.math.BigDecimal":
+        return x
+    return f"_toBigDecimal({x})"
+
+
+def _unwrap_nullsafe_tox(expr: str) -> str | None:
+    """Recover the inner `_toX(...)` call from a
+    `requireNonNullElse(_toX(...), 0/0L/0.0d/ZERO)` wrapper emitted by the
+    R3 arg-coercion passes — handlers that now propagate NULL need the
+    nullable form back. Returns None when the shape does not match."""
+    s = (expr or "").strip()
+    m = re.match(
+        r"^java\.util\.Objects\.requireNonNullElse\(\s*(.+?)\s*,\s*"
+        r"(?:0L|0|0\.0d|java\.math\.BigDecimal\.ZERO)\s*\)$", s, re.S)
+    if not m:
+        return None
+    inner = m.group(1).strip()
+    return inner if _tox_call_kind(inner) is not None else None
+
+
 def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     """Coerce a Java expression from source_type to target_type.
 
@@ -9713,18 +13344,69 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     if not _needs_coercion(source_type, target_type):
         src0 = _normalize_type(source_type)
         tgt0 = _normalize_type(target_type)
+        expr = _tox_canonical(expr)
         _e0 = expr.strip()
-        if _is_primitive_producing(_e0):
-            # Primitives can't be null — skip the Object null-guard ternary.
+        if _is_primitive_producing(_e0) and _top_call_is_value_method(_e0):
+            # 顶层是 .xxxValue() 值方法 —— 真 primitive，无需强转。
+            # （仅 _is_primitive_producing 不够：其 rstrip 尾锚会把
+            #  this.fnc(..., ((Number) v).longValue()) 这类「末实参为原始值」
+            #  的外层调用误判，跳过本应发生的强转 → 编译失败。）
             return expr
         if src0 == "Object" and tgt0 == "String" and _e0 != "null":
             return f"String.valueOf({expr})"
+        # #144 batch5g：Map.get() 与 String 混合的三元 lub 是 Object，
+        # 推断类型误报 String 时裸发会编译失败（DepositSave vBeginDate 族）——
+        # 含 .get( 的三元统一 String.valueOf 包裹（幂等、null 语义保持）。
+        if (tgt0 == "String" and _e0 != "null" and "?" in _e0 and ":" in _e0
+                and ".get(" in _e0 and not _e0.startswith("String.valueOf(")):
+            return f"String.valueOf({expr})"
         if src0 == "Object" and "Timestamp" in tgt0 and _e0 != "null":
             return f"java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({expr}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())"
+        # R2-P5: `_d*`/`_bd*` helpers return NULLABLE boxed values — route
+        # them through `_toX` for boxed numeric targets (null propagates),
+        # `_strOrNull` for String (String.valueOf(null)→"null" is wrong),
+        # and pass through for Object/unknown targets.
+        _nhk0 = _nullable_helper_result(_e0)
+        if _nhk0 is not None:
+            _nh_w = {"Long": "_toLong", "Integer": "_toInteger", "int": "_toInteger",
+                     "Double": "_toDouble", "double": "_toDouble",
+                     "java.math.BigDecimal": "_toBigDecimal"}.get(tgt0)
+            _nh_same = {"Double": "_toDouble", "Integer": "_toInteger",
+                        "java.math.BigDecimal": "_toBigDecimal"}.get(_nhk0)
+            if _nh_w is not None:
+                return _e0 if _nh_same == _nh_w else f"{_nh_w}({_e0})"
+            if tgt0 == "String":
+                return f"_strOrNull({_e0})"
+        # R3: `_toX(...)` 结果已是装箱可空值 —— 直接透传或按目标 kind 重包，
+        # 避免 `_toLong(_toLong(x))` 双层噪音（单次求值、null 传播不变）。
+        _tk0 = _tox_call_kind(_e0)
+        if _tk0 is not None:
+            _w0 = {"Long": "Long", "Integer": "Integer", "int": "Integer",
+                   "Double": "Double", "double": "Double",
+                   "java.math.BigDecimal": "BigDecimal"}.get(tgt0)
+            if _w0 is not None:
+                return _e0 if _tk0 == _w0 else f"_to{_w0}({expr})"
+        # #144 batch5f: Object→数值统一走 _toXxx(Object) helper —— 实参可能是
+        # 原始值（Long+Long→long），`expr != null`/`instanceof Number` 内联
+        # 三元对 primitive 不合法；装箱进 Object 形参后 helper 内统一处理。
         if src0 == "Object" and tgt0 == "Long" and _e0 != "null":
-            return f"({expr} != null ? ({expr} instanceof Number ? ((Number) ({expr})).longValue() : Long.parseLong(String.valueOf({expr}))) : 0L)"
+            return f"_toLong({expr})"
+        if src0 == "Object" and tgt0 in ("Integer", "int") and _e0 != "null":
+            return f"_toInteger({expr})"
+        if src0 == "Object" and tgt0 in ("Double", "double") and _e0 != "null":
+            return f"_toDouble({expr})"
         if src0 == "Object" and tgt0 == "java.math.BigDecimal" and _e0 != "null":
-            return f"new java.math.BigDecimal(String.valueOf({expr}))"
+            # String.valueOf(null) → "null" はパース不能。null セーフな
+            # _toBigDecimal helper 経由にする（service クラスに出力される式のみが対象）。
+            return f"_toBigDecimal({expr})"
+        if src0 == "Object" and tgt0 in ("Boolean", "boolean") and _e0 != "null":
+            return f"java.util.Objects.equals({expr}, true)"
+        # #144 batch5f: Object→List/Map 参数化类型 —— 显式 cast（unchecked 但
+        # 可编译；ParamCommon objdata = this.arrytype()）。
+        if src0 == "Object" and (tgt0.startswith("List<") or tgt0.startswith("Map<")
+                                 or tgt0.startswith("java.util.List<")
+                                 or tgt0.startswith("java.util.Map<")) and _e0 != "null":
+            return f"({tgt0}) {expr}"
         return expr
 
     src = _normalize_type(source_type)
@@ -9737,8 +13419,34 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     if _is_numeric_type(src) and _is_numeric_type(tgt):
         # Detect bare numeric literals (e.g. "42", "3.14") — avoid generating invalid "42.longValue()"
         _is_bare_lit = re.match(r'^-?\d+(\.\d+)?([dDfFlL])?$', expr.strip())
+        # R3: `_toX(...)` results are boxed-nullable — never emit
+        # `((Number) _toX(...)).xxxValue()` (NPE on null). Re-route through
+        # the target-kind helper (`_toLong(_toInteger(x))` etc.): single
+        # evaluation, null propagates, boxed target type preserved.
+        expr = _tox_canonical(expr)
+        _tk = _tox_call_kind(expr)
+        if _tk is not None:
+            _want = {"Long": "_toLong", "Integer": "_toInteger",
+                     "Double": "_toDouble", "java.math.BigDecimal": "_toBigDecimal"}.get(tgt)
+            if _want is not None:
+                return expr if _tk == _want[4:] else f"{_want}({expr})"
+        # R2-P5: `_d*`/`_bd*` helper results are nullable boxed — never emit
+        # `.longValue()`/`.doubleValue()` unboxes (NPE); route through `_toX`.
+        _nhk = _nullable_helper_result(expr)
+        if _nhk is not None:
+            _nh_w = {"Long": "_toLong", "Integer": "_toInteger",
+                     "Double": "_toDouble", "java.math.BigDecimal": "_toBigDecimal"}.get(tgt)
+            if _nh_w is not None:
+                _nh_same = {"Double": "_toDouble", "Integer": "_toInteger",
+                            "java.math.BigDecimal": "_toBigDecimal"}.get(_nhk)
+                return expr if _nh_same == _nh_w else f"{_nh_w}({expr})"
         # BigDecimal source -> numeric target
         if src == "java.math.BigDecimal":
+            # #144 batch5: 三元/混合 lub（Object : BigDecimal → Object）不能
+            # 直接 .longValue() —— 推断类型说 BD 但运行时类型是 Object。
+            # 交给 Object→numeric 的 null-safe Number/parse 路径。
+            if "?" in expr and ":" in expr:
+                return _coerce_type(expr, "Object", tgt)
             if tgt == "Integer":
                 return f"{expr}.intValue()"
             if tgt == "Long":
@@ -9749,7 +13457,7 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
                 return f"{expr}.floatValue()"
         # Non-BigDecimal source -> BigDecimal target
         if tgt == "java.math.BigDecimal":
-            if _expr_is_bigdecimal_producing(expr):
+            if _java_expr_bd_ready(expr):
                 return expr
             if ".get(" in expr and not _is_primitive_producing(expr):
                 return _safe_map_cast("java.math.BigDecimal", expr)
@@ -9762,7 +13470,15 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
         if tgt == "Long":
             if _is_bare_lit:
                 return f"Long.valueOf({expr})"
-            return f"((Number) ({expr})).longValue()" if _is_primitive_producing(expr) else f"{expr}.longValue()"
+            # 修复（#verify16 + PR #143 review）：非 primitive 分支原先直接发
+            # `{expr}.longValue()` —— 当 expr 是 Integer 产出表达式（如
+            # indexOf(...)+1，int 原始类型）时 int 无法解引用。仅纯裸标识符
+            # （无任何 . 调用）保持 `.longValue()`；`list.size()` 这类
+            # primitive-returning 方法调用会误判（int 无 longValue()），
+            # 一律走 Number 包装（int/Integer/Long 都合法）。
+            if re.match(r'^[A-Za-z_$][\w$]*$', expr.strip()):
+                return f"{expr.strip()}.longValue()"
+            return f"((Number) ({expr})).longValue()"
         if tgt == "Double":
             if _is_bare_lit:
                 return f"Double.valueOf({expr})"
@@ -9803,16 +13519,20 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
         stripped = expr.strip()
         if stripped == '""' or stripped == "''":
             return "null"
+        # Non-literal exprs route through null/"null"-safe helpers: mapper
+        # misses and String.valueOf(null) otherwise crash with
+        # NumberFormatException. Quoted literals cannot be null.
+        _is_lit = len(stripped) >= 2 and stripped.startswith('"') and stripped.endswith('"')
         if tgt == "Integer":
-            return f"Integer.parseInt({expr})"
+            return f"Integer.parseInt({expr})" if _is_lit else f"_toInteger({expr})"
         if tgt == "Long":
-            return f"Long.parseLong({expr})"
+            return f"Long.parseLong({expr})" if _is_lit else f"_toLong({expr})"
         if tgt == "Double":
-            return f"Double.parseDouble({expr})"
+            return f"Double.parseDouble({expr})" if _is_lit else f"_toDouble({expr})"
         if tgt == "Float":
             return f"Float.parseFloat({expr})"
         if tgt == "java.math.BigDecimal":
-            return f"new java.math.BigDecimal({expr})"
+            return f"new java.math.BigDecimal({expr})" if _is_lit else f"_toBigDecimal({expr})"
 
     # Integer/Long to Boolean
     if src in ("Integer", "Long") and tgt == "Boolean":
@@ -9826,6 +13546,11 @@ def _coerce_type(expr: str, source_type: str, target_type: str) -> str:
     # Boolean to Long
     if src == "Boolean" and tgt == "Long":
         return f"({expr} ? 1L : 0L)"
+
+    # #144 batch5g: Map/Object 源（三元 lub、.get() 返回 Object）→ String 目标
+    if tgt == "String" and _es != "null" and not _es.startswith("String.valueOf("):
+        if ".get(" in _es or src in ("Object", "Map", "Map<String, Object>", "List"):
+            return f"String.valueOf({expr})"
 
     # Fallback: no known coercion
     return expr
@@ -10027,12 +13752,27 @@ def _extract_month_interval(ast, proc, all_packages):
 
 def _is_temporal_java(java: str, ttype: str) -> bool:
     return ("Timestamp" in ttype or "Timestamp" in java or "java.sql.Date" in java
+            or "LocalDate" in java or "LocalDate" in ttype
             or ttype in ("java.sql.Date", "java.util.Date")
             or java.strip().startswith("new java.sql.Date"))
 
 
-def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_packages: dict = None) -> str:
-    """Convert an AST expression to Java code."""
+def _localdate_to_sql_date(expr: str) -> str:
+    """`java.time.LocalDate[Time]` expr → `java.sql.Date` for mixed temporal
+    comparisons/assignments (#144)."""
+    e = expr.strip()
+    if e.startswith("java.sql.Date") or e.startswith("new java.sql.Date"):
+        return expr
+    inner = f"({e}).toLocalDate()" if "LocalDateTime" in e else e
+    return f"java.sql.Date.valueOf({inner})"
+
+
+def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_packages: dict = None, _bool_value: bool = False) -> str:
+    """Convert an AST expression to Java code.
+
+    `_bool_value` (R2-P6): the expression's value feeds a BOOLEAN-typed slot
+    (assignment/RETURN/declare default), so top-level `=`/`<>` must preserve
+    SQL UNKNOWN as Java null instead of folding to false."""
     if expr is None:
         return "null"
     if isinstance(expr, str):
@@ -10095,6 +13835,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         return f"this.{snake_to_camel(_field_candidate)}"
                 var_name_raw = parts[0]
                 field_name = parts[-1]
+                var_name_raw = _resolve_local_key(proc, var_name_raw)
                 var_java = snake_to_camel(var_name_raw)
                 var_type = proc.local_vars.get(var_name_raw, "")
                 _param_type = ""
@@ -10107,7 +13848,13 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     field_java = snake_to_camel(field_name)
                     _field_java_type = _resolve_custom_field_type(_param_type, field_name, proc)
                     if _field_java_type and _field_java_type not in ("String", "Object", "Map<String, Object>"):
-                        return f'{var_java}.{field_java}.doubleValue()'
+                        # 仅数值字段 unbox；Boolean/Timestamp/嵌套 RECORD 无 doubleValue()
+                        # #144 batch5: BigDecimal 字段保持 boxed —— is_bd 算术/赋值
+                        # 需要 BigDecimal 实参，.doubleValue() 解箱造成 double→BigDecimal
+                        # 与 BigDecimal.valueOf(BigDecimal) 等连锁类型错误。
+                        if (_is_numeric_type(_field_java_type)
+                                and "BigDecimal" not in _field_java_type):
+                            return f'{var_java}.{field_java}.doubleValue()'
                     return f'{var_java}.{field_java}'
                 if len(parts) >= 2 and field_name.upper() == "COUNT":
                     if "List<" in var_type:
@@ -10123,20 +13870,20 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     _ft = _rt_fields.get(field_key) or _rt_fields.get(field_name)
                     if _ft:
                         if "Timestamp" in _ft:
-                            return f'((java.sql.Timestamp) {raw_get})'
+                            return f'((java.sql.Timestamp) {_paren_cast_operand(raw_get)})'
                         if _ft in ("Long", "long"):
-                            return f'({raw_get} == null ? null : ((Number) {raw_get}).longValue())'
+                            return f'({raw_get} == null ? null : ((Number) {_paren_cast_operand(raw_get)}).longValue())'
                         if _ft in ("Integer", "int"):
-                            return f'({raw_get} == null ? null : ((Number) {raw_get}).intValue())'
+                            return f'({raw_get} == null ? null : ((Number) {_paren_cast_operand(raw_get)}).intValue())'
                         if "BigDecimal" in _ft:
                             return f'({raw_get} == null ? null : new java.math.BigDecimal(String.valueOf({raw_get})))'
                     return raw_get
             java_name = snake_to_camel(name)
             if proc is not None and name:
-                _is_local = name in proc.local_vars
+                _is_local = _resolve_local_key(proc, name) in proc.local_vars
                 _is_param = any(p.name.lower() == name.lower() for p in proc.parameters)
-                _is_const = name in _PACKAGE_CONSTANTS
-                _is_pkg_var = name in _PACKAGE_VARIABLES and not _is_local
+                _is_const = name.lower() in {k.lower() for k in _PACKAGE_CONSTANTS}
+                _is_pkg_var = name.lower() in {k.lower() for k in _PACKAGE_VARIABLES} and not _is_local
                 if not _is_local and not _is_param and not _is_const and not _is_pkg_var:
                     # PL/pgSQL allows calling functions with zero arguments without parentheses.
                     # The ogsql parser represents these as ColumnRef instead of FunctionCall.
@@ -10173,7 +13920,16 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             if as_read and proc is not None:
                 for p in proc.parameters:
                     if p.is_out and p.java_name == java_name:
-                        java_name = f"{java_name}.get()"
+                        # REFCURSOR OUT params are dropped from the signature;
+                        # reads see the `{name}Result` list when the cursor was
+                        # opened, else null — never `.get()`.
+                        if p.is_refcursor:
+                            _rv = f"{java_name}Result"
+                            java_name = _rv if any(
+                                m.get("result_var") == _rv
+                                for m in proc.open_cursors.values()) else "null"
+                        else:
+                            java_name = f"{java_name}.get()"
                         break
             return java_name
         elif key == "PlVariable":
@@ -10194,10 +13950,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 return "java.sql.Timestamp.valueOf(java.time.LocalDateTime.now())"
             java_name = snake_to_camel(name)
             if proc is not None and name:
-                _is_local = name in proc.local_vars
+                _is_local = _resolve_local_key(proc, name) in proc.local_vars
                 _is_param = any(p.name.lower() == name.lower() for p in proc.parameters)
-                _is_const = name in _PACKAGE_CONSTANTS
-                _is_pkg_var = name in _PACKAGE_VARIABLES and not _is_local
+                _is_const = name.lower() in {k.lower() for k in _PACKAGE_CONSTANTS}
+                _is_pkg_var = name.lower() in {k.lower() for k in _PACKAGE_VARIABLES} and not _is_local
                 if not _is_local and not _is_param and not _is_const and not _is_pkg_var:
                     _record_todo("unknown-plvariable", proc, f"PlVariable '{name}' 未识别为局部变量/参数")
                 if _is_pkg_var:
@@ -10205,7 +13961,13 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             if as_read and proc is not None:
                 for p in proc.parameters:
                     if p.is_out and p.java_name == java_name:
-                        java_name = f"{java_name}.get()"
+                        if p.is_refcursor:
+                            _rv = f"{java_name}Result"
+                            java_name = _rv if any(
+                                m.get("result_var") == _rv
+                                for m in proc.open_cursors.values()) else "null"
+                        else:
+                            java_name = f"{java_name}.get()"
                         break
             return java_name
         elif key == "Literal":
@@ -10288,7 +14050,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     elif ".get(" in left and not _is_primitive_producing(left):
                         left = f"((Number) ({left} != null ? {left} : 0)).intValue()"
                         _left_is_primitive = True
-                    elif "this." in left or "(" in left:
+                    elif ("this." in left or "(" in left) and not _is_temporal_java(left, left_type):
                         left = f"((Number) ({left} != null ? {left} : 0)).intValue()"
                         _left_is_primitive = True
                 if ".get(" in right and "BigDecimal" in right_type and not _is_primitive_producing(right):
@@ -10305,12 +14067,33 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     elif ".get(" in right and not _is_primitive_producing(right):
                         right = f"((Number) ({right} != null ? {right} : 0)).intValue()"
                         _right_is_primitive = True
-                    elif "this." in right or "(" in right:
+                    elif ("this." in right or "(" in right) and not _is_temporal_java(right, right_type):
                         right = f"((Number) ({right} != null ? {right} : 0)).intValue()"
                         _right_is_primitive = True
 
-                is_bd = "BigDecimal" in left_type or "BigDecimal" in right_type
+                # #144 batch5: 推断类型之外，顶层（深度 0）出现 BigDecimal
+                # 独占方法链即整体为 BigDecimal —— 嵌套在实参里的
+                # .setScale( 不算（jsonbBuildObject(...) 内层实参会误伤
+                # `||` 拼接 golden）。
+                is_bd = ("BigDecimal" in left_type or "BigDecimal" in right_type
+                         or _expr_top_is_bd(left) or _expr_top_is_bd(right))
                 is_str = left_type == "String" or right_type == "String"
+
+                # R2-P6: `=`/`<>` 3VL —— 非整数数値/String×数値は `_sqlNum*`
+                # helper（null 伝播 + BigDecimal 正確比較）、impure 実引数は
+                # Supplier 単次評価、値コンテキスト（_bool_value）は UNKNOWN
+                # を null として保持する。
+                if op in ("=", "<>", "!=", "=="):
+                    _cmp3 = _sql3vl_compare(left, right, left_type, right_type, val, op, _bool_value)
+                    if _cmp3 is not None:
+                        return _cmp3
+
+                # #144 batch4d: String 表达式（变量/函数/非数字字面量）×
+                # 非 BigDecimal 数值 —— is_str 的 compareTo 与 Long 分支的
+                # parseLong().compareTo() 都产生不成立形态，统一数值强转直比。
+                _str_num_cmp = _str_expr_num_compare(left, right, left_type, right_type, val, op)
+                if _str_num_cmp is not None:
+                    return _str_num_cmp
 
                 if is_bd and op in (">", "<", ">=", "<=", "=", "<>"):
                     cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
@@ -10322,6 +14105,24 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     if "Integer" in right_type or right_type == "int":
                         if "BigDecimal" not in right:
                             right = f"java.math.BigDecimal.valueOf({right})"
+                    # #144 batch5f: 其余原始/装箱数值操作数 —— compareTo 只收
+                    # BigDecimal（AasNominal quantity vs double 算术式）。
+                    _PRIM_NUM_T = ("double", "Double", "float", "Float", "long",
+                                   "Long", "short", "Short", "byte", "Byte")
+                    if "BigDecimal" not in left and (
+                            left_type in _PRIM_NUM_T or _is_primitive_producing(left)):
+                        left = f"java.math.BigDecimal.valueOf({left})"
+                    if "BigDecimal" not in right and (
+                            right_type in _PRIM_NUM_T or _is_primitive_producing(right)):
+                        right = f"java.math.BigDecimal.valueOf({right})"
+                    # #144 batch4d: String 侧 → BigDecimal（compareTo 不收
+                    # String 实参；数字/非数字字面量统一走 new BigDecimal）
+                    if left_type == "String":
+                        _ls = f"String.valueOf({left})" if ".get(" in left else left
+                        left = _coerce_type(_ls, "String", "java.math.BigDecimal")
+                    if right_type == "String":
+                        _rs = f"String.valueOf({right})" if ".get(" in right else right
+                        right = _coerce_type(_rs, "String", "java.math.BigDecimal")
                     return f"{left}.compareTo({right}) {cmp_map[op]} 0"
 
                 if is_str and not is_bd and op in (">", "<", ">=", "<="):
@@ -10330,10 +14131,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     if _is_numeric_literal(val.get("left")):
                         return f"{left} {op} Double.parseDouble(String.valueOf({right}))"
                     if "Timestamp" in left_type and right_type == "String" and "Timestamp" not in right and ".get(" not in right:
-                        _l_ts = (f"({left} != null ? ({left} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {left} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({left}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in left else left)
+                        _l_ts = (f"({left} != null ? ({left} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {_paren_cast_operand(left)} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({left}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in left else left)
                         return f"{_l_ts}.compareTo(java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({right}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) {op} 0"
                     if "Timestamp" in right_type and left_type == "String" and "Timestamp" not in left:
-                        _r_ts = (f"({right} != null ? ({right} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {right} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({right}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in right else right)
+                        _r_ts = (f"({right} != null ? ({right} instanceof java.sql.Timestamp ? (java.sql.Timestamp) {_paren_cast_operand(right)} : java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({right}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay())) : new java.sql.Timestamp(0))" if ".get(" in right else right)
                         return f"java.sql.Timestamp.valueOf(java.time.LocalDate.parse(String.valueOf({left}).trim().split(\" \")[0], java.time.format.DateTimeFormatter.ofPattern(\"[yyyy-MM-dd][yyyyMMdd]\")).atStartOfDay()).compareTo({_r_ts}) {op} 0"
                     # Issue #40: String.compareTo() is lexicographic ("10" < "3").
                     # Use BigDecimal when at least one operand is a numeric literal.
@@ -10371,6 +14172,15 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         right = f"String.valueOf({right})"
                     if left_type != "String" and ".get(" in left:
                         left = f"String.valueOf({left})"
+                    # #144 batch5f: String.compareTo(Object) 不存在 —— 对侧
+                    # 非 String（未解析函数/Object 返回）时 String.valueOf
+                    # 兜底（SplitTradeStep3Sh/Step5 pIDate.compareTo(fnc...)）。
+                    if (left_type == "String" and right_type != "String"
+                            and right.strip() != "null" and "String.valueOf" not in right):
+                        right = f"String.valueOf({right})"
+                    elif (right_type == "String" and left_type != "String"
+                            and left.strip() != "null" and "String.valueOf" not in left):
+                        left = f"String.valueOf({left})"
                     if _should_use_bigdecimal and not _other_is_func:
                         left_bd = f"new java.math.BigDecimal({left})"
                         right_bd = f"new java.math.BigDecimal({right})"
@@ -10389,11 +14199,21 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
 
                 if ("Long" in left_type or "Long" in right_type) and op in (">", "<", ">=", "<=", "=", "<>"):
                     cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
+                    if op in ("=", "<>", "!=", "=="):
+                        # #144 batch4a: primitive .longValue() vs String literal/var
+                        # → re-render the String side numerically (long == String
+                        # does not compile).
+                        left, right = _num_str_equality_fix(left, right, left_type, right_type)
                     if _left_is_primitive or _right_is_primitive:
                         if _is_numeric_literal(val.get("right")):
-                            right = f"((Number) {right}).longValue()" if ".get(" in right else right
+                            right = f"((Number) {_paren_cast_operand(right)}).longValue()" if ".get(" in right else right
                         elif _is_numeric_literal(val.get("left")):
-                            left = f"((Number) {left}).longValue()" if ".get(" in left else left
+                            left = f"((Number) {_paren_cast_operand(left)}).longValue()" if ".get(" in left else left
+                        return f"{left} {cmp_map[op]} {right}"
+                    if _is_primitive_producing(left) or _is_primitive_producing(right):
+                        # #144 batch5: .size()/.length()/.xxxValue() 等原始值
+                        # 产出没有 .compareTo —— 直接运算符比较，装箱侧自动
+                        # 拆箱（int < Long → long 比较）。
                         return f"{left} {cmp_map[op]} {right}"
                     if _is_numeric_literal(val.get("right")):
                         right = f"Long.valueOf({right})"
@@ -10403,6 +14223,28 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         right = f"Long.parseLong({right})"
                     elif left_type == "String" and not _is_numeric_literal(val.get("left")):
                         left = f"Long.parseLong({left})"
+                    if op in ("=", "<>", "!="):
+                        # R1-P5: mixed boxed kinds (Long vs Integer) cannot
+                        # compareTo (compile error) and `==` would be a
+                        # reference compare — coerce Integer side to Long and
+                        # emit strict SQL 3VL value comparison.
+                        _l_kind = _boxed_num_kind(left_type)
+                        _r_kind = _boxed_num_kind(right_type)
+                        if _l_kind or _r_kind:
+                            if _l_kind == "Integer":
+                                left = _widen_long_nullsafe(left)
+                            if _r_kind == "Integer":
+                                right = _widen_long_nullsafe(right)
+                            return _num_eq3vl(left, right, "Long", negated=op in ("<>", "!=")) or f"{left} == {right}"
+                    # R2-P5: `_d*`/`_bd*`/`_toX` boxed-nullable arg into
+                    # `Long.compareTo(Long)` — coerce to Long (null→0 mask,
+                    # same convention as the numeric-compare paths).
+                    _nhk_l = _nullable_helper_result(left) or _tox_call_kind(left)
+                    if _nhk_l is not None and _nhk_l != "Long":
+                        left = f"java.util.Objects.requireNonNullElse(_toLong({left}), 0L)"
+                    _nhk_r = _nullable_helper_result(right) or _tox_call_kind(right)
+                    if _nhk_r is not None and _nhk_r != "Long":
+                        right = f"java.util.Objects.requireNonNullElse(_toLong({right}), 0L)"
                     return f"{left}.compareTo({right}) {cmp_map[op]} 0"
 
                 # ── General type alignment for mixed-type numeric comparisons ──
@@ -10432,40 +14274,124 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
                         elif _common_type == "Double":
                             return f"Double.compare({left}, {right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, _common_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
-                    
+
                     # String vs Numeric comparison (non-Map.get)
                     if (_l_pri >= 0 and left_type != "Object") and right_type == "String" and ".get(" not in right:
                         cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
                         right = _coerce_type(right, "String", left_type)
                         if left_type == "java.math.BigDecimal":
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, left_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
                     if (_r_pri >= 0 and right_type != "Object") and left_type == "String" and ".get(" not in left:
                         cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==", "<>": "!="}
                         left = _coerce_type(left, "String", right_type)
                         if right_type == "java.math.BigDecimal":
                             return f"{left}.compareTo({right}) {cmp_map[op]} 0"
+                        if op in ("=", "<>", "!="):
+                            _st = _num_eq3vl(left, right, right_type, negated=op in ("<>", "!="))
+                            if _st is not None:
+                                return _st
                         return f"{left} {cmp_map[op]} {right}"
 
                 if is_bd and op in ("+", "-", "*", "/") and not (left_type.startswith("java.sql.") or right_type.startswith("java.sql.")):
-                    arith_map = {"+": "add", "-": "subtract", "*": "multiply", "/": "divide"}
-                    method = arith_map[op]
+                    # R2-P5: BigDecimal 算術も NULL 伝播 —— `_bd*` helper が
+                    # 各実引数を一度だけ評価し、null をそのまま返す。
+                    _bd_helper = {"+": "_bdAdd", "-": "_bdSub",
+                                  "*": "_bdMul", "/": "_bdDiv"}[op]
 
                     def _bd_operand(x, x_type):
-                        if "BigDecimal" in x_type or "BigDecimal" in x:
+                        # #144 batch5: `var.get()` 的推断类型来自声明（BigDecimal），
+                        # 但提升载体内层可能是 Long —— 按载体内层判定，非
+                        # BigDecimal 内层须经 String 回箱，否则 subtract(Long)
+                        # 等实参类型错误。
+                        # 实参在补丁前是裸变量名 `vX`（`.get()` 由
+                        # _patch_promoted_var_reads 后补），两种形态都要认。
+                        _xv = x.strip()
+                        while _xv.startswith("(") and _xv.endswith(")"):
+                            _d = 0
+                            _wraps = True
+                            for _ci2, _ch in enumerate(_xv):
+                                if _ch == "(":
+                                    _d += 1
+                                elif _ch == ")":
+                                    _d -= 1
+                                    if _d == 0 and _ci2 != len(_xv) - 1:
+                                        _wraps = False
+                                        break
+                            if not _wraps or _d != 0:
+                                break
+                            _xv = _xv[1:-1].strip()
+                        _mg = re.match(r'^(\w+?)(?:\.get\(\))?$', _xv)
+                        if _mg and proc is not None:
+                            _vt_found = None
+                            for _vn, _vt in (proc.local_vars or {}).items():
+                                if snake_to_camel(_vn) == _mg.group(1):
+                                    _vt_found = str(_vt)
+                                    break
+                            if _vt_found is None:
+                                _params = getattr(proc, "parameters", None) or []
+                                if isinstance(_params, dict):
+                                    _params = [{"name": k, "java_type": (v.get("java_type") if isinstance(v, dict) else getattr(v, "java_type", str(v)))} for k, v in _params.items()]
+                                for _pt in _params:
+                                    _pn = _pt.get("name") if isinstance(_pt, dict) else getattr(_pt, "name", "")
+                                    _ptn = (_pt.get("java_type") if isinstance(_pt, dict)
+                                            else getattr(_pt, "java_type", ""))
+                                    if snake_to_camel(str(_pn)) == _mg.group(1):
+                                        _vt_found = str(_ptn)
+                                        break
+                            if _vt_found is not None:
+                                _ci = _carrier_inner(_vt_found)
+                                _resolved = _ci if _ci is not None else _vt_found
+                                # R2-P5: キャリア内层/宣言型が BigDecimal 以外の
+                                # 数値なら `_toBigDecimal` で null 伝播変換
+                                # （`x_type` の推論が古い/誤りでも実型を優先）。
+                                if ("BigDecimal" not in _resolved
+                                        and _resolved not in ("String", "Object", "void", "boolean", "Boolean")
+                                        and not _resolved.startswith(("java.util.", "Map", "List", "java.sql.Date", "java.time."))):
+                                    _arg = (f"{_mg.group(1)}.get()" if _ci is not None
+                                            else x.strip())
+                                    return f"_toBigDecimal({_arg})"
+                        # 文本含 "BigDecimal" 不等于整体产出 BigDecimal ——
+                        # Math.pow()/parseXxx()/.doubleValue() 等原始类型
+                        # 生产者内嵌 BD 子表达式时必须落到 valueOf 包装，
+                        # 否则 `.add(` 直接调在 double 上（#144 batch5）。
+                        _xs = x.strip().lstrip("(")
+                        _primitive_prod = (
+                            _xs.startswith(("Math.", "StrictMath.", "Double.", "Float.",
+                                            "Integer.", "Long.", "Short.", "Byte.", "String."))
+                            or re.search(r'\.(intValue|longValue|doubleValue|floatValue|shortValue|byteValue)\(\)\s*\)*$', _xs)
+                        )
+                        if "BigDecimal" in x_type or ("BigDecimal" in x and not _primitive_prod):
+                            # #144 batch4e: record BigDecimal 字段访问统一
+                            # .doubleValue() 解箱（PR #143），.add()/.subtract()
+                            # 需要 BigDecimal 实参 —— 经 String.valueOf 回箱。
+                            if (".doubleValue()" in x and "BigDecimal.valueOf" not in x
+                                    and "new java.math.BigDecimal" not in x):
+                                return f"_toBigDecimal({x})"
                             return x
                         if _is_numeric_literal_expr(x):
                             return f"java.math.BigDecimal.valueOf({x})"
                         if x_type == "String" or "_substr(" in x or ".get(" in x:
-                            return f"new java.math.BigDecimal(String.valueOf({x}))"
+                            # R2-P5: null 传播（requireNonNullElse→ZERO 廃止）。
+                            return f"_toBigDecimal({x})"
                         if "?" in x and "null" in x:
                             return _wrap_ternary_nullsafe_bd(x)
-                        return f"java.math.BigDecimal.valueOf({x})"
+                        # R2-P5: `BigDecimal.valueOf(pX)` は null で unbox NPE
+                        # —— `_toBigDecimal` 経由で null 伝播。
+                        return f"_toBigDecimal({x})"
 
                     left = _bd_operand(left, left_type)
                     right = _bd_operand(right, right_type)
-                    return f"{left}.{method}({right})"
+                    return f"{_bd_helper}({left}, {right})"
 
                 if is_bd and op == "||":
                     return f"{left}.toString().concat({right}.toString())"
@@ -10495,16 +14421,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             _left_str = left_type == "String" or left.strip().startswith("_substr(") or _is_string_get(left)
             _right_str = right_type == "String" or right.strip().startswith("_substr(") or _is_string_get(right)
 
-            def _num_operand(x, x_str):
-                if x_str:
-                    return f"({x} != null ? Double.parseDouble(String.valueOf({x})) : 0.0d)"
-                if ".get(" in x and not _is_primitive_producing(x):
-                    return f"((Number) ({x} != null ? {x} : 0.0d)).doubleValue()"
-                if _is_primitive_producing(x):
-                    return f"({x})"
-                if "_substr(" in x and "parseDouble" not in x and ".doubleValue()" not in x and ".longValue()" not in x:
-                    return f"({x} != null ? Double.parseDouble(String.valueOf({x})) : 0.0d)"
-                return f"((Number) ({x})).doubleValue()"
+            _d_arith_helper = {"+": "_dAdd", "-": "_dSub", "*": "_dMul", "/": "_dDiv"}.get(op)
 
             _is_ts_left = "Timestamp" in left_type or "Timestamp" in left or "java.sql.Date" in left or left_type in ("java.sql.Date", "java.util.Date")
             _is_ts_right = "Timestamp" in right_type or "Timestamp" in right or "java.sql.Date" in right or right_type in ("java.sql.Date", "java.util.Date")
@@ -10515,9 +14432,12 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                               ".getMinute()", ".getSecond()", ".toLocalDate()")
             _left_is_extract = any(left.rstrip().endswith(t) for t in _extract_tails)
             _right_is_extract = any(right.rstrip().endswith(t) for t in _extract_tails)
-            if op in ("+", "-", "*", "/") and not (_is_ts_left or _is_ts_right) and (_left_str or _right_str or ".get(" in left or ".get(" in right):
+            if _d_arith_helper and not (_is_ts_left or _is_ts_right) and (_left_str or _right_str or ".get(" in left or ".get(" in right):
                 # Oracle/Gauss `+` on VARCHAR2 is numeric addition; concat is `||`.
-                return f"({_num_operand(left, _left_str)} {java_op} {_num_operand(right, _right_str)})"
+                # R2-P5: NULL 伝播 —— `_d*` helper が各実引数を一度だけ評価し、
+                # いずれかが null なら結果も null（NULL+1→NULL）。
+                return (f"{_d_arith_helper}({_to_double_nullable(left)}, "
+                        f"{_to_double_nullable(right)})")
             if op == "-" and _is_ts_left and _is_ts_right:
                 if _left_is_extract or _right_is_extract:
                     return f"({left} - {right})"
@@ -10533,14 +14453,39 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             if op == "-" and (_is_ts_left or _is_ts_right) and not (_is_ts_left and _is_ts_right):
                 # Timestamp minus a non-timestamp (interval/days value) → epoch arithmetic
                 _ts_side, _other = (left, right) if _is_ts_left else (right, left)
-                _other_d = f"((Number) ({_other} != null ? {_other} : 0L)).longValue()" if ".get(" in _other else f"((Number) ({_other})).longValue()"
+                _other_type = right_type if _is_ts_left else left_type
+                _other = _tox_canonical(_other)
+                # #144 batch4e: VARCHAR2 天数操作数走数值解析（Oracle 隐式转换）；
+                # ((Number)(String)) 强转在 Java 不成立。
+                if _other_type == "String":
+                    _other_d = f"({_other} != null ? Long.parseLong(String.valueOf({_other})) : 0L)"
+                elif ".get(" in _other:
+                    _other_d = f"((Number) ({_other} != null ? {_other} : 0L)).longValue()"
+                elif _tox_call_kind(_other) is not None:
+                    _other_d = f"java.util.Objects.requireNonNullElse({_other}, 0L)"
+                else:
+                    _other_d = f"((Number) ({_other})).longValue()"
                 # M1-minor (#114 review #1): `number - timestamp` was flipped to `+`
                 # (ts on the right side); both operand orders must subtract.
                 return f"new java.sql.Timestamp({_ts_side}.getTime() - {_other_d} * 86400000L)"
-            if op == "+" and _is_ts_left and right_type in ("Long", "long", "Integer", "int", "Double", "double", "Float", "float", "java.math.BigDecimal", "BigDecimal"):
-                return f"new java.sql.Date({left}.getTime() + ((Number) ({right})).longValue() * 86400000L)"
-            if op == "+" and _is_ts_right and left_type in ("Long", "long", "Integer", "int", "Double", "double", "Float", "float", "java.math.BigDecimal", "BigDecimal"):
-                return f"new java.sql.Date({right}.getTime() + ((Number) ({left})).longValue() * 86400000L)"
+            _TS_DAY_TYPES = ("Long", "long", "Integer", "int", "Double", "double",
+                             "Float", "float", "java.math.BigDecimal", "BigDecimal", "String")
+            if op == "+" and _is_ts_left and right_type in _TS_DAY_TYPES:
+                _rc = _tox_canonical(right)
+                if _tox_call_kind(_rc) is not None:
+                    _rd = f"java.util.Objects.requireNonNullElse({_rc}, 0L)"
+                else:
+                    _rd = (f"({right} != null ? Long.parseLong(String.valueOf({right})) : 0L)"
+                           if right_type == "String" else f"((Number) ({right})).longValue()")
+                return f"new java.sql.Date({left}.getTime() + {_rd} * 86400000L)"
+            if op == "+" and _is_ts_right and left_type in _TS_DAY_TYPES:
+                _lc = _tox_canonical(left)
+                if _tox_call_kind(_lc) is not None:
+                    _ld = f"java.util.Objects.requireNonNullElse({_lc}, 0L)"
+                else:
+                    _ld = (f"({left} != null ? Long.parseLong(String.valueOf({left})) : 0L)"
+                           if left_type == "String" else f"((Number) ({left})).longValue()")
+                return f"new java.sql.Date({right}.getTime() + {_ld} * 86400000L)"
             if op == "=" and _is_string_comparison(val, proc):
                 # Ensure the non-.get() operand is the caller to avoid NPE on null Map.get()
                 if ".get(" in right and ".get(" not in left:
@@ -10549,16 +14494,26 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     return f"{right}.equals({left})"
                 return f"java.util.Objects.equals({left}, {right})"
             elif op == "<>" and _is_string_comparison(val, proc):
+                # #144 batch7: Oracle `a <> b` 在任一侧为 NULL 时结果是 NULL，
+                # IF/布尔上下文按 FALSE 处理 —— 不能用 `!Objects.equals`
+                # （null <> '0' 会误判为真，RptAddedFuncStandstill 族）。
+                # 正确形态：两侧均非空且不等。
                 if ".get(" in right and ".get(" not in left:
-                    return f"!{left}.equals({right})"
+                    return f"({left} != null && {right} != null && !{left}.equals({right}))"
                 if ".get(" in left and ".get(" not in right:
-                    return f"!{right}.equals({left})"
-                return f"!java.util.Objects.equals({left}, {right})"
+                    return f"({right} != null && {left} != null && !{right}.equals({left}))"
+                return f"({left} != null && {right} != null && !java.util.Objects.equals({left}, {right}))"
             if op in ("<", ">", "<=", ">=") and _is_string_comparison(val, proc):
                 if "Timestamp" in left_type and right_type == "String" and "Timestamp" not in right:
                     right = _coerce_type(right, "String", "java.sql.Timestamp")
                 elif "Timestamp" in right_type and left_type == "String" and "Timestamp" not in left:
                     left = _coerce_type(left, "String", "java.sql.Timestamp")
+                # #144 batch5: String.compareTo(Object) 不存在 —— 对侧非 String
+                # （未解析函数/Object 返回）时 String.valueOf 兜底。
+                if left_type == "String" and right_type != "String" and "String.valueOf" not in right:
+                    right = f"String.valueOf({right})"
+                elif right_type == "String" and left_type != "String" and "String.valueOf" not in left:
+                    left = f"String.valueOf({left})"
                 _rel_cmp = {"<": "< 0", ">": "> 0", "<=": "<= 0", ">=": ">= 0"}
                 return f"{left}.compareTo({right}) {_rel_cmp[op]}"
             _is_ts_cmp = ("Timestamp" in left_type or "Timestamp" in left) and ("Timestamp" in right_type or "Timestamp" in right)
@@ -10568,10 +14523,50 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 if _method.startswith("!"):
                     return f"!{right}.{_method[1:]}({left})"
                 return f"{right}.{_method}({left})"
+            # #144: other temporal pairs (LocalDate etc.) have no <= operator —
+            # compare via compareTo, same shape as the String path above.
+            # Mixed LocalDate vs java.util.Date families must be unified first:
+            # Date.compareTo(LocalDate) does not compile.
+            if (_is_temporal_java(left, left_type) and _is_temporal_java(right, right_type)
+                    and op in (">", "<", ">=", "<=")):
+                _l_is_ld = "LocalDate" in left or "LocalDate" in left_type
+                _r_is_ld = "LocalDate" in right or "LocalDate" in right_type
+                if _l_is_ld and not _r_is_ld:
+                    left = _localdate_to_sql_date(left)
+                elif _r_is_ld and not _l_is_ld:
+                    right = _localdate_to_sql_date(right)
+                _rel_cmp = {"<": "< 0", ">": "> 0", "<=": "<= 0", ">=": ">= 0"}
+                return f"{left}.compareTo({right}) {_rel_cmp[op]}"
             if op in ("=", "<>", "!=", "==") and proc is not None:
+                # #144 batch5: Date/Timestamp 等 java.util.Date 家族混用 `==`
+                # 不可比较 —— 统一 getTime() 数值比较（LocalDate 无 getTime，
+                # 交给既有 compareTo 路径）。
+                if (_is_temporal_java(left, left_type) and _is_temporal_java(right, right_type)
+                        and "LocalDate" not in left and "LocalDate" not in left_type
+                        and "LocalDate" not in right and "LocalDate" not in right_type):
+                    _teq = "!=" if op in ("<>", "!=") else "=="
+                    return f"{left}.getTime() {_teq} {right}.getTime()"
                 _str_int = _coerce_string_int_compare(val, left, right, proc)
                 if _str_int:
                     return _str_int
+            if java_op in ("&&", "||"):
+                # #144 batch5: _unsupportedScalarSublink 是泛型 <T> T ——
+                # &&/|| 上下文推断为 Object 不合法；cast Boolean 定型
+                # （反正必抛 UnsupportedOperationException）。
+                if "_unsupportedScalarSublink(" in left and not left.strip().startswith("(Boolean)"):
+                    left = f"(Boolean) {_paren_cast_operand(left)}"
+                if "_unsupportedScalarSublink(" in right and not right.strip().startswith("(Boolean)"):
+                    right = f"(Boolean) {_paren_cast_operand(right)}"
+            # R2-P5: 箱入り数値同士の `+ - * /` は NULL 伝播 —— 生 `pX + 1`
+            # は unbox で NPE、かつ null→0 誤折だった。`_d*` helper が各
+            # 実引数を一度だけ評価する。String/時刻/Boolean は対象外
+            # （String 側は上の `_d_arith_helper` 分岐、時刻は専用分岐済み）。
+            if (_d_arith_helper and java_op == op
+                    and not any(t in f"{left_type}|{right_type}"
+                                for t in ("String", "Timestamp", "Date", "Time",
+                                          "Boolean", "boolean"))):
+                return (f"{_d_arith_helper}({_to_double_nullable(left)}, "
+                        f"{_to_double_nullable(right)})")
             return f"{left} {java_op} {right}"
         elif key == "UnaryOp":
             operand = _expr_to_java(val.get("expr", {}), proc, all_packages=all_packages)
@@ -10579,6 +14574,26 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             java_op = _java_op(op)
             if java_op == "!":
                 return f"!{operand}"
+            if java_op in ("-", "+"):
+                # #144 batch5: 一元 +/- 作用于 Object（Map.get()）/BigDecimal
+                # 实参时裸 `-x` 不合法 —— BD 走 negate()，Object 走 Number 解箱。
+                _ot = _infer_expr_type(val.get("expr", {}), proc)
+                # R2-P5: `_d*`/`_bd*`/`_toX` boxed-nullable operands — `-x`
+                # would unbox (NPE + primitive type loss). `-` keeps the
+                # helper domain (`_dMul`/`negate`), `+` is identity.
+                _nhu = _nullable_helper_result(operand) or _tox_call_kind(operand)
+                if _nhu is not None:
+                    if java_op == "+":
+                        return operand
+                    if _nhu == "java.math.BigDecimal" or _nhu == "BigDecimal":
+                        return f"({operand}).negate()"
+                    if _nhu in ("Double", "Integer", "Long"):
+                        return f"_dMul({_to_double_nullable(operand)}, _toDouble(-1))"
+                if java_op == "-" and ("BigDecimal" in _ot or _expr_top_is_bd(operand)):
+                    return f"({operand}).negate()"
+                if ".get(" in operand and not _is_primitive_producing(operand):
+                    _num = f"((Number) ({operand} != null ? {operand} : 0)).doubleValue()"
+                    return f"-{_num}" if java_op == "-" else _num
             return f"{java_op}{operand}"
         elif key == "InList":
             expr_java = _expr_to_java(val.get("expr", {}), proc, all_packages=all_packages)
@@ -10610,13 +14625,26 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             args_str = ", ".join(args_java)
                         return f"java.util.Arrays.asList({args_str})"
                 for p in proc.parameters:
-                    if p.name.lower() == func_name_lower and p.java_type.startswith("List<"):
+                    if p.name.lower() == func_name_lower:
                         idx_expr = args_java[0] if args_java else "0"
-                        return f"{snake_to_camel(func_name_lower)}.get((int)({idx_expr}) - 1)"
+                        _recv = f"{p.java_name}.get()" if p.is_out else p.java_name
+                        if p.java_type.startswith("List<"):
+                            return f"{_recv}.get({_to_int_cast_idx(idx_expr, proc)} - 1)"
+                        if "Map<" in p.java_type:
+                            # numlist-style Map carrier: elements live under
+                            # string keys "1".."n" alongside "count" (#144).
+                            return f"{_recv}.get(String.valueOf({idx_expr}))"
                 for var_name, var_type in proc.local_vars.items():
-                    if var_name.lower() == func_name_lower and var_type.startswith("List<"):
+                    if var_name.lower() == func_name_lower:
                         idx_expr = args_java[0] if args_java else "0"
-                        return f"{snake_to_camel(func_name_lower)}.get((int)({idx_expr}) - 1)"
+                        _vjava = snake_to_camel(var_name)
+                        if var_type.startswith("AtomicReference<"):
+                            _vjava = f"{_vjava}.get()"
+                            var_type = var_type[len("AtomicReference<"):-1]
+                        if var_type.startswith("List<"):
+                            return f"{_vjava}.get({_to_int_cast_idx(idx_expr, proc)} - 1)"
+                        if "Map<" in var_type:
+                            return f"{_vjava}.get(String.valueOf({idx_expr}))"
 
             # --- Builtin-based semantic function handling (AST builtin field) ---
             _builtin = val.get("builtin")
@@ -10653,6 +14681,19 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         args_java = [(a if a != "0" else "java.math.BigDecimal.ZERO") for a in args_java]
                         args_str = ", ".join(args_java)
                 if func_name_lower in ("nvl", "nvl2", "coalesce") and args_java:
+                    # #144 batch5: BigDecimal 首参时，默认值字面量需同步
+                    # BigDecimal 化，否则 (BigDecimal : int) 三元不合法。
+                    _nvl_a0_type = (_infer_expr_type(val.get("args", [{}])[0], proc)
+                                    if val.get("args") else "Object")
+                    if "BigDecimal" in _nvl_a0_type:
+                        for _i in range(1, len(args_java)):
+                            _a = args_java[_i].strip()
+                            if re.fullmatch(r'\d+', _a):
+                                args_java[_i] = ("java.math.BigDecimal.ZERO" if _a == "0"
+                                                 else f"java.math.BigDecimal.valueOf({_a}L)")
+                            elif re.fullmatch(r'\d+\.\d+d?', _a):
+                                args_java[_i] = f"java.math.BigDecimal.valueOf({_a.rstrip('d')})"
+                        args_str = ", ".join(args_java)
                     _a0 = args_java[0].strip()
                     if func_name_lower == "nvl" and len(args_java) >= 2 and _a0.startswith("(") and "?" in _a0 and _is_primitive_producing(_a0):
                         return _a0
@@ -10671,16 +14712,48 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         args_java[0] = f"{_box}.valueOf({args_java[0]})"
                     elif _is_primitive_producing(_a0):
                         args_java[0] = f"Double.valueOf({args_java[0]})"
+                # R2-P5: 数値関数の NULL 伝播 —— `_dUnary`/`_dBin`/`_dTrunc`/
+                # `_dMod`/`_dSign`/`_dChr` が null を伝播し、各実引数は一度だけ
+                # 評価される（requireNonNullElse→0 の誤折を廃止）。
+                # greatest/least/max/min は NULL の扱いが方言依存のため
+                # 既存の null→0 セマンティクスを維持する。
+                _d_un = {"sin": "Math.sin", "cos": "Math.cos", "tan": "Math.tan",
+                         "asin": "Math.asin", "acos": "Math.acos", "atan": "Math.atan",
+                         "sqrt": "Math.sqrt", "log": "Math.log", "exp": "Math.exp",
+                         "radians": "Math.toRadians", "degrees": "Math.toDegrees",
+                         "floor": "Math.floor"}
+                _d_bin = {"atan2": "Math.atan2", "power": "Math.pow"}
+                if func_name_lower in _d_un and len(args_java) == 1:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    return (f"_dUnary({_to_double_nullable(_a)}, "
+                            f"v -> {_d_un[func_name_lower]}(v))")
+                if func_name_lower in _d_bin and len(args_java) >= 2:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    _b = _unwrap_nullsafe_tox(args_java[1]) or args_java[1]
+                    return (f"_dBin({_to_double_nullable(_a)}, {_to_double_nullable(_b)}, "
+                            f"(x, y) -> {_d_bin[func_name_lower]}(x, y))")
+                if func_name_lower in ("trunc", "sign", "chr") and len(args_java) == 1:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    _d_name = {"trunc": "_dTrunc", "sign": "_dSign", "chr": "_dChr"}[func_name_lower]
+                    return f"{_d_name}({_to_double_nullable(_a)})"
+                if func_name_lower == "mod" and len(args_java) >= 2:
+                    _a = _unwrap_nullsafe_tox(args_java[0]) or args_java[0]
+                    _b = _unwrap_nullsafe_tox(args_java[1]) or args_java[1]
+                    return (f"_dMod({_to_double_nullable(_a)}, "
+                            f"{_to_double_nullable(_b)})")
                 if func_name_lower in _NUMERIC_FUNC_NEEDS_DOUBLE_ARGS:
                     coerced = []
                     for i, a_java in enumerate(args_java):
                         a_type = _infer_expr_type(val.get("args", [{}])[i], proc) if i < len(val.get("args", [])) else "Object"
-                        if "BigDecimal" in a_type:
+                        _tox_d = _tox_nullsafe_double(a_java)
+                        if _tox_d is not None:
+                            coerced.append(_tox_d)
+                        elif "BigDecimal" in a_type:
                             coerced.append(f"({a_java}).doubleValue()")
                         elif ".get(" in a_java:
-                            coerced.append(f"((Number) {a_java}).doubleValue()")
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).doubleValue()")
                         elif a_type == "Object" and not a_java.endswith(".doubleValue()") and not _is_numeric_literal_expr(a_java):
-                            coerced.append(f"((Number) {a_java}).doubleValue()")
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).doubleValue()")
                         else:
                             coerced.append(a_java)
                     args_java = coerced
@@ -10688,15 +14761,71 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 if func_name_lower in _NUMERIC_FUNC_NEEDS_INT_ARGS:
                     coerced = []
                     for i, a_java in enumerate(args_java):
+                        a_java = _tox_canonical(a_java)
                         a_type = _infer_expr_type(val.get("args", [{}])[i], proc) if i < len(val.get("args", [])) else "Object"
-                        if ".get(" in a_java:
-                            coerced.append(f"((Number) {a_java}).intValue()")
+                        _tox_i = _tox_call_kind(a_java)
+                        if _tox_i is not None:
+                            # R3: `_toX` 可空 —— int 引数は null→0（算術既定）。
+                            _idef = {"Long": "0L", "Integer": "0", "Double": "0.0d",
+                                     "BigDecimal": "java.math.BigDecimal.ZERO"}[_tox_i]
+                            coerced.append(f"((Number) java.util.Objects.requireNonNullElse({a_java}, {_idef})).intValue()")
+                        elif ".get(" in a_java:
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).intValue()")
                         elif a_type == "Object" and not _is_numeric_literal_expr(a_java):
-                            coerced.append(f"((Number) {a_java}).intValue()")
+                            coerced.append(f"((Number) {_paren_cast_operand(a_java)}).intValue()")
                         else:
                             coerced.append(a_java)
                     args_java = coerced
                     args_str = ", ".join(args_java)
+                if func_name_lower == "to_number":
+                    # #144 batch5: to_number → Long.valueOf 模板，BigDecimal 实参
+                    # 无 Long.valueOf(BigDecimal) 重载 —— 先解箱 long。
+                    coerced = []
+                    for i, a_java in enumerate(args_java):
+                        a_type = (_infer_expr_type(val.get("args", [{}])[i], proc)
+                                  if i < len(val.get("args", [])) else "Object")
+                        if ("BigDecimal" in a_type and ".longValue()" not in a_java
+                                and not _is_numeric_literal_expr(a_java)):
+                            coerced.append(f"({a_java}).longValue()")
+                        else:
+                            coerced.append(a_java)
+                    args_java = coerced
+                    args_str = ", ".join(args_java)
+                if func_name_lower == "replace" and len(args_java) >= 3:
+                    # #144 batch5: String.replace(CharSequence,CharSequence) —
+                    # .get()/Object 实参需 String.valueOf（replace(Object,..)
+                    # 只匹配 char 重载，编译失败）。
+                    _new_args = list(args_java)
+                    for _i in (1, 2):
+                        _a = _new_args[_i]
+                        _at = (_infer_expr_type(val.get("args", [{}])[_i], proc)
+                               if _i < len(val.get("args", [])) else "Object")
+                        # `.get(` 实参即使推断为 String 也可能来自
+                        # Map<String,Object>.get → Object（#144 batch5f）。
+                        # 只在实参本身未被 String.valueOf 包裹时加包
+                        # （内层索引实参可含 String.valueOf(i)，不能用
+                        # 子串判断防重复包装）。
+                        if ((".get(" in _a or _at != "String")
+                                and not _a.strip().startswith("String.valueOf(")
+                                and not _a.strip().startswith('"')):
+                            _new_args[_i] = f"String.valueOf({_a})"
+                    if _new_args != args_java:
+                        args_java = _new_args
+                        args_str = ", ".join(args_java)
+                # R3: 算術テンプレート関数の `_toX` 実引数は null を返し得る
+                # —— Math.floor/%/signum 等の剥離で NPE。null→0 の非 null 保証
+                # boxed 形に置き換える（NVL/COALESCE 等の null 伝播系は除外）。
+                if func_name_lower in _TOX_ARG_SAFE_FUNCS:
+                    args_java = [(_tox_nullsafe_boxed(a) or a) for a in args_java]
+                    args_str = ", ".join(args_java)
+                # R2-P5: `plusMonths(int)` 等 int 引数テンプレートに `_d*`/
+                # `_bd*`/`_toX` の boxed 可空結果が来ると Double→int で
+                # コンパイル不可 —— null 安全 int キャストに載せる。
+                if func_name_lower == "add_months" and len(args_java) > 1:
+                    _a1 = args_java[1].strip()
+                    if (_nullable_helper_result(_a1) or _tox_call_kind(_a1)):
+                        args_java[1] = _to_int_cast_idx(args_java[1], proc)
+                        args_str = ", ".join(args_java)
                 tpl_args = {
                     "args": args_str,
                     "args0": args_java[0] if len(args_java) > 0 else "",
@@ -10735,7 +14864,11 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     else:
                         # Cross-package call - also check target proc params for .get() args
                         if matched:
-                            target_proc = _find_target_proc(matched, name_parts[-1], all_packages, arg_count=len(val.get("args", [])))
+                            _xpkg_arg_types = [
+                                _infer_expr_type(a, proc) if isinstance(a, dict) else "Object"
+                                for a in val.get("args", [])
+                            ]
+                            target_proc = _find_target_proc(matched, name_parts[-1], all_packages, arg_count=len(val.get("args", [])), arg_types=_xpkg_arg_types)
                             if target_proc:
                                 method = java_method_name(name_parts[-1])
                                 out_param_java_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out}
@@ -10745,13 +14878,23 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                                 for i, a_java in enumerate(args_java):
                                     if i < len(target_proc.parameters):
                                         if i in target_out_indices:
-                                            raw_java = _expr_to_java(raw_args[i] if i < len(raw_args) else {}, proc, as_read=False, all_packages=all_packages)
-                                            if raw_java in out_param_java_names:
-                                                wrapped_args.append(raw_java)
-                                                continue
-                                        wrapped_args.append(_coerce_java_arg(a_java, target_proc.parameters[i].java_type))
+                                            wrapped_args.append(_plan_out_arg_expr(raw_args[i] if i < len(raw_args) else {}, proc, target_proc.parameters[i].java_type, all_packages))
+                                            continue
+                                        wrapped_args.append(_coerce_java_arg(a_java, target_proc.parameters[i].java_type, _infer_expr_type(raw_args[i] if i < len(raw_args) else {}, proc)))
                                     else:
                                         wrapped_args.append(a_java)
+                                # #144 batch5g：Oracle DEFAULT 尾参可省略 ——
+                                # 跨包函数调用同样需要补齐（fnc_get_pset 族）。
+                                while len(wrapped_args) < len(target_proc.parameters):
+                                    _xp = target_proc.parameters[len(wrapped_args)]
+                                    if _xp.is_out:
+                                        wrapped_args.append(f"new java.util.concurrent.atomic.AtomicReference<{_xp.java_type}>(null)")
+                                    elif _xp.default_value is not None:
+                                        wrapped_args.append(_param_default_java(_xp))
+                                    else:
+                                        wrapped_args.append("null")
+                                if _is_same_merged_service(proc, matched, all_packages):
+                                    return f"this.{method}({', '.join(wrapped_args)})"
                                 svc_name = f"{package_to_classname(matched).lower()}Service"
                                 proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=matched))
                                 return f"{svc_name}.{method}({', '.join(wrapped_args)})"
@@ -10779,11 +14922,9 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         for i, a_java in enumerate(args_java):
                             if i < len(target_proc.parameters):
                                 if i in target_out_indices:
-                                    raw_java = _expr_to_java(raw_args[i] if i < len(raw_args) else {}, proc, as_read=False, all_packages=all_packages)
-                                    if raw_java in out_param_java_names:
-                                        wrapped_args.append(raw_java)
-                                        continue
-                                wrapped_args.append(_coerce_java_arg(a_java, target_proc.parameters[i].java_type))
+                                    wrapped_args.append(_plan_out_arg_expr(raw_args[i] if i < len(raw_args) else {}, proc, target_proc.parameters[i].java_type, all_packages))
+                                    continue
+                                wrapped_args.append(_coerce_java_arg(a_java, target_proc.parameters[i].java_type, _infer_expr_type(raw_args[i] if i < len(raw_args) else {}, proc)))
                             else:
                                 wrapped_args.append(a_java)
                         return f"this.{method}({', '.join(wrapped_args)})"
@@ -10803,12 +14944,13 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         _actual_target_pkg = None
                         raw_args = val.get("args", [])
                         if not _exists_elsewhere:
-                            _actual_target = _find_target_proc(_resolved_pkg, self_call_func, all_packages, arg_count=len(raw_args))
+                            _call_arg_types2 = [_infer_expr_type(_ra, proc) for _ra in raw_args]
+                            _actual_target = _find_target_proc(_resolved_pkg, self_call_func, all_packages, arg_count=len(raw_args), arg_types=_call_arg_types2)
                             if _actual_target:
                                 _actual_target_pkg = _resolved_pkg
                         if not _actual_target:
                             for _apk in (all_packages or {}):
-                                _actual_target = _find_target_proc(_apk, self_call_func, all_packages, arg_count=len(raw_args))
+                                _actual_target = _find_target_proc(_apk, self_call_func, all_packages, arg_count=len(raw_args), arg_types=_call_arg_types2 if not _exists_elsewhere else None)
                                 if _actual_target:
                                     _actual_target_pkg = _apk
                                     break
@@ -10830,9 +14972,9 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                                 # OUT params are passed through as-is (their
                                 # carrier var is promoted to AtomicReference).
                                 if _actual_target and i < len(_actual_target.parameters) and _actual_target.parameters[i].is_out:
-                                    wrapped_args.append(a_java)
+                                    wrapped_args.append(_plan_out_arg_expr(raw_args[i] if i < len(raw_args) else {}, proc, _actual_target.parameters[i].java_type, all_packages))
                                 else:
-                                    wrapped_args.append(_coerce_java_arg(a_java, arg_types[i]))
+                                    wrapped_args.append(_coerce_java_arg(a_java, arg_types[i], _infer_expr_type(raw_args[i] if i < len(raw_args) else {}, proc)))
                             else:
                                 wrapped_args.append(a_java)
                         # Pad missing trailing args with the target's DEFAULTs
@@ -10869,7 +15011,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                                     wrapped_args = []
                                     for i, a_java in enumerate(args_java):
                                         if i < len(_cp.parameters):
-                                            a_java = _coerce_java_arg(a_java, _cp.parameters[i].java_type)
+                                            if _cp.parameters[i].is_out:
+                                                wrapped_args.append(_plan_out_arg_expr(val.get("args", [])[i] if i < len(val.get("args", [])) else {}, proc, _cp.parameters[i].java_type, all_packages))
+                                                continue
+                                            a_java = _coerce_java_arg(a_java, _cp.parameters[i].java_type, _infer_expr_type(val.get("args", [])[i] if i < len(val.get("args", [])) else {}, proc))
                                         wrapped_args.append(a_java)
                                     return f"this.{method}({', '.join(wrapped_args)})"
                                 svc_name = f"{package_to_classname(_cpk).lower()}Service"
@@ -10877,7 +15022,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                                 wrapped_args = []
                                 for i, a_java in enumerate(args_java):
                                     if i < len(_cp.parameters):
-                                        a_java = _coerce_java_arg(a_java, _cp.parameters[i].java_type)
+                                        if _cp.parameters[i].is_out:
+                                            wrapped_args.append(_plan_out_arg_expr(val.get("args", [])[i] if i < len(val.get("args", [])) else {}, proc, _cp.parameters[i].java_type, all_packages))
+                                            continue
+                                        a_java = _coerce_java_arg(a_java, _cp.parameters[i].java_type, _infer_expr_type(val.get("args", [])[i] if i < len(val.get("args", [])) else {}, proc))
                                     wrapped_args.append(a_java)
                                 return f"{svc_name}.{method}({', '.join(wrapped_args)})"
                 _record_unsupported(func_name, proc)
@@ -10921,13 +15069,17 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     return f"!Boolean.FALSE.equals({inner})"
                 return f"Boolean.FALSE.equals({inner})"
         elif key == "Parenthesized":
-            return f"({_expr_to_java(val, proc, all_packages=all_packages)})"
+            return f"({_expr_to_java(val, proc, all_packages=all_packages, _bool_value=_bool_value)})"
         elif key == "Case":
             # CASE expression (not statement): CASE operand WHEN val THEN result ... ELSE else END
             operand_expr = val.get("operand") or val.get("expression")
             operand = _expr_to_java(operand_expr, proc, all_packages=all_packages) if operand_expr else None
             operand_type = _infer_expr_type(operand_expr, proc) if operand_expr and proc else "Object"
-            is_primitive = operand_type in ("int", "Integer", "long", "Long", "short", "Short", "byte", "Byte", "double", "Double", "float", "Float", "boolean", "Boolean")
+            # R1-P5: boxed integral types (Long/Integer) are NOT primitive —
+            # `==` on them is reference equality. Route them through strict
+            # SQL 3VL value comparison; true primitives keep `==`.
+            is_primitive = operand_type in ("int", "long", "short", "byte", "double", "float", "boolean")
+            operand_num_kind = _boxed_num_kind(operand_type) if not is_primitive else None
             cmp_op = "==" if is_primitive else ".equals"
             whens = val.get("whens", [])
             else_expr = val.get("else_expr") or val.get("else_result")
@@ -10945,7 +15097,16 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     result = results_java[i]
                     if has_bd and result_types[i] not in ("java.math.BigDecimal", "Object", ""):
                         result = f"java.math.BigDecimal.valueOf({result})"
-                    if is_primitive:
+                    if operand_num_kind:
+                        # Boxed integral operand: strict 3VL value comparison;
+                        # coerce a differently-boxed WHEN value to the
+                        # operand's kind so Objects.equals sees one Java type.
+                        _cond_type = _infer_expr_type(w.get("condition", {}), proc) if proc else "Object"
+                        _cond_kind = _boxed_num_kind(_cond_type)
+                        if _cond_kind and _cond_kind != operand_num_kind:
+                            cond = _coerce_type(cond, _cond_type, operand_num_kind)
+                        cmp_expr = _num_eq3vl(operand, cond, operand_num_kind, negated=False) or f"{operand} == {cond}"
+                    elif is_primitive:
                         # Parenthesize operand to prevent operator precedence issues
                         # e.g. "indexOf(x) + 1 == 0" must be "(indexOf(x) + 1) == 0"
                         operand_needs_parens = any(op in operand for op in (" + ", " - ", " * ", " / ", " % "))
@@ -11012,6 +15173,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         method = "matches"
                         arg = pat.replace("%", ".*").replace("_", ".")
                     prefix = "!" if negated else ""
+                    # 修复（#verify16）：inner 为 Map.get() 结果（Object）时不能直接
+                    # 调 String 方法 —— 包装 String.valueOf。
+                    if ".get(" in inner:
+                        inner = f"String.valueOf({inner})"
                     return f"{prefix}{inner}.{method}(\"{arg}\")"
             pattern_java = _expr_to_java(pattern_expr, proc, all_packages=all_packages)
             prefix = "!" if negated else ""
@@ -11032,7 +15197,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 try:
                     float(_low_str)
                     float(_high_str)
-                    _bd_expr = f"new java.math.BigDecimal(String.valueOf({expr_java}))"
+                    # R3: `.get()` 载体读可为 null —— String.valueOf(null)→"null"
+                    # は BigDecimal パースで NFE。null→0（範囲比較の既定）。
+                    _bd_expr = (f"java.util.Objects.requireNonNullElse("
+                                f"_toBigDecimal({expr_java}), java.math.BigDecimal.ZERO)")
                     cmp = (f"({_bd_expr}.compareTo(new java.math.BigDecimal({low_java})) >= 0"
                            f" && {_bd_expr}.compareTo(new java.math.BigDecimal({high_java})) <= 0)")
                 except (ValueError, TypeError):
@@ -11172,7 +15340,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             obj_java = _expr_to_java(val.get("object", {}), proc, all_packages=all_packages)
             idx_expr = val.get("lower", val.get("index", {}))
             idx_java = _expr_to_java(idx_expr, proc, all_packages=all_packages)
-            return f"((java.util.List)({obj_java})).get((int)({idx_java}) - 1)"
+            return f"((java.util.List)({obj_java})).get({_to_int_cast_idx(idx_java, proc)} - 1)"
         elif key == "SequenceValue":
             seq_parts = val.get("sequence", [])
             seq_name = "_".join(seq_parts) if isinstance(seq_parts, list) else str(seq_parts)
@@ -11182,11 +15350,129 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             elif func == "nextval":
                 return f"/* NEXTVAL: {seq_name} */ null"
             return f"/* SequenceValue: {func} {seq_name} */ null"
+        elif key == "XmlConcat":
+            # XMLCONCAT(e1, e2, ...) — dedicated ogsql AST variant (not a FunctionCall).
+            # Java side: null-skipping String concatenation via the _xmlConcat helper.
+            arg_list = val if isinstance(val, list) else list(val or [])
+            args_java = [_expr_to_java(a, proc, all_packages=all_packages) for a in arg_list]
+            if not args_java:
+                return "null"
+            return f"_xmlConcat({', '.join(args_java)})"
+        elif key == "XmlParse":
+            # XMLPARSE(CONTENT|DOCUMENT e [ WELLFORMED ]) — value is used as text
+            # (GETSTRINGVAL semantics), so emit the inner expression as String.
+            inner = val.get("expr", {}) if isinstance(val, dict) else {}
+            inner_java = _expr_to_java(inner, proc, all_packages=all_packages)
+            return f"String.valueOf({inner_java})"
+        elif key == "XmlForest":
+            # XMLFOREST(item [AS alias], ...) — item 是 {"alias": ..., "expr": ...}
+            # dict，不能整体交给 _expr_to_java（dict repr 会泄漏进 Java）。
+            # 每个 item 生成 <alias>escaped-value</alias> 元素（openGauss 5
+            # ground truth：XMLFOREST('abc' AS foo)::text → <foo>abc</foo>）。
+            items = val if isinstance(val, list) else list(val or [])
+            parts_java = []
+            for it in items:
+                if isinstance(it, dict) and ("alias" in it or "expr" in it):
+                    _alias = it.get("alias")
+                    if isinstance(_alias, dict):
+                        _alias = _alias.get("value") or _alias.get("name") or ""
+                    _alias_esc = str(_alias).replace("\\", "\\\\").replace('"', '\\"')
+                    _expr_java = _expr_to_java(it.get("expr", {}), proc, all_packages=all_packages)
+                    parts_java.append(f'_xmlElement("{_alias_esc}", {_expr_java})')
+                else:
+                    parts_java.append(_expr_to_java(it, proc, all_packages=all_packages))
+            return f"_xmlConcat({', '.join(parts_java)})" if parts_java else "null"
+        elif key == "ScalarSublink":
+            # 标量子链接谓词（v = ANY(SELECT ...) / v IN (SELECT ...)）——
+            # Java 侧无子查询表达能力。静默降级为常量 false 会让迁移项目
+            # 「可编译但业务结果错误」（PR #143 review），改为生成显式抛出
+            # UnsupportedOperationException 的 helper 调用，并在转换报告
+            # 记 TODO 项。
+            _record_todo("ScalarSublink", proc, "subquery predicate — explicit unsupported throw")
+            _proc_id = f"{proc.package}.{proc.proc_name}" if proc is not None else "unknown"
+            return f'_unsupportedScalarSublink("{_proc_id}")'
+        elif key == "FieldAccess":
+            # 集合元素/记录字段访问 — ogsql 的专用 AST 节点（历史缺陷：无处理器，
+            # dict repr 直接泄漏进 Java 导致编译失败）。
+            # 形态 (a)：r_coll(i).field — 解析器把索引表达式包装成
+            #   FieldAccess{object: FunctionCall{name:[coll], args:[idx]}, field}
+            # 形态 (b)：rec.field — object 是 PlVariable/ColumnRef 等普通表达式。
+            field_name = val.get("field", "")
+            field_key = str(field_name).lower()
+            obj = val.get("object", {}) or {}
+            if isinstance(obj, dict) and "FunctionCall" in obj:
+                _fc = obj.get("FunctionCall", {}) or {}
+                _fname_parts = _fc.get("name", []) or []
+                _fc_args = _fc.get("args", []) or []
+                if len(_fname_parts) == 1 and len(_fc_args) == 1:
+                    coll_raw = _fname_parts[0]
+                    coll = _resolve_local_key(proc, coll_raw) if proc is not None else coll_raw
+                    var_java = snake_to_camel(coll)
+                    idx_java = _expr_to_java(_fc_args[0], proc, all_packages=all_packages)
+                    coll_type = (proc.local_vars.get(coll, "") if proc is not None else "")
+                    if proc is not None:
+                        for pp in proc.parameters:
+                            if pp.name.lower() == str(coll_raw).lower():
+                                coll_type = coll_type or pp.java_type
+                                break
+                    _idx_cast = _to_int_cast_idx(idx_java, proc)
+                    _elem_base = f'((java.util.List)({var_java})).get({_idx_cast} - 1)'
+                    if "List<" in coll_type and "Map" in coll_type:
+                        return f'{var_java}.get({_idx_cast} - 1).get("{field_key}")'
+                    if coll_type and "Map" not in coll_type and coll_type != "Object":
+                        # 元素为自定义 RECORD 类型 — 保留泛型元素类型直接字段访问。
+                        # raw cast ((java.util.List) var) 会把元素退化为 Object，
+                        # .field 访问编译失败（PR #143 review）；变量声明本身就是
+                        # List<Elem>，.get() 已返回 Elem，无需再强转。
+                        _elem_m = re.search(r'List<\s*([^,>]+)', coll_type)
+                        _elem_type = _elem_m.group(1).strip() if _elem_m else ""
+                        if _elem_type and "Map" not in _elem_type and _elem_type != "Object":
+                            return f'{var_java}.get({_idx_cast} - 1).{snake_to_camel(field_name)}'
+                        return f'{_elem_base}.{snake_to_camel(field_name)}'
+                    # 类型未知 — 经 List 元素 + Map 字段读取
+                    return f'((java.util.Map<String, Object>) {_elem_base}).get("{field_key}")'
+            obj_java = _expr_to_java(obj, proc, all_packages=all_packages)
+            _ob = obj
+            while isinstance(_ob, dict) and "Parenthesized" in _ob:
+                _ob = _ob.get("Parenthesized", {})
+            _base_name = None
+            if isinstance(_ob, dict):
+                for _tk in ("PlVariable", "ColumnRef"):
+                    if _tk in _ob:
+                        _parts = _ob[_tk] if isinstance(_ob[_tk], list) else [_ob[_tk]]
+                        _base_name = _parts[0] if _parts else None
+                        break
+            if _base_name and proc is not None:
+                _decl = _resolve_local_key(proc, _base_name)
+                _var_type = proc.local_vars.get(_decl, "")
+                for pp in proc.parameters:
+                    if pp.name.lower() == str(_base_name).lower():
+                        _var_type = _var_type or pp.java_type
+                        break
+                if _var_type and "Map" not in _var_type and _var_type != "Object":
+                    field_java = snake_to_camel(field_name)
+                    _ft = _resolve_custom_field_type(_var_type, field_name, proc)
+                    if _ft and _ft not in ("String", "Object", "Map<String, Object>"):
+                        # 仅数值字段做 unbox；Boolean/Timestamp/嵌套 RECORD 等
+                        # 非数值字段没有 doubleValue()，直接字段访问（PR #143 review）。
+                        # #144 batch5: BigDecimal 字段保持 boxed（同上）。
+                        if (_is_numeric_type(_ft)
+                                and "BigDecimal" not in _ft):
+                            return f'{obj_java}.{field_java}.doubleValue()'
+                    return f'{obj_java}.{field_java}'
+                # #144 batch5: TODO-stub null 直接 .get() 是空值解引用 ——
+                # 先按 Map 强转，保持可编译（stub 语义本就待实现）。
+                if re.sub(r'/\*.*?\*/', '', obj_java, flags=re.S).strip() == "null":
+                    return f'((java.util.Map<String, Object>) ({obj_java})).get("{field_key}")'
+                return f'{obj_java}.get("{field_key}")'
+            if re.sub(r'/\*.*?\*/', '', obj_java, flags=re.S).strip() == "null":
+                return f'((java.util.Map<String, Object>) ({obj_java})).get("{field_key}")'
+            return f'{obj_java}.get("{field_key}")'
 
     return str(expr)
 
 
-def _is_string_comparison(binary_op: dict, proc: ProcedureInfo = None) -> bool:
+def _is_string_comparison(binary_op: dict, proc: Optional[ProcedureInfo] = None) -> bool:
     # Original logic: right side is a string literal
     right = binary_op.get("right", {})
     right_is_numeric_string = False
@@ -11299,6 +15585,126 @@ def _boxed_literal(java_expr: str, kind: str) -> str | None:
     return None
 
 
+_STR_NUM_TYPES = {"Integer", "int", "Long", "long", "Double", "double", "Float", "float"}
+
+
+def _str_expr_num_compare(left: str, right: str, left_type: str, right_type: str,
+                          val: dict, op: str) -> str | None:
+    """String 表达式 × 非 BigDecimal 数值类型的比较（#144 batch4d）。
+
+    is_str 分支对 >/< 系产出 `{left}.compareTo({right})`——String.compareTo(Long)
+    不成立；Long 分支对 String 左值产出 `Long.parseLong(x).compareTo(...)`——
+    primitive 解引用错误。此处把 String 侧 _coerce_type 成数值后按操作符直比
+    （int/long/double 原始值与装箱类型互相拆箱合法）。
+
+    豁免（维持既有输出/golden）：
+    - BigDecimal 参与 → 走 is_bd 分支的 compareTo 形态；
+    - String 侧为【数字内容】字面量 → is_str 的 BigDecimal/parseDouble 路径；
+    - 数值侧为数值字面量 → is_str 的 parseDouble 路径。
+    """
+    if op not in (">", "<", ">=", "<=", "=", "<>", "!="):
+        return None
+    if left_type == right_type:
+        return None
+    if "BigDecimal" in left_type or "BigDecimal" in right_type:
+        return None
+    if left_type == "String":
+        str_side, num_side = "left", "right"
+    elif right_type == "String":
+        str_side, num_side = "right", "left"
+    else:
+        return None
+    num_type = right_type if str_side == "left" else left_type
+    if num_type not in _STR_NUM_TYPES:
+        return None
+    str_ast = val.get(str_side)
+    if isinstance(str_ast, dict) and "Literal" in str_ast:
+        _lit = str_ast["Literal"]
+        if isinstance(_lit, dict) and "String" in _lit:
+            try:
+                float(_lit["String"])
+                return None  # 数字字符串字面量 → 既有 BigDecimal 路径
+            except (ValueError, TypeError):
+                pass
+    if _is_numeric_literal(val.get(num_side)):
+        return None
+    str_expr = left if str_side == "left" else right
+    num_expr = right if str_side == "left" else left
+    if ".get(" in str_expr:
+        str_expr = f"String.valueOf({str_expr})"
+    boxed = {"int": "Integer", "long": "Long", "double": "Double",
+             "float": "Float"}.get(num_type, num_type)
+    str_num = _coerce_type(str_expr, "String", boxed)
+    l2, r2 = (str_num, num_expr) if str_side == "left" else (num_expr, str_num)
+    if op in ("=", "<>", "!="):
+        _st = _num_eq3vl(l2, r2, boxed, negated=op in ("<>", "!="))
+        if _st is not None:
+            return _st
+    cmp_map = {"<": "<", ">": ">", "<=": "<=", ">=": ">=", "=": "==",
+               "<>": "!=", "!=": "!="}
+    return f"{l2} {cmp_map[op]} {r2}"
+
+
+_IMPURE_EXPR_RE = re.compile(
+    r'\b(?:this|svc\w*|[\w$]*Mapper|[\w$]*Service|jdbcTemplate|entityManager|session)\s*\.'
+)
+
+
+def _sql_eq3vl(left: str, right: str, *, negated: bool) -> str | None:
+    """Strict SQL three-valued `=`/`<>` for possibly-null operands (R1-P5,
+    gh_comment 4731279911): NULL on either side → UNKNOWN → false in boolean
+    context. `Objects.equals` alone gives value comparison but inverts
+    `NULL <> x` to true and `NULL = NULL` to true; the isNull guards keep
+    both sides honest. Returns None when an operand may have side effects —
+    the guards would evaluate a service/mapper call three times; the caller
+    then keeps the legacy form."""
+    if _IMPURE_EXPR_RE.search(left) or _IMPURE_EXPR_RE.search(right):
+        return None
+    eq = f"java.util.Objects.equals({left}, {right})"
+    body = f"!{eq}" if negated else eq
+    return (f"(!java.util.Objects.isNull({left}) && !java.util.Objects.isNull({right})"
+            f" && {body})")
+
+
+_INT_EQ_KINDS = {"Long", "Integer", "long", "int"}
+
+
+def _widen_long_nullsafe(expr: str) -> str:
+    """Widen an integral expr to `long` for strict-equality emission without
+    dereferencing a possibly-null boxed value: primitive-producing exprs
+    cannot be null (plain Number-unbox); boxed exprs get a null-guarded
+    ternary so `Objects.isNull(...)`/`Objects.equals(...)` never NPE."""
+    e = _tox_canonical(expr.strip())
+    # R3: `_toX(...)` 已是装箱可空 Long/Integer —— 经 `_toLong` 重包做
+    # 单次求值 widen（`(e == null ? null : ...)` 形态会对 mapper 调用
+    # 双重求值）。
+    if _tox_call_kind(e) is not None:
+        return f"_toLong({e})"
+    if _is_primitive_producing(e):
+        return f"((Number) ({e})).longValue()"
+    return f"({e} == null ? null : ((Number) ({e})).longValue())"
+
+
+def _num_eq3vl(left: str, right: str, kind: str | None, *, negated: bool) -> str | None:
+    """`=`/`<>` emission for integral numeric operands already coerced to a
+    common `kind` (R1-P5): strict SQL 3VL value comparison via `_sql_eq3vl`,
+    with `_boxed_literal` suffix-matching so `Objects.equals(Long, 5L)`
+    compares equal Java types. Returns None for non-integral kinds
+    (Double/Float/BigDecimal keep their compareTo/`==` paths — Objects.equals
+    would break -0.0 == 0.0 and BigDecimal scale semantics) and for operands
+    with possible side effects (see `_sql_eq3vl`)."""
+    if kind is None or kind not in _INT_EQ_KINDS:
+        return None
+    bk = {"int": "Integer", "long": "Long"}.get(kind, kind)
+    l2 = _boxed_literal(left, bk) or left if bk in ("Long", "Integer") else left
+    r2 = _boxed_literal(right, bk) or right if bk in ("Long", "Integer") else right
+    strict = _sql_eq3vl(l2, r2, negated=negated)
+    if strict is not None:
+        return strict
+    eq = f"java.util.Objects.equals({l2}, {r2})"
+    return f"!{eq}" if negated else eq
+
+
 def _boxed_num_compare(left: str, right: str, left_type: str, right_type: str, *, negated: bool) -> str | None:
     """Objects.equals-based `=`/`<>` for integral boxed operands.
 
@@ -11308,20 +15714,219 @@ def _boxed_num_compare(left: str, right: str, left_type: str, right_type: str, *
     `=`/`!=` branches (Rust additionally covers Double/Float)."""
     lk = _boxed_num_kind(left_type)
     rk = _boxed_num_kind(right_type)
+    pairs = []
     if lk is not None:
         lit = _boxed_literal(right, lk)
         if lit is not None:
-            eq = f"java.util.Objects.equals({left}, {lit})"
-            return f"!{eq}" if negated else eq
+            pairs.append((left, lit))
     if rk is not None:
         lit = _boxed_literal(left, rk)
         if lit is not None:
-            eq = f"java.util.Objects.equals({lit}, {right})"
-            return f"!{eq}" if negated else eq
-    if lk is not None and lk == rk:
-        eq = f"java.util.Objects.equals({left}, {right})"
+            pairs.append((lit, right))
+    if not pairs and lk is not None and lk == rk:
+        pairs.append((left, right))
+    for l2, r2 in pairs:
+        strict = _sql_eq3vl(l2, r2, negated=negated)
+        if strict is not None:
+            return strict
+        eq = f"java.util.Objects.equals({l2}, {r2})"
         return f"!{eq}" if negated else eq
     return None
+
+
+# ── R2-P6: strict SQL 3VL `=`/`<>` for value & numeric contexts ──────
+#
+# `_sql_eq3vl`/`_num_eq3vl`/`_boxed_num_compare` emit a *boolean* expression
+# that folds UNKNOWN to false — correct in predicate position (IF/WHILE)
+# but wrong when the comparison's value is stored (`p_out := (p_x = 1)`
+# must yield null, not false). `_sql3vl_compare` adds:
+#   ① value context (`_bool_value`) → `_sqlEq3v`/`_sqlNe3v`/`_sqlNumEq3v`/
+#      `_sqlNumNe3v` helpers returning Boolean (UNKNOWN → null);
+#   ② impure operands (service/mapper calls) → Object args evaluated exactly
+#      once at the call (no lambda capture of non-final locals);
+#   ③ Double/Float/BigDecimal/String-numeric → `_sqlNum*` helpers doing an
+#      exact BigDecimal compareTo (scale-insensitive, -0.0 == 0.0, no
+#      reference `==`/`!=` on boxed values, no parseDouble == literal).
+
+_SQL3VL_NONINT_NUM_T = ("Double", "double", "Float", "float",
+                        "java.math.BigDecimal", "BigDecimal")
+_SQL3VL_INT_T = ("Long", "long", "Integer", "int")
+
+
+def _sql3vl_num_cat(expr_java: str, java_type: str) -> str | None:
+    """'num' (non-integral numeric), 'int' (integral numeric) or None —
+    considers both the inferred type and helper-call result shapes
+    (`_dAdd`→Double, `_bdAdd`/`_toBigDecimal`→BigDecimal, `_toDouble`→Double,
+    `_toLong`/`_dTrunc`→integral)."""
+    nh = _nullable_helper_result(expr_java)
+    if nh is not None:
+        if nh in ("Double", "java.math.BigDecimal"):
+            return "num"
+        if nh == "Integer":
+            return "int"
+        return None
+    tk = _tox_call_kind(expr_java)
+    if tk is not None:
+        return "num" if tk in ("Double", "BigDecimal") else "int"
+    if _expr_top_is_bd(expr_java):
+        return "num"
+    t = (java_type or "").strip()
+    inner = _carrier_inner(t)
+    if inner:
+        t = inner
+    if "BigDecimal" in t:
+        return "num"
+    if t in ("Double", "double", "Float", "float"):
+        return "num"
+    if t in _SQL3VL_INT_T:
+        return "int"
+    return None
+
+
+def _sql3vl_int_kind(expr_java: str, java_type: str) -> str | None:
+    """'Long'/'Integer' for integral operands so `Objects.equals` compares
+    equal Java types (literal suffixing), else None."""
+    nh = _nullable_helper_result(expr_java)
+    if nh == "Integer":
+        return "Integer"
+    tk = _tox_call_kind(expr_java)
+    if tk in ("Long", "Integer"):
+        return tk
+    t = (java_type or "").strip()
+    inner = _carrier_inner(t)
+    if inner:
+        t = inner
+    if t in ("Long", "long"):
+        return "Long"
+    if t in ("Integer", "int"):
+        return "Integer"
+    return None
+
+
+def _sql3vl_compare(left: str, right: str, left_type: str, right_type: str,
+                    val: dict, op: str, bool_value: bool) -> str | None:
+    """R2-P6 `=`/`<>`/`!=`/`==` emission. Returns None to keep the legacy
+    path (pure integral/String/temporal comparisons in condition context
+    are already correct)."""
+    if op not in ("=", "<>", "!=", "=="):
+        return None
+    negated = op in ("<>", "!=")
+    l_cat = _sql3vl_num_cat(left, left_type)
+    r_cat = _sql3vl_num_cat(right, right_type)
+    l_ast = val.get("left", {}) if isinstance(val, dict) else {}
+    r_ast = val.get("right", {}) if isinstance(val, dict) else {}
+
+    def _ast_null_lit(n) -> bool:
+        if not (isinstance(n, dict) and "Literal" in n):
+            return False
+        lit = n["Literal"]
+        return lit == "Null" or (isinstance(lit, dict) and "Null" in lit)
+
+    has_null_lit = _ast_null_lit(l_ast) or _ast_null_lit(r_ast)
+    l_numish = l_cat is not None or _is_numeric_literal(l_ast)
+    r_numish = r_cat is not None or _is_numeric_literal(r_ast)
+    # String × numeric → Oracle implicit conversion → numeric compare.
+    is_num = ("num" in (l_cat, r_cat)
+              or (left_type == "String" and r_numish)
+              or (right_type == "String" and l_numish))
+    impure = bool(_IMPURE_EXPR_RE.search(left) or _IMPURE_EXPR_RE.search(right))
+    if is_num:
+        fn = (("_sqlNumNe3v" if negated else "_sqlNumEq3v") if bool_value
+              else ("_sqlNumNe3" if negated else "_sqlNumEq3"))
+        return f"{fn}({left}, {right})"
+    if not bool_value and not impure and not has_null_lit:
+        return None
+    # obj category: suffix integral literals so Objects.equals sees equal
+    # Java types; widen Integer side when the common kind is Long.
+    l_kind = _sql3vl_int_kind(left, left_type)
+    r_kind = _sql3vl_int_kind(right, right_type)
+    kind = "Long" if "Long" in (l_kind, r_kind) else (
+        "Integer" if (l_kind or r_kind) else None)
+    l2, r2 = left, right
+    if kind == "Long":
+        if l_kind == "Integer":
+            l2 = _widen_long_nullsafe(l2)
+        if r_kind == "Integer":
+            r2 = _widen_long_nullsafe(r2)
+    if kind:
+        l2 = _boxed_literal(l2, kind) or l2
+        r2 = _boxed_literal(r2, kind) or r2
+    fn = (("_sqlNe3v" if negated else "_sqlEq3v") if bool_value
+          else ("_sqlNe3" if negated else "_sqlEq3"))
+    return f"{fn}({l2}, {r2})"
+
+
+# Issue #144 batch4a: PL/SQL implicit conversion lets a numeric operand be
+# compared with a string literal/variable (operation_no = '4801040001').
+# The Python engine emits ((Number) ...).longValue() for the numeric side
+# but leaves the String side untouched → `long == String` / `String == long`
+# does not compile. These helpers re-render the String side as the matching
+# numeric type when the other side ends in a primitive value method.
+_NUM_VALUE_TAIL_RE = re.compile(r"\.(longValue|intValue|doubleValue)\(\)\s*$")
+_NUM_VALUE_PARSE_FN = {
+    "longValue": "Long.parseLong",
+    "intValue": "Integer.parseInt",
+    "doubleValue": "Double.parseDouble",
+}
+
+
+def _num_str_literal_java(text: str, kind: str) -> str | None:
+    """Render a SQL string-literal payload as a Java numeric literal matching
+    `kind` (longValue/intValue/doubleValue). None when not numeric — caller
+    falls back to Xxx.parseXxx so a non-numeric literal fails at runtime
+    (≈ ORA-01722) instead of silently comparing across types."""
+    t = text.strip()
+    if not t:
+        return None
+    try:
+        n = int(t)
+    except ValueError:
+        n = None
+    if n is not None:
+        if kind == "longValue":
+            return f"{n}L"
+        if kind == "intValue":
+            return str(n) if -2147483648 <= n <= 2147483647 else f"{n}L"
+        return f"{n}.0d"
+    try:
+        fval = float(t)
+    except ValueError:
+        return None
+    if fval != fval or fval in (float("inf"), float("-inf")):
+        return None
+    if t.startswith("."):
+        t = "0" + t
+    if t.endswith("."):
+        t += "0"
+    return f"{t}d"
+
+
+def _num_str_equality_fix(left: str, right: str, left_type: str, right_type: str) -> tuple[str, str]:
+    """Adapt `=`/`<>` operands when one side ends in .longValue()/.intValue()/
+    .doubleValue() and the other is a String literal or String-typed
+    expression. Literal → numeric literal; String expression → Xxx.parseXxx
+    (same implicit-conversion semantics as the existing String→numeric
+    _coerce_type paths)."""
+    def _adapt(num_expr: str, other: str, other_type: str) -> str | None:
+        m = _NUM_VALUE_TAIL_RE.search(num_expr.rstrip())
+        if not m:
+            return None
+        kind = m.group(1)
+        s = other.strip()
+        if len(s) >= 2 and s.startswith('"') and s.endswith('"'):
+            lit = _num_str_literal_java(s[1:-1], kind)
+            return lit if lit is not None else f"{_NUM_VALUE_PARSE_FN[kind]}({s})"
+        if other_type == "String" and "parse" not in s and s != "null":
+            return f"{_NUM_VALUE_PARSE_FN[kind]}({other})"
+        return None
+
+    new_left = _adapt(right, left, left_type)
+    if new_left is not None:
+        return new_left, right
+    new_right = _adapt(left, right, right_type)
+    if new_right is not None:
+        return left, new_right
+    return left, right
 
 
 def _literal_to_java(lit) -> str:
@@ -11332,7 +15937,10 @@ def _literal_to_java(lit) -> str:
     if isinstance(lit, dict):
         for key, val in lit.items():
             if key == "String":
-                escaped = val.replace("\\", "\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+                # 修复（#verify16）：原为 val.replace("\\", "\\") —— 无效自替换，
+                # SQL 字面量中的反斜杠（如正则 '-?\.[0-9]+'）进入 Java 字符串后
+                # 成为非法转义序列（'\.'）。必须翻倍为 '\\\\'。
+                escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
                 return f'"{escaped}"'
             elif key == "Integer":
                 _int_val = int(val)
@@ -11355,20 +15963,38 @@ def _literal_to_java(lit) -> str:
 def _cleanup_java_expr(result: str) -> str:
     """Post-process: de-nest String.valueOf, constant-fold Integer.parseInt, unwrap string literals."""
     # De-nest String.valueOf(String.valueOf(x)) → String.valueOf(x)
+    # 修复（#verify16）：配平扫描必须从替换点开始，且需跳过字符串字面量。
+    # 原实现从整个字符串开头找第一个 depth==0 的 ')' —— 当模式出现在较长
+    # 表达式中部时会删除属于其他分组的右括号，导致生成的 Java 括号失衡。
     while "String.valueOf(String.valueOf(" in result:
-        result = result.replace("String.valueOf(String.valueOf(", "String.valueOf(")
-        paren_depth = 0
+        _pos = result.find("String.valueOf(String.valueOf(")
+        _head = len("String.valueOf(")
+        result = result[:_pos] + "String.valueOf(" + result[_pos + _head + _head:]
+        paren_depth = 1  # 折叠后的 String.valueOf( 自身开括号已计入
         remove_pos = None
-        for i, ch in enumerate(result):
-            if ch == '(':
-                paren_depth += 1
-            elif ch == ')':
-                paren_depth -= 1
-                if paren_depth == 0:
-                    remove_pos = i
-                    break
-        if remove_pos is not None:
-            result = result[:remove_pos] + result[remove_pos + 1:]
+        in_str = False
+        esc = False
+        i = _pos + _head
+        while i < len(result):
+            ch = result[i]
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = not in_str
+            elif not in_str:
+                if ch == '(':
+                    paren_depth += 1
+                elif ch == ')':
+                    paren_depth -= 1
+                    if paren_depth == 0:
+                        remove_pos = i
+                        break
+            i += 1
+        if remove_pos is None:
+            break
+        result = result[:remove_pos] + result[remove_pos + 1:]
 
     # Integer.parseInt(String.valueOf(200)) → 200
     result = re.sub(
@@ -11457,6 +16083,11 @@ def _lookup_var_type(proc, var_name: str) -> str:
     for vn, vt in (proc.local_vars.items() if proc is not None else []):
         if vn.lower() == name_l:
             return vt
+    # #144 batch5: 形参不在 local_vars —— SELECT INTO 目标常是 IN/OUT 形参，
+    # 漏查会让 Object→具体类型的强转被跳过（Object→String 编译错）。
+    for _p in (proc.parameters if proc is not None else []):
+        if _p.name.lower() == name_l or _p.java_name.lower() == name_l:
+            return _p.java_type
     return "Object"
 
 
@@ -11587,6 +16218,12 @@ def _build_param_args_from_template(proc: ProcedureInfo, template_params: list, 
 def _sql_local_var_names(proc: ProcedureInfo, sql_text: str, is_select: bool = False) -> list:
     if not sql_text:
         return []
+    # #144 batch5g：占位符必须在掩码前提取 —— concat 拼接产物里
+    # `#{vDiffColumn}` 位于 SQL 字符串字面量内部，掩码后会被吞掉，
+    # 导致调用实参与 mapper 签名参数个数不一致（selectDeleteData_113 族）。
+    # 与 _dml_used_local_vars 的提取口径保持一致。
+    mybatis_placeholders = set(re.findall(r'[#\$]\{(\w+)', sql_text))
+    sql_text, _restore_lits_sv = _mask_sql_literals(sql_text)
     scan_sql = sql_text
     # Strip SELECT ... INTO variable (PL/pgSQL), but not INSERT INTO table
     if is_select:
@@ -11598,7 +16235,6 @@ def _sql_local_var_names(proc: ProcedureInfo, sql_text: str, is_select: bool = F
             else:
                 scan_sql = sql_text[:into_match.start()]
     param_names_lower = {p.name.lower() for p in proc.parameters if not p.is_out}
-    mybatis_placeholders = set(re.findall(r'#\{(\w+)', sql_text))
     result = []
     for var_name in proc.local_vars:
         if var_name.lower() in param_names_lower:
@@ -11614,6 +16250,155 @@ def _mapper_call(proc: ProcedureInfo, mapper_method: str, sql_text: str = "") ->
     return f"mapper.{mapper_method}({_build_param_args(proc.parameters, extra)})"
 
 
+def _dml_call_args(proc: ProcedureInfo, dml) -> list:
+    """按 mapper 接口签名构建口径重建调用实参列表（#144 batch5g）。
+
+    与 _write_mapper_interface 的参数顺序严格一致：
+    非 OUT 形参（dynamic 时按 sql/dc 引用过滤）→ _dml_used_local_vars →
+    extra_params。返回 java 名/表达式列表；INOUT 形参发 `.get()`。
+    """
+    sql_raw = dml.sql_text or ""
+    sql_refs = set(re.findall(r'[#\$]\{(\w+)', sql_raw))
+    extra_names = {jn for jn, _ in (dml.extra_params or [])}
+    if dml.is_forall_batch and dml.forall_batch_arrays:
+        # FORALL 批量：签名只有 @Param("list") 一个形参，
+        # 调用实参为 _batch_{method_id}（见 ~5554 发射点）。
+        return [f"_batch_{dml.method_id}"]
+    if dml.is_dynamic and dml.dynamic_conditions:
+        for dc in dml.dynamic_conditions:
+            sql_refs.update(re.findall(r'[#\$]\{(\w+)', dc.sql_fragment))
+    dot_exprs = getattr(proc, "_dot_access_exprs", None) or {}
+    seen = {p.java_name for p in proc.parameters
+            if not (p.mode and p.mode.upper() == "OUT")}
+    parts: list = []
+    for p in proc.parameters:
+        # 与 _build_mapper_method 同口径：仅纯 OUT 形参不进签名，
+        # INOUT 保留（实参发 .get()）。误用 p.is_out 会把 INOUT 也跳过
+        # （demo pkg_mapper_param_test.calc_order_summary 族）。
+        if p.mode and p.mode.upper() == "OUT":
+            continue
+        if dml.is_dynamic and p.java_name not in sql_refs and p.java_name not in extra_names:
+            continue
+        parts.append(f"{p.java_name}.get()" if (p.mode and p.mode.upper() == "INOUT") else p.java_name)
+    for jn, _jt in _dml_used_local_vars(proc, dml):
+        if jn in seen:
+            continue
+        seen.add(jn)
+        parts.append(dot_exprs.get(jn, jn))
+    for jn, _jt in (dml.extra_params or []):
+        if jn in seen:
+            continue
+        seen.add(jn)
+        parts.append(dot_exprs.get(jn, jn))
+    return parts
+
+
+def _split_top_level_args(arg_text: str) -> list:
+    """按顶层逗号切分实参串（感知括号/字符串/字符字面量）。"""
+    parts = []
+    depth = 0
+    instr = False
+    esc = False
+    q = ""
+    cur = []
+    i = 0
+    while i < len(arg_text):
+        c = arg_text[i]
+        if instr:
+            cur.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == q:
+                instr = False
+            i += 1
+            continue
+        if c in "\"'":
+            instr = True
+            q = c
+            cur.append(c)
+        elif c in "([{":
+            depth += 1
+            cur.append(c)
+        elif c in ")]}":
+            depth -= 1
+            cur.append(c)
+        elif c == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _reconcile_mapper_call_args(proc: ProcedureInfo) -> None:
+    """mapper.{method_id}(...) 实参数与签名不一致时按 DmlStatement 重建。
+
+    只在参数个数不等时替换 —— 个数一致的调用保持原样（零回归）。
+    """
+    dmls = getattr(proc, "dml_statements", None) or []
+    if not dmls:
+        return
+    by_mid: dict = {}
+    for d in dmls:
+        by_mid.setdefault(d.method_id, d)
+    if not by_mid:
+        return
+    for idx, line in enumerate(proc.java_logic_lines):
+        for m in re.finditer(r'mapper\.(\w+)\(', line):
+            dml = by_mid.get(m.group(1))
+            if dml is None:
+                continue
+            expected = _dml_call_args(proc, dml)
+            # 定位匹配右括号
+            start = m.end()
+            depth = 1
+            instr = False
+            esc = False
+            q = ""
+            k = start
+            while k < len(line) and depth > 0:
+                c = line[k]
+                if instr:
+                    if esc:
+                        esc = False
+                    elif c == "\\":
+                        esc = True
+                    elif c == q:
+                        instr = False
+                elif c in "\"'":
+                    instr = True
+                    q = c
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                k += 1
+            if depth != 0:
+                continue
+            arg_text = line[start:k - 1]
+            current = _split_top_level_args(arg_text) if arg_text.strip() else []
+            _simple = re.compile(r'^\w+(\.get\(\))?$')
+            _replace = len(current) != len(expected)
+            if not _replace and current != expected:
+                # 等长但次序/形态不符（selectGetXmlBody_149 的 USING 序与签名
+                # 序不一致；rLastInst 行变量应发 dot-access 表达式）—— 仅当
+                # 当前实参全是简单标识符时才重建，避免覆盖已正确的表达式实参。
+                if all(_simple.match(a) for a in current):
+                    _replace = True
+            if _replace:
+                proc.java_logic_lines[idx] = (
+                    line[:start] + ", ".join(expected) + line[k - 1:]
+                )
+                line = proc.java_logic_lines[idx]
+                break
+
+
 # ── Code Generation ────────────────────────────────────────────
 
 def generate_project(output_dir: str, packages: list, changed_packages: set = None,
@@ -11622,7 +16407,7 @@ def generate_project(output_dir: str, packages: list, changed_packages: set = No
     base_path.mkdir(parents=True, exist_ok=True)
 
     if not (base_path / "pom.xml").exists():
-        _write_pom_xml(base_path)
+        _write_pom_xml(base_path, config)
         _write_application_yml(base_path, config)
         _write_main_application(base_path)
 
@@ -11715,13 +16500,76 @@ def _collect_service_injections(pkg: PackageInfo) -> dict:
     return services
 
 
+def _service_call_target_class(svc_var: str, pkg_name: str) -> str:
+    """Resolve a service-call target to its generated Service class name."""
+    if pkg_name:
+        return f"{package_to_classname(pkg_name)}Service"
+    svc_class_part = svc_var.replace("Service", "")
+    return f"{package_to_classname(svc_class_part)}Service"
+
+
+def _service_dep_graph(all_pkgs: dict) -> dict:
+    """Build caller-class -> callee-class edges across all generated services."""
+    graph = {}
+    for p in all_pkgs.values():
+        caller = f"{package_to_classname(p.package_name)}Service"
+        deps = set()
+        own_svc = f"{package_to_classname(p.package_name).lower()}Service"
+        for proc in p.procedures:
+            for call in proc.service_calls:
+                if call.service_name == own_svc:
+                    continue
+                deps.add(_service_call_target_class(call.service_name, call.package_name))
+        graph[caller] = deps
+    return graph
+
+
+def _class_can_reach(graph: dict, start: str, target: str) -> bool:
+    """True when ``start`` transitively depends on ``target`` via service calls."""
+    seen = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node == target:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(graph.get(node, ()))
+    return False
+
+
 def _pom_source_encoding_property() -> str:
     if _SOURCE_ENCODING.lower() != 'utf-8':
         return f'\n                <project.build.sourceEncoding>{_SOURCE_ENCODING.upper()}</project.build.sourceEncoding>'
     return ""
 
 
-def _write_pom_xml(base_path: Path):
+def _write_pom_xml(base_path: Path, config: Optional[dict] = None):
+    # openGauss/GaussDB 的 SCRAM-SHA-256 认证与原生 pgjdbc 不兼容
+    # （"Invalid or unsupported by client SCRAM mechanisms"）；
+    # opengauss-jdbc 是 pgjdbc 的方言分支（org.postgresql.* 包名、
+    # jdbc:postgresql URL 均兼容），仅 testcontainers(原生 PG) 模式保留 pgjdbc。
+    _itest_mode = ((config or {}).get("integration_test", {}) or {}).get("mode", "")
+    if _itest_mode == "testcontainers":
+        _jdbc_dep = textwrap.dedent("""\
+            <dependency>
+                <groupId>org.postgresql</groupId>
+                <artifactId>postgresql</artifactId>
+                <scope>runtime</scope>
+            </dependency>""")
+    else:
+        _jdbc_dep = textwrap.dedent("""\
+            <dependency>
+                <groupId>org.opengauss</groupId>
+                <artifactId>opengauss-jdbc</artifactId>
+                <version>5.0.0</version>
+                <scope>runtime</scope>
+            </dependency>""")
+    # Injected after the outer textwrap.dedent so its lines don't collapse the
+    # common indent prefix; 8-space base + the token line's surviving indent
+    # yields the final 16-space dependency indent (#144 batch8).
+    _jdbc_dep = textwrap.indent(_jdbc_dep, "        ")
     core_deps = textwrap.dedent(f"""\
         <?xml version="1.0" encoding="{_SOURCE_ENCODING.upper()}"?>
         <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -11756,11 +16604,7 @@ def _write_pom_xml(base_path: Path):
                     <artifactId>mybatis-spring-boot-starter</artifactId>
                     <version>3.0.3</version>
                 </dependency>
-                <dependency>
-                    <groupId>org.postgresql</groupId>
-                    <artifactId>postgresql</artifactId>
-                    <scope>runtime</scope>
-                </dependency>
+                __JDBC_DEP__
                 <dependency>
                     <groupId>org.projectlombok</groupId>
                     <artifactId>lombok</artifactId>
@@ -11853,7 +16697,7 @@ def _write_pom_xml(base_path: Path):
     for dep_xml in logger_cfg.get("pom", []):
         logger_deps += f"\n                {dep_xml}"
 
-    content = core_deps + logger_deps + build_section
+    content = (core_deps + logger_deps + build_section).replace("__JDBC_DEP__", _jdbc_dep)
     _write_source_file(base_path / "pom.xml", content)
 
 
@@ -11961,10 +16805,13 @@ def _write_mapper_interface(base_path: Path, pkg: PackageInfo):
     imports = set()
     for proc in pkg.procedures:
         for dml in proc.dml_statements:
-            method_sig = _build_mapper_method(proc, dml, imports)
+            method_sig = _build_mapper_method(proc, dml, imports, _pkg_java_package(pkg))
             methods.append(method_sig)
 
     # De-duplicate methods with identical signatures (name + param types, not param names)
+    # 修复（#verify16）：Java 接口不允许仅返回类型不同的重载 —— 归一化时必须
+    # 去掉返回类型，否则 `Map<String,Object> f(...)` 与 `Object f(...)` 都会被
+    # 保留，编译报"已在接口中定义了方法"。
     sig_map = {}
     deduped = []
     for m in methods:
@@ -11974,23 +16821,68 @@ def _write_mapper_interface(base_path: Path, pkg: PackageInfo):
             sig_line = [l for l in sig.split('\n') if l.strip() and not l.strip().startswith('//')][-1]
         norm = re.sub(r'@Param\("[^"]*"\)\s*', '', sig_line)
         norm = re.sub(r'\b([\w.]+(?:<[^>]+>)?)\s+(\w+)([,)])', r'\1 \3', norm)
-        if norm in sig_map:
+        # 去掉返回类型：只按 (方法名, 参数类型列表) 判重
+        norm_for_key = re.sub(r'^[A-Za-z_<][\w.<>, ?\[\]]*?\s+(?=\w+\()', '', norm)
+        if norm_for_key in sig_map:
             deduped.append(f"    // [DUPLICATE] {sig_line.strip()}")
         else:
-            sig_map[norm] = True
+            sig_map[norm_for_key] = True
             deduped.append(m)
     methods = deduped
 
     if not methods:
         methods = [f"// No direct DML operations for {pkg.package_name}"]
 
-    for method_name, sql, return_type in getattr(pkg, '_extra_mapper_methods', []):
-        if return_type == "Long":
+    for _em in getattr(pkg, '_extra_mapper_methods', []):
+        method_name, sql, return_type = _em[0], _em[1], _em[2]
+        _sig_params = _em[3] if len(_em) > 3 else None
+        if _sig_params is not None:
+            methods.append(f"{return_type} {method_name}({_sig_params});")
+            imports.add("import org.apache.ibatis.annotations.Param;")
+        elif return_type == "Long":
             methods.append(f"{return_type} {method_name}(@Param(\"seqName\") String seqName);")
             imports.add("import org.apache.ibatis.annotations.Param;")
         elif return_type == "Integer":
             methods.append(f"{return_type} {method_name}(@Param(\"jsonb\") String jsonb);")
             imports.add("import org.apache.ibatis.annotations.Param;")
+
+    # 最终二次去重（#verify16）：按 (方法名, 参数类型列表) 严格判重。Java 接口
+    # 不允许仅返回类型不同的重载 —— 首轮归一化判重对个别签名形态会漏网
+    # （实测 InOutManagementMapper：Map<String,Object> 与 Object 两个同名方法
+    # 同时保留，编译报"已在接口中定义了方法"）。
+    _final_seen = set()
+
+    def _final_key(sig_line: str):
+        s = re.sub(r'@Param\("[^"]*"\)\s*', '', sig_line.strip())
+        m_name = re.match(r'^[\w.<>, ?\[\]]*?\b(\w+)\s*\((.*)\)\s*;', s)
+        if not m_name:
+            return None
+        name = m_name.group(1)
+        params = m_name.group(2)
+        types = []
+        for part in params.split(','):
+            part = part.strip()
+            if not part:
+                continue
+            # "Type name" / "Type" → 取类型段（去泛型空格差异）
+            toks = part.rsplit(' ', 1)
+            t = toks[0].strip()
+            types.append(re.sub(r'\s+', '', t))
+        return f"{name}({','.join(types)})"
+
+    _final_deduped = []
+    for m in methods:
+        _live = [l for l in m.split('\n') if l.strip() and not l.strip().startswith('//')]
+        _key = _final_key(_live[-1]) if _live else None
+        if _key is None:
+            _final_deduped.append(m)
+            continue
+        if _key in _final_seen:
+            _final_deduped.append(f"    // [DUPLICATE-FINAL] {_live[-1].strip()}")
+        else:
+            _final_seen.add(_key)
+            _final_deduped.append(m)
+    methods = _final_deduped
 
     imports_str = "\n".join(sorted(imports)) + "\n" if imports else ""
     methods_str = "\n".join(methods)
@@ -12014,6 +16906,7 @@ def _write_mapper_interface(base_path: Path, pkg: PackageInfo):
 def _dml_used_local_vars(proc: ProcedureInfo, dml: DmlStatement) -> list:
     sql_raw = dml.sql_text or ""
     mybatis_placeholders = set(re.findall(r'[#\$]\{(\w+)', sql_raw))
+    sql_raw, _restore_lits_dv = _mask_sql_literals(sql_raw)
     forall_elem_names = {name for name, _ in dml.extra_params} if dml.extra_params else set()
     used = []
     param_names_lower = {p.name.lower() for p in proc.parameters if not p.is_out}
@@ -12032,7 +16925,40 @@ def _dml_used_local_vars(proc: ProcedureInfo, dml: DmlStatement) -> list:
     return used
 
 
-def _build_mapper_method(proc: ProcedureInfo, dml: DmlStatement, imports: set) -> str:
+def _looks_like_custom_record(java_type: str) -> bool:
+    """裸 CamelCase 标识符且非任何已知 Java 类型 → 包内自定义 RECORD 类型。
+
+    这类类型以 Service 嵌套静态类的形式生成（如 DepositUtilService.DepositReceipt），
+    Mapper 接口引用时必须限定，否则编译报"找不到符号"。
+    """
+    jt = (java_type or "").strip()
+    if not re.fullmatch(r"[A-Z][A-Za-z0-9_]*", jt):
+        return False
+    if jt in {"String", "Long", "Integer", "Double", "BigDecimal", "Object",
+              "Boolean", "Timestamp", "Date", "Character", "Short", "Float"}:
+        return False
+    if jt.startswith(("java.", "AtomicReference", "List", "Map", "Optional")):
+        return False
+    return True
+
+
+def _qualify_record_type(java_type: str, proc: ProcedureInfo, imports: set, java_package: str = "") -> str:
+    """自定义 RECORD 类型 → 外层 Service 类限定名（DepositReceipt → DepositUtilService.DepositReceipt）。"""
+    if not _looks_like_custom_record(java_type):
+        return java_type
+    svc = f"{package_to_classname(getattr(proc, 'package', '') or '')}Service"
+    # Service 类所在包必须跟随该源配置的 java_packages 映射，不能硬编码
+    # 全局 BASE_PACKAGE（PR #143 review：com.acme.custom 源生成的 Mapper
+    # 仍 import com.example...service.XXXService → 编译失败）。
+    jp = java_package or BASE_PACKAGE
+    try:
+        imports.add(f"import {jp}.service.{svc};")
+    except Exception:
+        pass
+    return f"{svc}.{java_type}"
+
+
+def _build_mapper_method(proc: ProcedureInfo, dml: DmlStatement, imports: set, java_package: str = "") -> str:
     method_name = dml.method_id
 
     # FORALL batch: single param accepting the primary array list
@@ -12057,7 +16983,8 @@ def _build_mapper_method(proc: ProcedureInfo, dml: DmlStatement, imports: set) -
             continue
         if dml.is_dynamic and p.java_name not in _sql_refs and p.java_name not in _extra_java_names:
             continue
-        params.append(f'@Param("{p.java_name}") {p.java_type} {p.java_name}')
+        _ptype = _qualify_record_type(p.java_type, proc, imports, java_package)
+        params.append(f'@Param("{p.java_name}") {_ptype} {p.java_name}')
         _imp = _resolve_import(p.java_type)
         if _imp:
             imports.add(_imp)
@@ -12065,6 +16992,7 @@ def _build_mapper_method(proc: ProcedureInfo, dml: DmlStatement, imports: set) -
     for java_name, java_type in _dml_used_local_vars(proc, dml):
         # Unwrap AtomicReference<T> → T for mapper parameters
         mapper_type = re.sub(r'^AtomicReference<(.+)>$', r'\1', java_type) if java_type else java_type
+        mapper_type = _qualify_record_type(mapper_type, proc, imports, java_package)
         params.append(f'@Param("{java_name}") {mapper_type} {java_name}')
         _imp = _resolve_import(mapper_type)
         if _imp:
@@ -12209,8 +17137,9 @@ def _write_mapper_xml(base_path: Path, pkg: PackageInfo):
     stmts_xml = "\n\n".join(statements) if statements else f"<!-- No statements for {pkg.package_name} -->"
 
     extra_stmts = []
-    for method_name, sql, return_type in getattr(pkg, '_extra_mapper_methods', []):
-        rt_alias = return_type.lower() if return_type in ("Long", "Integer", "String") else return_type
+    for _em in getattr(pkg, '_extra_mapper_methods', []):
+        method_name, sql, return_type = _em[0], _em[1], _em[2]
+        rt_alias = _mybatis_xml_type(return_type)
         xml_lines = [f'<select id="{method_name}" resultType="{rt_alias}">']
         xml_lines.append(f'        {sql}')
         xml_lines.append('</select>')
@@ -12613,6 +17542,104 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
 
     sql_raw_for_infer = sql
 
+    # openGauss 5.0.x lacks xmlelement(); rewrite to NULL-safe concat() (#144 batch8)
+    if re.search(r'\bxmlelement\s*\(', sql, re.IGNORECASE):
+        sql = _rewrite_xmlelement(sql)
+        sql_raw_for_infer = sql
+
+    if re.search(r'map_object\.map_value|pkg_xmldom\.|extractvalue\s*\(|(?:bigfund|pkg_\w+)\.|dbe_utility\.|dbms_utility\.', sql, re.IGNORECASE):
+        sql = _rewrite_pkg_sql_funcs(sql)
+        sql_raw_for_infer = sql
+
+    if re.search(r'\bINTERVALTONUM\s*\(', sql, re.IGNORECASE):
+        sql = _rewrite_intervaltonum(sql)
+        sql_raw_for_infer = sql
+
+    # openGauss round(numeric, int) rejects bigint scale args — cast non-literal
+    # second args to integer (#144 batch8). Args are fixed recursively so
+    # nested round() calls keep their own spans intact.
+    if re.search(r'\bround\s*\(', sql, re.IGNORECASE):
+        def _fix_rounds(_s: str) -> str:
+            _out = []
+            _pos = 0
+            for _rm in re.finditer(r'\bround\s*\(', _s, re.IGNORECASE):
+                if _rm.start() < _pos:
+                    continue  # nested inside an already-emitted round()
+                _rlp = _s.index('(', _rm.start())
+                _rcontent, _rend = _extract_balanced(_s, _rlp)
+                _fixed = _fix_rounds(_rcontent)
+                _rargs = _split_sql_call_args(_fixed)
+                _head = _s[_rm.start():_rlp]
+                if len(_rargs) == 2 and \
+                        not re.fullmatch(r'\s*-?\d+\s*', _rargs[1]) and \
+                        not re.search(r'::\s*integer\s*$', _rargs[1]):
+                    _rep = _head + '(' + _rargs[0] + ', ' + _rargs[1] + '::integer)'
+                else:
+                    _rep = _head + '(' + _fixed + ')'
+                _out.append(_s[_pos:_rm.start()])
+                _out.append(_rep)
+                _pos = _rend
+            _out.append(_s[_pos:])
+            return ''.join(_out)
+        sql = _fix_rounds(sql)
+        sql_raw_for_infer = sql
+
+    # Oracle XMLCONCAT in SQL requires xml args; bound params are Strings —
+    # concat() is NULL-skipping and returns text (#144 batch8).
+    if re.search(r'\bxmlconcat\s*\(', sql, re.IGNORECASE):
+        sql = re.sub(r'\bxmlconcat\s*\(', 'concat(', sql, flags=re.IGNORECASE)
+        sql_raw_for_infer = sql
+
+    # Bare #{param} inside concat() is untyped — PG cannot infer it when all
+    # sibling args are literals ("could not determine data type of $1")
+    # (#144 batch8).
+    if re.search(r'\bconcat\s*\(', sql, re.IGNORECASE):
+        _cout = []
+        _cpos = 0
+        for _cm_ in re.finditer(r'\bconcat\s*\(', sql, re.IGNORECASE):
+            _clp = sql.index('(', _cm_.start())
+            _ccontent, _cend = _extract_balanced(sql, _clp)
+            _cnew = re.sub(
+                r"#\{([A-Za-z_]\w*(?:\[[^\]]*\])?)\}",
+                r"#{\1, jdbcType=VARCHAR}", _ccontent)
+            if _cnew == _ccontent:
+                continue
+            _cout.append(sql[_cpos:_clp + 1])
+            _cout.append(_cnew)
+            _cout.append(')')
+            _cpos = _cend
+        if _cout:
+            _cout.append(sql[_cpos:])
+            sql = ''.join(_cout)
+            sql_raw_for_infer = sql
+
+    # row_number() ... AS row_num collides with an underlying row_num column
+    # pulled in by t.* — outer qualified refs become ambiguous (#144 batch8).
+    if re.search(r'row_number\s*\(\s*\)\s+over', sql, re.IGNORECASE) and \
+            re.search(r'\bas\s+row_num\b', sql, re.IGNORECASE):
+        sql = re.sub(r'(\bas\s+)row_num\b', r'\1fg_row_num', sql, flags=re.IGNORECASE)
+        sql = re.sub(r'\.row_num\b', '.fg_row_num', sql)
+        sql_raw_for_infer = sql
+
+    # Oracle (+) outer-join markers → LEFT JOIN ... ON (#144 batch8)
+    if '(+)' in sql:
+        sql = _rewrite_oracle_plus_join(sql)
+        sql_raw_for_infer = sql
+
+    # Bare predicate columns that are ambiguous across joined tables get the
+    # unique already-used qualifier (#144 batch8).
+    _qu2 = _qualify_bare_pred_cols(sql)
+    if _qu2 != sql:
+        sql = _qu2
+        sql_raw_for_infer = sql
+
+    # SELECT 列表/projection 内的裸列同样会跨表歧义（UNION 分支混合限定
+    # 形态，#144 batch8p: gdxm/bs/decode(bs,...) 族）。
+    _qu3 = _qualify_bare_select_cols(sql)
+    if _qu3 != sql:
+        sql = _qu3
+        sql_raw_for_infer = sql
+
     sql = sql.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     result_type_attr = ""
@@ -12625,10 +17652,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
             else:
                 result_type_attr = ' resultType="int"'
         elif dml.result_type and dml.result_type != "Map<String, Object>":
-            if is_simple_java_type(dml.result_type):
-                result_type_attr = f' resultType="{dml.result_type.lower()}"'
-            else:
-                result_type_attr = f' resultType="{dml.result_type}"'
+            result_type_attr = f' resultType="{_mybatis_xml_type(dml.result_type)}"'
         else:
             result_type_attr = ' resultType="java.util.LinkedHashMap"'
 
@@ -12642,13 +17666,35 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
         param_types = set(p.java_type for p in proc.parameters if not (p.mode and p.mode.upper() == "OUT"))
         if len(param_types) == 1:
             pt = list(param_types)[0]
-            params_attrs = f' parameterType="{pt.lower() if is_simple_java_type(pt) else pt}"'
+            params_attrs = f' parameterType="{_mybatis_xml_type(pt)}"'
 
     filter_line = ""
     if dml.optional_filters:
         filter_map = ", ".join(f"{f['param']} -> {f['column']}" for f in dml.optional_filters)
         filter_line = f'<!-- Optional filters: {filter_map}. Consider using <if test="..."> in MyBatis -->'
 
+    # PL/pgSQL 配列参照 `v_arr(i)` はパラメータ変換で `#{arr}(#{i})` という
+    # 不正な MyBatis 構文になる。#{arr[i-1]} は MetaObject が index を
+    # 数値リテラルとして解釈して失敗するため、OGNL 評価される <bind> で
+    # 要素を取り出してから #{bind名} で参照する
+    # （SQL 側は 1 始まり、Java List/Map は 0 始まり）。
+    _arr_binds: dict = {}
+    def _arr_idx_repl(m):
+        _key = (m.group(1), m.group(2))
+        if _key not in _arr_binds:
+            _arr_binds[_key] = f"_b{len(_arr_binds)}"
+        return f"#{{{_arr_binds[_key]}}}"
+    sql = re.sub(
+        r'#\{(\w+)[^}]*\}\s*\(#\{(\w+)[^}]*\}\)',
+        _arr_idx_repl,
+        sql,
+    )
+    if _arr_binds:
+        _bind_xml = "\n".join(
+            f'<bind name="{_bn}" value="{_arr}[{_idx} - 1]"/>'
+            for (_arr, _idx), _bn in _arr_binds.items()
+        )
+        sql = _bind_xml + "\n" + sql
     formatted_sql = "\n".join(f"    {line}" for line in sql.split("\n"))
 
     xml_parts = []
@@ -12685,6 +17731,8 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
             frag = dc.sql_fragment.strip()
             if frag == "," or frag == ", ":
                 return False
+            if re.search(r'\$\d+', frag):
+                return False
             for lv in local_var_names:
                 if re.search(rf'#\{{{lv}\b', frag) or re.search(rf'\$\{{{lv}\b', frag):
                     return False
@@ -12709,7 +17757,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
                 has_local_var = any(
                     re.search(rf'[#\$]\{{{lv}\b', where_text)
                     for lv in local_var_names
-                )
+                ) or bool(re.search(r'\$\d+', where_text))
                 if not has_local_var:
                     _cond = dc.condition_expr
                     _cond_refs_local = any(
@@ -12785,6 +17833,62 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
     return "\n".join(xml_parts)
 
 
+def _mask_sql_literals(sql: str):
+    """把字符串字面量/注释/引号标识符替换为 \x00<idx>\x00 哨兵。
+
+    Issue #144 batch2a：参数名替换用 \b 词边界正则，`'S'` 字面量里的 S
+    会被误换成 #{s}（SQL 损坏 + 幽灵 mapper 参数）。返回 (masked, restore)。
+    """
+    spans = []
+    out = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if sql[j] == "'":
+                    if j + 1 < n and sql[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            j = min(j, n - 1)
+            spans.append(sql[i:j + 1])
+            out.append(f"\x00{len(spans) - 1}\x00")
+            i = j + 1
+        elif ch == "-" and sql[i:i + 2] == "--":
+            j = sql.find("\n", i)
+            j = n if j == -1 else j
+            spans.append(sql[i:j])
+            out.append(f"\x00{len(spans) - 1}\x00")
+            i = j
+        elif ch == "/" and sql[i:i + 2] == "/*":
+            j = sql.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+            spans.append(sql[i:j])
+            out.append(f"\x00{len(spans) - 1}\x00")
+            i = j
+        elif ch == '"':
+            j = sql.find('"', i + 1)
+            j = n if j == -1 else j
+            spans.append(sql[i:j + 1])
+            out.append(f"\x00{len(spans) - 1}\x00")
+            i = j + 1
+        else:
+            out.append(ch)
+            i += 1
+    masked = "".join(out)
+
+    def restore(s: str) -> str:
+        for idx, frag in enumerate(spans):
+            s = s.replace(f"\x00{idx}\x00", frag)
+        return s
+
+    return masked, restore
+
+
 def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) -> str:
     """Convert SQL parameter references to MyBatis #{{paramName}} syntax with optional jdbcType/javaType.
 
@@ -12799,10 +17903,15 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
         for var_name in local_vars:
             all_names[var_name] = snake_to_camel(var_name)
 
+    sql, _restore_lits = _mask_sql_literals(sql)
+
     composite_pattern = None
     if all_names:
+        # `(?<!\.)`：`t.is_check` のようなエイリアス修飾列参照は変数ではない。
+        # 修飾子が変数でない場合 `t.#{isCheck}` が生成され構文エラーになる
+        # （#144 batch8m: PKG_INST_CHECK_RULE.selectParInstCheckRule）。
         composite_pattern = re.compile(
-            r'(?<![#\$]\{)\b(' + '|'.join(re.escape(n) for n in all_names) + r')\.(\w+)\b',
+            r'(?<![#\$]\{)(?<!\.)\b(' + '|'.join(re.escape(n) for n in all_names) + r')\.(\w+)\b',
             re.IGNORECASE
         )
     def _composite_repl(m):
@@ -12824,7 +17933,7 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
         else:
             placeholder = f'#{{{p.java_name}}}'
         sql = re.sub(
-            rf'(?<![#\$]\{{)\b{re.escape(p.name)}\b',
+            rf'(?<![#\$]\{{)(?<!\.)\b{re.escape(p.name)}\b',
             placeholder,
             sql,
             flags=re.IGNORECASE
@@ -12832,13 +17941,14 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
     if local_vars:
         for var_name, var_java_type in local_vars.items():
             java_name = snake_to_camel(var_name)
+            var_java_type = _carrier_inner_java_type(var_java_type)
             jdbc = java_type_to_jdbc(var_java_type)
             if jdbc and var_java_type:
                 placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={var_java_type}}}'
             else:
                 placeholder = f'#{{{java_name}}}'
             sql = re.sub(
-                rf'(?<![#\$]\{{)\b{re.escape(var_name)}\b',
+                rf'(?<![#\$]\{{)(?<!\.)\b{re.escape(var_name)}\b',
                 placeholder,
                 sql,
                 flags=re.IGNORECASE
@@ -12847,7 +17957,7 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
     sql = re.sub(r'(\S+)\s*::\s*(NUMERIC|DECIMAL|VARCHAR2?|CHAR|BPCHAR)\s*\(([^)]+)\)', r'CAST(\1 AS \2(\3))', sql, flags=re.IGNORECASE)
     sql = re.sub(r'(#[\w, ={}]+})\s+(?:DATE|TIMESTAMP|INTEGER|BIGINT|VARCHAR|TEXT|BOOLEAN|NUMERIC|DECIMAL|FLOAT|DOUBLE|REAL|SMALLINT|BYTEA|JSONB|JSON|UUID)\b', r'\1', sql, flags=re.IGNORECASE)
     sql = re.sub(r':\s+(\d+)', lambda m: f'#{{param{m.group(1)}}}', sql)
-    return sql
+    return _restore_lits(sql)
 
 
 def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: dict, all_packages: dict = None):
@@ -12919,6 +18029,15 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
             if default_expr:
                 all_body_text += default_expr + " "
     for proc in pkg.procedures:
+        # 修复（#verify16）：数值返回函数中的裸 int 字面量 return —— int 无法
+        # 自动加宽为 Long（实测 fnc_get_limited_num `return 0;`）。
+        if proc.is_function and proc.return_type:
+            _ret_java = sql_type_to_java(proc.return_type)
+            if _ret_java in ("Long", "long"):
+                proc.java_logic_lines = [
+                    re.sub(r'^(\s*)return (-?\d+)\s*;\s*$', r'\1return \2L;', ln)
+                    for ln in proc.java_logic_lines
+                ]
         all_body_text += " ".join(proc.java_logic_lines) + " "
         for vn, vt in proc.local_vars.items():
             all_body_text += vt + " "
@@ -12981,6 +18100,18 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         target_jp = _pkg_java_package(_all_pkgs[pkg_name]) if pkg_name in _all_pkgs else BASE_PACKAGE
         all_imports.add(f"import {target_jp}.service.{svc_class};")
 
+    # Cyclic service dependencies cannot be satisfied by plain constructor
+    # injection; mark back-referencing params @Lazy so Spring injects a proxy.
+    lazy_svc_vars = set()
+    if _all_pkgs:
+        _graph = _service_dep_graph(_all_pkgs)
+        for svc_var, pkg_name in service_injections.items():
+            _target = _service_call_target_class(svc_var, pkg_name)
+            if _target in _graph and _class_can_reach(_graph, _target, class_name):
+                lazy_svc_vars.add(svc_var)
+    if lazy_svc_vars:
+        all_imports.add("import org.springframework.context.annotation.Lazy;")
+
     lines = []
     lines.append(f"package {_pkg_java_package(pkg)}.service;")
     lines.append("")
@@ -13007,7 +18138,8 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         else:
             svc_class_part = svc_var.replace("Service", "")
             svc_class = f"{package_to_classname(svc_class_part)}Service"
-        constructor_params.append(f"{svc_class} {svc_var}")
+        _lazy = "@Lazy " if svc_var in lazy_svc_vars else ""
+        constructor_params.append(f"{_lazy}{svc_class} {svc_var}")
         constructor_assigns.append(f"        this.{svc_var} = {svc_var};")
 
     lines.append(f"    private final {package_to_classname(pkg.package_name)}Mapper {mapper_name};")
@@ -13078,14 +18210,14 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     # Helper methods for complex SQL function mappings
     if "_crc32(" in all_body_text:
         lines.append("")
-        lines.append("    private int _crc32(String input) {")
+        lines.append("    private static int _crc32(String input) {")
         lines.append("        java.util.zip.CRC32 crc = new java.util.zip.CRC32();")
         lines.append("        crc.update(input.getBytes());")
         lines.append("        return (int) crc.getValue();")
         lines.append("    }")
     if "_md5(" in all_body_text:
         lines.append("")
-        lines.append("    private String _md5(String input) {")
+        lines.append("    private static String _md5(String input) {")
         lines.append("        try {")
         lines.append("            return String.format(\"%032x\", new java.math.BigInteger(1, java.security.MessageDigest.getInstance(\"MD5\").digest(input.getBytes())));")
         lines.append("        } catch (java.security.NoSuchAlgorithmException e) {")
@@ -13095,13 +18227,13 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if "_appendList(" in all_body_text:
         lines.append("")
         lines.append("    @SuppressWarnings(\"unchecked\")")
-        lines.append("    private <T> java.util.List<T> _appendList(java.util.List<T> list, T element) {")
+        lines.append("    private static <T> java.util.List<T> _appendList(java.util.List<T> list, T element) {")
         lines.append("        list.add(element);")
         lines.append("        return list;")
         lines.append("    }")
     if "_parseDate(" in all_body_text:
         lines.append("")
-        lines.append("    private java.sql.Date _parseDate(String fmt, String str) {")
+        lines.append("    private static java.sql.Date _parseDate(String fmt, String str) {")
         lines.append("        try {")
         lines.append("            return new java.sql.Date(new java.text.SimpleDateFormat(fmt).parse(str).getTime());")
         lines.append("        } catch (java.text.ParseException e) {")
@@ -13114,11 +18246,11 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    }")
     if "_substr(" in all_body_text:
         lines.append("")
-        lines.append("    private String _substr(String str, Object pos) {")
+        lines.append("    private static String _substr(String str, Object pos) {")
         lines.append("        return _substr(str, pos, str.length());")
         lines.append("    }")
         lines.append("")
-        lines.append("    private String _substr(String str, Object pos, Object len) {")
+        lines.append("    private static String _substr(String str, Object pos, Object len) {")
         lines.append("        if (str == null) str = \"\";")
         lines.append("        int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));")
         lines.append("        int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));")
@@ -13126,6 +18258,197 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        int end = Math.min(str.length(), start + l);")
         lines.append("        if (start > end) start = end;")
         lines.append("        return str.substring(start, end);")
+        lines.append("    }")
+    if "_xmlConcat(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _xmlConcat(Object... parts) {")
+        lines.append("        // XMLCONCAT 语义：跳过 null 段；全 null 时返回 null")
+        lines.append("        StringBuilder sb = new StringBuilder();")
+        lines.append("        boolean any = false;")
+        lines.append("        for (Object p : parts) {")
+        lines.append("            if (p != null) { any = true; sb.append(String.valueOf(p)); }")
+        lines.append("        }")
+        lines.append("        return any ? sb.toString() : null;")
+        lines.append("    }")
+    if "_xmlElement(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _xmlElement(String alias, Object value) {")
+        lines.append("        // XMLFOREST item：<alias>escaped-value</alias>；null 值产生空元素")
+        lines.append("        String text = value == null ? \"\" : _xmlEscape(String.valueOf(value));")
+        lines.append("        String name = _xmlEscape(alias);")
+        lines.append("        return \"<\" + name + \">\" + text + \"</\" + name + \">\";")
+        lines.append("    }")
+        lines.append("")
+        lines.append("    private static String _xmlEscape(String s) {")
+        lines.append("        return s.replace(\"&\", \"&amp;\").replace(\"<\", \"&lt;\").replace(\">\", \"&gt;\")")
+        lines.append("                .replace(\"\\\"\", \"&quot;\").replace(\"'\", \"&apos;\");")
+        lines.append("    }")
+    if "_extractValue(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _extractValue(String xml, String xpath) {")
+        lines.append("        // EXTRACTVALUE 语义：对 xml 应用 xpath 取文本；节点缺失/解析失败返回 null")
+        lines.append("        if (xml == null || xpath == null) return null;")
+        lines.append("        try {")
+        lines.append("            javax.xml.xpath.XPath xp = javax.xml.xpath.XPathFactory.newInstance().newXPath();")
+        lines.append("            Object r = xp.evaluate(xpath, new org.xml.sax.InputSource(new java.io.StringReader(xml)), javax.xml.xpath.XPathConstants.STRING);")
+        lines.append("            return r == null ? null : r.toString();")
+        lines.append("        } catch (Exception e) {")
+        lines.append("            return null;")
+        lines.append("        }")
+        lines.append("    }")
+    if "_unsupportedScalarSublink(" in all_body_text:
+        lines.append("")
+        lines.append("    private static <T> T _unsupportedScalarSublink(String procId) {")
+        lines.append("        // ScalarSublink 子查询谓词暂不支持 — 显式失败而非静默降级（PR #143 review）")
+        lines.append("        throw new UnsupportedOperationException(\"ScalarSublink subquery predicate not supported at \" + procId);")
+        lines.append("    }")
+    if "_toBigDecimal(" in all_body_text:
+        lines.append("")
+        lines.append("    private static java.math.BigDecimal _toBigDecimal(Object v) {")
+        lines.append("        // mapper スカラー結果 → BigDecimal。null は null のまま返す")
+        lines.append("        // （String.valueOf(null)=\"null\" のパースクラッシュを防ぐ）")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return new java.math.BigDecimal(_s);")
+        lines.append("    }")
+    # #144 batch5f: Object→Long/Integer/Double coercion helpers — Object 形参
+    # 让原始值实参自动装箱，helper 内统一 Number/parse 分派。
+    if "_toLong(" in all_body_text:
+        lines.append("")
+        lines.append("    private static Long _toLong(Object v) {")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
+        lines.append("        if (v instanceof Character) return (long) ((Character) v);")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return Long.parseLong(_s);")
+        lines.append("    }")
+    if "_toInteger(" in all_body_text:
+        lines.append("")
+        lines.append("    private static Integer _toInteger(Object v) {")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
+        lines.append("        if (v instanceof Character) return (int) ((Character) v);")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return Integer.parseInt(_s);")
+        lines.append("    }")
+    if "_toDouble(" in all_body_text:
+        lines.append("")
+        lines.append("    private static Double _toDouble(Object v) {")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
+        lines.append("        if (v instanceof Character) return (double) ((Character) v);")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return Double.parseDouble(_s);")
+        lines.append("    }")
+    if "_oracleStrReplace(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _oracleStrReplace(Object a0, Object a1, Object a2) {")
+        lines.append("        // Oracle REPLACE：任一实参 NULL → 结果 NULL（String.replace 对 null 抛 NPE）")
+        lines.append("        if (a0 == null || a1 == null || a2 == null) return null;")
+        lines.append("        return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));")
+        lines.append("    }")
+    # R2-P5: NULL 伝播数値 helper —— 各実引数を一度だけ評価し、null を
+    # そのまま返す（requireNonNullElse→0 の誤折を廃止）。
+    if any(t in all_body_text for t in ("_dAdd(", "_dSub(", "_dMul(", "_dDiv(")):
+        lines.append("")
+        lines.append("    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
+        lines.append("    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
+        lines.append("    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
+        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }")
+    if "_dUnary(" in all_body_text or "_dBin(" in all_body_text:
+        lines.append("")
+        lines.append("    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
+        lines.append("    private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }")
+    if "_dRound(" in all_body_text:
+        lines.append("")
+        lines.append("    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
+    if "_dMod(" in all_body_text:
+        lines.append("")
+        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }")
+    if "_dTrunc(" in all_body_text or "_dSign(" in all_body_text:
+        lines.append("")
+        lines.append("    private static Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
+        lines.append("    private static Integer _dSign(Double v) { return v == null ? null : Integer.signum(v.intValue()); }")
+    if "_dChr(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }")
+    if any(t in all_body_text for t in ("_bdAdd(", "_bdSub(", "_bdMul(", "_bdDiv(")):
+        lines.append("")
+        lines.append("    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
+        lines.append("    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
+        lines.append("    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
+        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }")
+    if "_bdRound(" in all_body_text or "_bdAbs(" in all_body_text or "_bdCeil(" in all_body_text:
+        lines.append("")
+        lines.append("    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
+        lines.append("    private static java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }")
+        lines.append("    private static java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }")
+    if "_strOrNull(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }")
+    # R2-P6: strict SQL 3VL `=`/`<>` helpers — Object 実引数は呼出し時に一度だけ評価、
+    # `_sqlNullish` が NULL/''/'null' を UNKNOWN 扱い、`_sqlNumEq` は
+    # BigDecimal compareTo で scale 非依存・-0.0==0.0・参照比較なし。
+    if any(t in all_body_text for t in ("_sqlEq3(", "_sqlNe3(", "_sqlEq3v(",
+                                        "_sqlNe3v(", "_sqlNumEq3(", "_sqlNumNe3(",
+                                        "_sqlNumEq3v(", "_sqlNumNe3v(")):
+        lines.append("")
+        lines.append("    private static boolean _sqlNullish(Object v) {")
+        lines.append("        if (v == null) return true;")
+        lines.append("        if (v instanceof String) { String s = (String) v; return s.isEmpty() || \"null\".equals(s); }")
+        lines.append("        return false;")
+        lines.append("    }")
+        lines.append("    private static java.math.BigDecimal _sqlToBd(Object v) {")
+        lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
+        lines.append("        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());")
+        lines.append("        if (v instanceof Number) return new java.math.BigDecimal(v.toString());")
+        lines.append("        try { return new java.math.BigDecimal(String.valueOf(v)); }")
+        lines.append("        catch (NumberFormatException e) { return null; }")
+        lines.append("    }")
+        lines.append("    private static Integer _sqlNumCmp(Object a, Object b) {")
+        lines.append("        if (_sqlNullish(a) || _sqlNullish(b)) return null;")
+        lines.append("        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);")
+        lines.append("        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c == 0;")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlEq3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNe3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlEq3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNe3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq3(Object a, Object b) {")
+        lines.append("        return _sqlNumEq(a, b);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumNe3(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c != 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumEq3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c == 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumNe3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c != 0;")
         lines.append("    }")
 
     # Stubs for known SQL functions that bypass _register_missing_overload
@@ -13194,6 +18517,8 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
             param_types = [pt for pt, _ in params]
             has_bd = any("BigDecimal" in pt for pt in param_types)
             ret = "java.math.BigDecimal" if has_bd else "Object"
+            if ret == "Object" and method_name.lower() in _ORACLE_NUMERIC_STUBS:
+                ret = "Integer"
             # Known functions: fix return types for common SQL functions
             if method_name == "jsonbArrayLength":
                 ret = "Integer"
@@ -13203,18 +18528,193 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
                 ret = "String"
                 # Coerce all params to String for jsonb_build_object stub
                 sig_str = ", ".join(f"String {pn}" for _, pn in params)
+            if method_name == "pgTryAdvisoryLock" and len(params) == 1:
+                # ネイティブ pg_try_advisory_lock —— TODO stub が null を返すと
+                # fncTryAdvisoryLock が 60s フルリトライして IT タイムアウトする
+                # （#144 batch8l）。実 mapper select に繋ぐ。
+                ret = "Boolean"
             lines.append(f"    // TODO: Auto-generated stub — parser missed this overload")
             lines.append(f"    public {ret} {method_name}({sig_str}) {{")
             lines.append(f"        // TODO: implement {method_name}({sig_str})")
-            if ret == "Integer" or ret == "int":
+            if method_name == "pgTryAdvisoryLock" and len(params) == 1:
+                _pn = params[0][1]
+                lines.append(f"        return {mapper_name}.selectPgTryAdvisoryLock({_pn});")
+                if not any(e[0] == "selectPgTryAdvisoryLock"
+                           for e in getattr(pkg, '_extra_mapper_methods', [])):
+                    pkg._extra_mapper_methods.append((
+                        "selectPgTryAdvisoryLock",
+                        f"SELECT pg_try_advisory_lock(#{{{_pn}, jdbcType=BIGINT}}) AS val",
+                        "Boolean", f'@Param("{_pn}") Long {_pn}'))
+            elif ret == "Integer" or ret == "int":
                 lines.append(f"        return 0;")
             elif ret == "Long" or ret == "long":
                 lines.append(f"        return 0L;")
             elif ret == "java.math.BigDecimal":
                 lines.append(f"        return java.math.BigDecimal.ZERO;")
+            elif ret == "Boolean" or ret == "boolean":
+                lines.append(f"        return false;")
             else:
                 lines.append(f"        return null;")
             lines.append(f"    }}")
+
+    # #144 batch6c: _build_service_method 的 post-pass（exception-handler 重渲染、
+    # promoted-carrier .get() 重写等）在 all_body_text 快照之后才向方法体注入
+    # _toX/_oracleStrReplace 调用 —— 按最终渲染文本补发缺失 helper，否则 javac
+    # 报「找不到符号」（IT batch8k 实测 InstMom/InvestAccountInterfaceService）。
+    _rendered_text = "\n".join(methods)
+
+    def _post_need(tok: str) -> bool:
+        return tok in _rendered_text and tok not in all_body_text
+
+    if _post_need("_unsupportedScalarSublink("):
+        lines.append("")
+        lines.append("    private static <T> T _unsupportedScalarSublink(String procId) {")
+        lines.append("        // ScalarSublink 子查询谓词暂不支持 — 显式失败而非静默降级（PR #143 review）")
+        lines.append("        throw new UnsupportedOperationException(\"ScalarSublink subquery predicate not supported at \" + procId);")
+        lines.append("    }")
+    if _post_need("_toBigDecimal("):
+        lines.append("")
+        lines.append("    private static java.math.BigDecimal _toBigDecimal(Object v) {")
+        lines.append("        // mapper スカラー結果 → BigDecimal。null は null のまま返す")
+        lines.append("        // （String.valueOf(null)=\"null\" のパースクラッシュを防ぐ）")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return new java.math.BigDecimal(_s);")
+        lines.append("    }")
+    if _post_need("_toLong("):
+        lines.append("")
+        lines.append("    private static Long _toLong(Object v) {")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof Number) return ((Number) v).longValue();")
+        lines.append("        if (v instanceof Character) return (long) ((Character) v);")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return Long.parseLong(_s);")
+        lines.append("    }")
+    if _post_need("_toInteger("):
+        lines.append("")
+        lines.append("    private static Integer _toInteger(Object v) {")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof Number) return ((Number) v).intValue();")
+        lines.append("        if (v instanceof Character) return (int) ((Character) v);")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return Integer.parseInt(_s);")
+        lines.append("    }")
+    if _post_need("_toDouble("):
+        lines.append("")
+        lines.append("    private static Double _toDouble(Object v) {")
+        lines.append("        if (v == null) return null;")
+        lines.append("        if (v instanceof Number) return ((Number) v).doubleValue();")
+        lines.append("        if (v instanceof Character) return (double) ((Character) v);")
+        lines.append("        String _s = String.valueOf(v);")
+        lines.append("        if (_s.isEmpty() || \"null\".equals(_s)) return null;")
+        lines.append("        return Double.parseDouble(_s);")
+        lines.append("    }")
+    if _post_need("_oracleStrReplace("):
+        lines.append("")
+        lines.append("    private static String _oracleStrReplace(Object a0, Object a1, Object a2) {")
+        lines.append("        // Oracle REPLACE：任一实参 NULL → 结果 NULL（String.replace 对 null 抛 NPE）")
+        lines.append("        if (a0 == null || a1 == null || a2 == null) return null;")
+        lines.append("        return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));")
+        lines.append("    }")
+    # R2-P5: post-pass が `_d*`/`_bd*`/`_strOrNull` を新規注入した場合の保険
+    # （通常は all_body_text 側で発行済み —— _post_need は snapshot 外のみ）。
+    if any(_post_need(t) for t in ("_dAdd(", "_dSub(", "_dMul(", "_dDiv(")):
+        lines.append("")
+        lines.append("    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
+        lines.append("    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
+        lines.append("    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
+        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }")
+    if _post_need("_dUnary(") or _post_need("_dBin("):
+        lines.append("")
+        lines.append("    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
+        lines.append("    private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }")
+    if _post_need("_dRound("):
+        lines.append("")
+        lines.append("    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
+    if _post_need("_dMod("):
+        lines.append("")
+        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }")
+    if _post_need("_dTrunc(") or _post_need("_dSign("):
+        lines.append("")
+        lines.append("    private static Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
+        lines.append("    private static Integer _dSign(Double v) { return v == null ? null : Integer.signum(v.intValue()); }")
+    if _post_need("_dChr("):
+        lines.append("")
+        lines.append("    private static String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }")
+    if any(_post_need(t) for t in ("_bdAdd(", "_bdSub(", "_bdMul(", "_bdDiv(")):
+        lines.append("")
+        lines.append("    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
+        lines.append("    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
+        lines.append("    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
+        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }")
+    if _post_need("_bdRound(") or _post_need("_bdAbs(") or _post_need("_bdCeil("):
+        lines.append("")
+        lines.append("    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
+        lines.append("    private static java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }")
+        lines.append("    private static java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }")
+    if _post_need("_strOrNull("):
+        lines.append("")
+        lines.append("    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }")
+    if any(_post_need(t) for t in ("_sqlEq3(", "_sqlNe3(", "_sqlEq3v(",
+                                   "_sqlNe3v(", "_sqlNumEq3(", "_sqlNumNe3(",
+                                   "_sqlNumEq3v(", "_sqlNumNe3v(")):
+        lines.append("")
+        lines.append("    private static boolean _sqlNullish(Object v) {")
+        lines.append("        if (v == null) return true;")
+        lines.append("        if (v instanceof String) { String s = (String) v; return s.isEmpty() || \"null\".equals(s); }")
+        lines.append("        return false;")
+        lines.append("    }")
+        lines.append("    private static java.math.BigDecimal _sqlToBd(Object v) {")
+        lines.append("        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;")
+        lines.append("        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());")
+        lines.append("        if (v instanceof Number) return new java.math.BigDecimal(v.toString());")
+        lines.append("        try { return new java.math.BigDecimal(String.valueOf(v)); }")
+        lines.append("        catch (NumberFormatException e) { return null; }")
+        lines.append("    }")
+        lines.append("    private static Integer _sqlNumCmp(Object a, Object b) {")
+        lines.append("        if (_sqlNullish(a) || _sqlNullish(b)) return null;")
+        lines.append("        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);")
+        lines.append("        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c == 0;")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlEq3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNe3(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlEq3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNe3v(Object a, Object b) {")
+        lines.append("        Object x = a, y = b;")
+        lines.append("        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumEq3(Object a, Object b) {")
+        lines.append("        return _sqlNumEq(a, b);")
+        lines.append("    }")
+        lines.append("    private static boolean _sqlNumNe3(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c != null && _c != 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumEq3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c == 0;")
+        lines.append("    }")
+        lines.append("    private static Boolean _sqlNumNe3v(Object a, Object b) {")
+        lines.append("        Integer _c = _sqlNumCmp(a, b);")
+        lines.append("        return _c == null ? null : _c != 0;")
+        lines.append("    }")
 
     for i, method in enumerate(methods):
         if i > 0:
@@ -13233,6 +18733,17 @@ def _default_for_type(java_type: str) -> str:
     if t.startswith("map<"):
         return "new HashMap<>()"
     if t.startswith("atomicreference"):
+        # #144 R2-P4: a collection carrier (AtomicReference<Map/List<..>>)
+        # must start as an EMPTY collection, not null — PL/SQL collection
+        # locals auto-vivify on first indexed write and indexed reads then
+        # observe an empty collection. A null inner makes every
+        # `carrier.get().get(key)` read NPE.
+        m_ar = re.match(r'^atomicreference<(.+)>$', t, re.IGNORECASE | re.DOTALL)
+        inner = (m_ar.group(1).strip() if m_ar else "")
+        if inner.startswith("map<") or inner.startswith("java.util.map<"):
+            return "new AtomicReference<>(new java.util.HashMap<>())"
+        if inner.startswith("list<") or inner.startswith("java.util.list<"):
+            return "new AtomicReference<>(new java.util.ArrayList<>())"
         return "new AtomicReference<>(null)"
     if "long" in t:
         return "0L"
@@ -13413,6 +18924,569 @@ def _if_else_all_branches_return(body_lines, closing_idx):
     return False
 
 
+def _java_next_word(text: str, pos: int):
+    """Skip whitespace/comments from pos; return (word, end_pos) or None."""
+    n = len(text)
+    i = pos
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        break
+    m = re.match(r"[A-Za-z_]\w*", text[i:])
+    if not m:
+        return None
+    return m.group(0), i + m.end()
+
+
+def _java_top_stmts(text: str):
+    """Split method-body text into top-level statement char spans.
+
+    A statement ends at a depth-0 `;` or at the `}` returning brace depth to
+    the statement-start depth, unless the next word continues the statement
+    (else/catch/finally/while). Strings and comments are skipped.
+    """
+    spans = []
+    n = len(text)
+    i = 0
+    brace = paren = brack = 0
+    instr = False
+    esc = False
+    q = ""
+    stmt_start = -1
+    while i < n:
+        c = text[i]
+        if instr:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == q:
+                instr = False
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c in "\"'":
+            instr = True
+            q = c
+            i += 1
+            continue
+        if stmt_start < 0:
+            if c.isspace():
+                i += 1
+                continue
+            stmt_start = i
+        if c == "(":
+            paren += 1
+        elif c == ")":
+            paren -= 1
+        elif c == "[":
+            brack += 1
+        elif c == "]":
+            brack -= 1
+        elif c == "{":
+            brace += 1
+        elif c == "}":
+            brace -= 1
+            if brace == 0 and paren == 0 and brack == 0:
+                w = _java_next_word(text, i + 1)
+                if w and w[0] in ("else", "catch", "finally", "while"):
+                    i = w[1]
+                    continue
+                spans.append((stmt_start, i + 1))
+                stmt_start = -1
+        elif c == ";" and brace == 0 and paren == 0 and brack == 0:
+            w = _java_next_word(text, i + 1)
+            if w and w[0] == "else":
+                i = w[1]
+                continue
+            spans.append((stmt_start, i + 1))
+            stmt_start = -1
+        i += 1
+    if stmt_start >= 0:
+        spans.append((stmt_start, n))
+    return spans
+
+
+def _java_strip(text: str) -> str:
+    """Remove comments and blank out string/char literals for analysis."""
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c in "\"'":
+            q = c
+            out.append(q)
+            i += 1
+            esc = False
+            while i < n:
+                if esc:
+                    esc = False
+                elif text[i] == "\\":
+                    esc = True
+                elif text[i] == q:
+                    out.append(q)
+                    i += 1
+                    break
+                i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _java_stmt_may_fall(text: str) -> bool:
+    """Conservative: can this statement complete normally (fall through)?"""
+    s = _java_strip(text).strip()
+    if not s:
+        return True
+    m = re.match(r"^([A-Za-z_]+)\b", s)
+    w = m.group(1) if m else ""
+    if w in ("return", "throw", "break", "continue", "yield"):
+        return False
+    if s.startswith("{"):
+        # whole-text block → analyze inner statement list
+        depth = 0
+        end = -1
+        instr = False
+        esc = False
+        q = ""
+        for k, ch in enumerate(s):
+            if instr:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == q:
+                    instr = False
+                continue
+            if ch in "\"'":
+                instr = True
+                q = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = k
+                    break
+        if end == len(s) - 1 or (end >= 0 and not s[end + 1:].strip()):
+            return _java_block_may_fall(s[1:end])
+        return True
+    if w == "if":
+        # locate condition's closing paren
+        p = s.find("(", m.end() if m else 0)
+        if p < 0:
+            return True
+        depth = 0
+        close = -1
+        for k in range(p, len(s)):
+            if s[k] == "(":
+                depth += 1
+            elif s[k] == ")":
+                depth -= 1
+                if depth == 0:
+                    close = k
+                    break
+        if close < 0:
+            return True
+        rest = s[close + 1:]
+        # find top-level `else` in rest
+        depth = 0
+        instr = False
+        esc = False
+        q = ""
+        else_pos = -1
+        k = 0
+        while k < len(rest):
+            ch = rest[k]
+            if instr:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == q:
+                    instr = False
+                k += 1
+                continue
+            if ch in "\"'":
+                instr = True
+                q = ch
+            elif ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif depth == 0 and rest.startswith("else", k) and \
+                    (k == 0 or not (rest[k - 1].isalnum() or rest[k - 1] == "_")) and \
+                    (k + 4 >= len(rest) or not (rest[k + 4].isalnum() or rest[k + 4] == "_")):
+                else_pos = k
+                break
+            k += 1
+        if else_pos < 0:
+            return True  # no else → if may be skipped
+        then_part = rest[:else_pos].strip()
+        else_part = rest[else_pos + 4:].strip()
+        then_fall = _java_stmt_may_fall(then_part) if then_part else True
+        else_fall = _java_stmt_may_fall(else_part) if else_part else True
+        return then_fall or else_fall
+    if w == "try":
+        # try/catch/finally completes normally iff (try-body or some catch
+        # body) completes normally AND finally (if present) does too.
+        b = s.find("{", m.end() if m else 0)
+        if b < 0:
+            return True
+        e = _java_block_end(s, b)
+        if e < 0:
+            return True
+        try_fall = _java_block_may_fall(s[b + 1:e])
+        rest = s[e + 1:]
+        any_catch_fall = False
+        finally_fall = True
+        i = 0
+        n = len(rest)
+        while True:
+            cm = re.match(r"\s*(catch|finally)\b", rest[i:])
+            if not cm:
+                break
+            kw = cm.group(1)
+            j = i + cm.end()
+            while j < n and rest[j].isspace():
+                j += 1
+            if kw == "catch" and j < n and rest[j] == "(":
+                d = 0
+                k = j
+                while k < n:
+                    if rest[k] == "(":
+                        d += 1
+                    elif rest[k] == ")":
+                        d -= 1
+                        if d == 0:
+                            break
+                    k += 1
+                j = k + 1
+                while j < n and rest[j].isspace():
+                    j += 1
+            if j >= n or rest[j] != "{":
+                return True
+            e2 = _java_block_end(rest, j)
+            if e2 < 0:
+                return True
+            if kw == "catch":
+                if _java_block_may_fall(rest[j + 1:e2]):
+                    any_catch_fall = True
+            else:
+                finally_fall = _java_block_may_fall(rest[j + 1:e2])
+            i = e2 + 1
+        if rest[i:].strip():
+            return True
+        return (try_fall or any_catch_fall) and finally_fall
+    if w in ("for", "while", "do", "switch", "synchronized", "finally"):
+        return True
+    lm = re.match(r"^\w+\s*:", s)
+    if lm:
+        return _java_stmt_may_fall(s[lm.end():])
+    return True
+
+
+def _java_block_may_fall(inner: str) -> bool:
+    for a, b in _java_top_stmts(inner):
+        if not _java_stmt_may_fall(inner[a:b]):
+            return False
+    return True
+
+
+def _java_dead_cut_pos(text: str):
+    """Char offset of first unreachable top-level statement, or None."""
+    reachable = True
+    for a, b in _java_top_stmts(text):
+        if not reachable:
+            return a
+        if not _java_stmt_may_fall(text[a:b]):
+            reachable = False
+    return None
+
+
+def _java_dead_cut_text(text: str) -> str:
+    """Truncate text at the first unreachable top-level statement."""
+    pos = _java_dead_cut_pos(text)
+    if pos is None:
+        return text
+    return text[:pos]
+
+
+def _java_prev_word(text: str, pos: int):
+    """Last identifier-ish word before pos, skipping whitespace/comments."""
+    i = pos - 1
+    n = len(text)
+    while i >= 0:
+        c = text[i]
+        if c.isspace():
+            i -= 1
+            continue
+        if c == "/" and i > 0 and text[i - 1] == "/":
+            j = text.rfind("\n", 0, i - 1)
+            i = -1 if j < 0 else j - 1
+            continue
+        if c == "/" and i > 0 and text[i - 1] == "*":
+            j = text.rfind("/*", 0, i - 1)
+            i = -1 if j < 0 else j - 1
+            continue
+        break
+    if i < 0:
+        return ""
+    if text[i] == ")":
+        # `switch (expr) {` — find matching `(` then the word before it
+        depth = 0
+        j = i
+        while j >= 0:
+            ch = text[j]
+            if ch == ")":
+                depth += 1
+            elif ch == "(":
+                depth -= 1
+                if depth == 0:
+                    break
+            j -= 1
+        if j < 0:
+            return ""
+        i = j - 1
+        while i >= 0 and text[i].isspace():
+            i -= 1
+    end = i + 1
+    while i >= 0 and (text[i].isalnum() or text[i] == "_"):
+        i -= 1
+    return text[i + 1:end]
+
+
+def _java_block_end(text: str, start: int):
+    """Index of the `}` matching the `{` at start, or -1. Skips strings/comments."""
+    depth = 0
+    i = start
+    n = len(text)
+    instr = False
+    esc = False
+    q = ""
+    while i < n:
+        c = text[i]
+        if instr:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == q:
+                instr = False
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c in "\"'":
+            instr = True
+            q = c
+            i += 1
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _java_prune_dead(text: str) -> str:
+    """Recursively drop unreachable statements inside every {} block.
+
+    `_java_dead_cut_pos` only sees method-top-level statements; merged
+    exception handlers (e.g. `catch (Exception e) { WHEN A ... throw;
+    WHEN B ... stmts }`) leave dead statements inside nested blocks that
+    javac rejects with 无法访问的语句. Switch bodies are exempt: `case`/`default`
+    labels keep following statements reachable.
+    """
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(text[i:j])
+            i = j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(text[i:j])
+            i = j
+            continue
+        if c in "\"'":
+            q = c
+            j = i + 1
+            esc = False
+            while j < n:
+                ch = text[j]
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == q:
+                    break
+                j += 1
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        if c == "{":
+            end = _java_block_end(text, i)
+            if end < 0:
+                out.append(text[i:])
+                return "".join(out)
+            inner = _java_prune_dead(text[i + 1:end])
+            if _java_prev_word(text, i) != "switch":
+                inner = _java_dead_cut_text(inner)
+            out.append("{" + inner + "}")
+            i = end + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+_SV_PARSE_MAP = {
+    "Double.parseDouble": "_toDouble",
+    "Long.parseLong": "_toLong",
+    "Integer.parseInt": "_toInteger",
+}
+
+
+def _rewrite_sv_parse_calls(line: str) -> str:
+    """`X.parseXxx(String.valueOf(e))` → `_toXxx(e)`。
+
+    上流で `String.valueOf(null)`="null" が紛れ込むと parse が
+    NumberFormatException で落ちる（#144 batch8m: fncGetBondYjlx）。
+    `_toXxx` helper は "null"/空文字を 0 に丸める。文字列リテラル内は触らない。
+    """
+    out = []
+    i = 0
+    n = len(line)
+    while i < n:
+        m = None
+        for fn in _SV_PARSE_MAP:
+            j = line.find(fn + "(String.valueOf(", i)
+            if j >= 0 and (m is None or j < m[0]):
+                m = (j, fn)
+        if m is None:
+            out.append(line[i:])
+            break
+        start, fn = m
+        # 文字列リテラル内の出現は触らない（"Double.parseDouble(...)" 等）
+        _in_str = False
+        _esc = False
+        _in_chr = False
+        for _k in range(start):
+            _ch = line[_k]
+            if _in_str:
+                if _esc:
+                    _esc = False
+                elif _ch == "\\":
+                    _esc = True
+                elif _ch == '"':
+                    _in_str = False
+            elif _in_chr:
+                if _esc:
+                    _esc = False
+                elif _ch == "\\":
+                    _esc = True
+                elif _ch == "'":
+                    _in_chr = False
+            elif _ch == '"':
+                _in_str = True
+            elif _ch == "'":
+                _in_chr = True
+        if _in_str:
+            _skip = start + len(fn) + len("(String.valueOf(")
+            out.append(line[i:_skip])
+            i = _skip
+            continue
+        lp = line.index("(", start + len(fn))
+        # 外側呼出の対応閉じ括弧を走査（文字列リテラル考慮）
+        depth = 0
+        j = lp
+        in_str = False
+        esc = False
+        while j < n:
+            ch = line[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if j >= n:
+            out.append(line[i:])
+            break
+        inner = line[lp + 1:j].strip()
+        sv = "String.valueOf("
+        if inner.startswith(sv) and inner.endswith(")") and len(inner) > len(sv):
+            expr = inner[len(sv):-1]
+            # 再帰的にネストも処理（String.valueOf(String.valueOf(x)) 等）
+            expr = _rewrite_sv_parse_calls(expr)
+            out.append(line[i:start])
+            # R3: `_toX` は R1-P5 以降 null を返し得る。この rewrite の対象は
+            # 数値 coercion（算術・比較・代入）で、NULL→0 が本来の意味論
+            # （helper が 0 を返していた時代と同じ）。requireNonNullElse で
+            # null→0 に固定し、算術コンテキストの NPE を防ぐ。
+            _helper = _SV_PARSE_MAP[fn]
+            _zero = {"_toDouble": "0.0d", "_toLong": "0L", "_toInteger": "0"}[_helper]
+            out.append(f"java.util.Objects.requireNonNullElse({_helper}({expr}), {_zero})")
+            i = j + 1
+        else:
+            out.append(line[i:j + 1])
+            i = j + 1
+    return "".join(out)
+
+
 def _format_comment_for_java(comment) -> str:
     """Format a SQL CommentInfo as a Java comment line."""
     text = comment.text
@@ -13581,17 +19655,59 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                 default_val = proc.local_var_defaults.get(var_name, _default_for_type(var_type))
                 if var_type.startswith("AtomicReference<"):
                     inner = proc.local_var_defaults.get(var_name)
-                    if inner and "String" in var_type and not inner.startswith('"') and inner != "null":
-                        inner = f"String.valueOf({inner})"
-                    default_val = f"new AtomicReference<>({inner})" if inner else _default_for_type(var_type)
+                    _m_ar_t = re.match(r'^AtomicReference<(.+)>$', var_type)
+                    _inner_t = (_m_ar_t.group(1).strip() if _m_ar_t else "")
+                    if inner and "TODO: implement" in inner:
+                        # TODO-stub 类型保真（#144 batch4c）：菱形推断需要
+                        # 内层类型的空值，裸 null / String.valueOf(null) 都会失败
+                        inner = _todo_stub_typed(inner, _inner_t)
+                        default_val = f"new AtomicReference<>({inner})"
+                    else:
+                        if inner and _inner_type_is_string(_inner_t) and not inner.startswith('"') and inner != "null":
+                            inner = f"String.valueOf({inner})"
+                        # 修复（#verify16）：内层类型与默认值不一致时强转
+                        # （实测 AtomicReference<Long> vFlag = new AR<>("") —— 泛型推断失败）
+                        if inner and inner != "null":
+                            if _inner_t and not _inner_type_is_string(_inner_t) and (inner.startswith('"') or inner == "''" or inner == '""'):
+                                inner = _default_for_type(_inner_t)
+                            # #144: coerce non-literal defaults too — e.g. a NUMBER
+                            # var promoted to AtomicReference<Long> kept
+                            # `BigDecimal.valueOf(0)` and broke diamond inference.
+                            elif (_inner_t and _inner_t not in ("String", "Object")
+                                  and re.fullmatch(r'-?\d+(\.\d+)?[fFdD]?', inner)):
+                                inner = _typed_numeric_literal(inner, _inner_t)
+                            elif (_inner_t and inner != _default_for_type(_inner_t)
+                                  and not re.fullmatch(r'-?\d+(\.\d+)?[fFdDlL]?', inner)):
+                                _src_guess = ("java.math.BigDecimal" if "BigDecimal" in inner
+                                              else "Long" if "Long.valueOf" in inner or re.search(r'\d+L\b', inner)
+                                              else "Integer" if "Integer.valueOf" in inner
+                                              else "Object")
+                                _coerced = _coerce_type(inner, _src_guess, _inner_t)
+                                if _coerced != inner:
+                                    inner = _coerced
+                        default_val = f"new AtomicReference<>({inner})" if inner else _default_for_type(var_type)
                 elif var_name in proc.local_var_defaults and _is_numeric_default(default_val, var_type):
                     default_val = _wrap_default_for_type(default_val, var_type)
+                elif var_name in proc.local_var_defaults and ".get(" in default_val:
+                    # #144 batch5: Map.get() 返回 Object —— 声明初始化按目标
+                    # 类型显式转换（String.valueOf / 数值解析三元），否则
+                    # Object→String/Long/BigDecimal 编译错。
+                    _co = _coerce_type(default_val, "Object", var_type)
+                    if _co != default_val:
+                        default_val = _co
                 # Fix: empty string literal '' assigned to numeric type (e.g. BigDecimal)
                 # is invalid Java. Replace with the type's appropriate default.
                 if default_val in ('""', "''") and var_type not in ("String", "Object", "Map<String, Object>"):
                     default_val = _default_for_type(var_type)
                 if var_type.startswith("java.util.List") and default_val in ('"{}"', "'{}'"):
                     default_val = _default_for_type(var_type)
+                # TODO-stub 类型保真（#144 batch4c）：Map/List 声明目标的
+                # 未解析函数 stub 渲染为对应空容器而非裸 null
+                if (not var_type.startswith("AtomicReference")
+                        and "TODO: implement" in default_val
+                        and ("Map<" in var_type or "List<" in var_type
+                             or var_type.startswith(("Map", "List", "java.util.Map", "java.util.List")))):
+                    default_val = _todo_stub_typed(default_val, var_type)
                 if DEBUG_MODE:
                     src_path = proc._source_path or proc.source_file
                     decl_line = proc.local_var_source_lines.get(var_name, 0)
@@ -13611,7 +19727,11 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
             top_level_insert_idx = len(body_lines)
 
         for p in out_params:
-            body_lines.append(f"{p.java_name}.set(null);")
+            # R2-P1 (gh_comment 4733650510): pure OUT params start undefined
+            # in PL/SQL → clear the carrier; INOUT inherits the caller's
+            # value → keep it (clearing would wipe the input).
+            if p.mode and p.mode.upper() == "OUT":
+                body_lines.append(f"{p.java_name}.set(null);")
 
         logic_text = " ".join(proc.java_logic_lines)
 
@@ -13760,6 +19880,32 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
         handlers = exception_block.get("handlers", [])
         body_lines = _wrap_try_catch(body_lines, handlers, proc, all_packages)
 
+    # Issue #144 batch1a: try/兄弟块形态在 wrap 后才成型，跨块声明提升在此做
+    body_lines = _hoist_cross_block_lines(body_lines)
+
+    # Issue #144 batch4b: exception-handler statements are emitted by
+    # _wrap_try_catch during generation — AFTER _promote_out_local_vars already
+    # patched proc.java_logic_lines — so promoted carriers inside handler calls
+    # never received the position-aware .get()/carrier rewrite. Re-run the
+    # patch over the final body; it is idempotent for already-patched lines.
+    _ar_locals = [(vn, vt) for vn, vt in proc.local_vars.items()
+                  if "AtomicReference<" in str(vt)]
+    for _avn, _avt in _ar_locals:
+        _m_ar = re.match(r'^AtomicReference<(.+)>$', str(_avt).strip())
+        _inner = _m_ar.group(1) if _m_ar else ""
+        _rep: list = []
+        for _line in body_lines:
+            _line = _wrap_ar_local_assign(_line, snake_to_camel(_avn), str(_avt))
+            _rep.extend(_patch_promoted_var_reads(
+                _line, snake_to_camel(_avn),
+                string_inner=_inner_type_is_string(_inner),
+                proc=proc, all_packages=all_packages))
+        body_lines = _rep
+
+    # R1-P4: expression-position OUT calls recorded temp-carrier plans during
+    # _expr_to_java; splice declarations/write-backs around their call lines.
+    body_lines = _flush_pending_expr_out_args(proc, body_lines)
+
     body_lines = hoisted_decls + body_lines
 
     for line in body_lines:
@@ -13782,6 +19928,11 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
 
     body_lines = [line.replace("mapper.", f"{mapper_name}.") for line in body_lines]
 
+    # R2-P5: `Klass.valueOf(<nullable helper>)` の種別不一致を `_toX` に
+    # 修正 —— 昇格変数を持たない proc の行も対象にするため、ここで
+    # 全行に適用する（`_patch_promoted_var_reads` 経由では届かない）。
+    body_lines = [_fix_helper_valueof_line(line) for line in body_lines]
+
     # Strip REFCURSOR OUT args from mapper calls (removed from method params)
     refcursor_out_java_names = {p.java_name for p in proc.parameters if p.is_out and p.is_refcursor}
     if refcursor_out_java_names:
@@ -13794,7 +19945,14 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
         body_lines = cleaned_lines
 
     if ret_type != "void":
-        _ret_default = "0" if ret_type in ("Integer", "int", "Long", "long", "Short", "Byte") else "null"
+        # #144 batch5: 裸 `return;` 兜底按返回类型给字面量 —— `return 0;`
+        # 对 Long 是 int→Long 编译错；引用类型保持 null 零扰动。
+        _ret_default = ("0L" if ret_type in ("Long", "long") else
+                        "0" if ret_type in ("Integer", "int", "Short", "short", "Byte", "byte") else
+                        "0.0d" if ret_type in ("Double", "double") else
+                        "0.0f" if ret_type in ("Float", "float") else
+                        "false" if ret_type in ("Boolean", "boolean") else
+                        "java.math.BigDecimal.ZERO" if "BigDecimal" in ret_type else "null")
         body_lines = [line.replace("return;", f"return {_ret_default};") if line.strip() == "return;" else line for line in body_lines]
 
     body_lines = [line.replace("String.valueOf(null)", '""') for line in body_lines]
@@ -13895,12 +20053,29 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                 if _only_comments_after and _if_else_all_branches_return(body_lines, _last_close_at_0):
                     _all_paths_return = True
         if not _all_paths_return:
+            # Statement-level net: if the LAST top-level statement provably
+            # cannot complete normally (e.g. try{...return}catch{return}),
+            # every path already exits — no epilogue return needed. This also
+            # covers try/finally shapes the heuristics above miss.
+            _body_text = "\n".join(body_lines)
+            _top = _java_top_stmts(_body_text)
+            if _top and not _java_stmt_may_fall(
+                    _body_text[_top[-1][0]:_top[-1][1]]):
+                _all_paths_return = True
+        if not _all_paths_return:
             _default_ret = f"return {_type_default(ret_type)};"
+            # Only skip when the body's LAST meaningful line is already this
+            # exact return — a same-text `return false;` inside an earlier
+            # branch (e.g. `IF p_o_succeed <> '0' THEN RETURN FALSE`) must not
+            # suppress the epilogue return, or the method can fall off its end
+            # (javac 缺少返回语句).
             _already_has = False
-            for _bl in body_lines:
-                if _bl.strip() == _default_ret:
-                    _already_has = True
-                    break
+            for _bl in reversed(body_lines):
+                _bs = _bl.strip()
+                if not _bs or _bs.startswith("//"):
+                    continue
+                _already_has = (_bs == _default_ret)
+                break
             if not _already_has:
                 body_lines.append(_default_ret)
 
@@ -13959,6 +20134,34 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                             body_lines = body_lines[:i + 1] + _kept
                     _try_start = -1
                     break
+
+    # #144 batch8m: `X.parseXxx(String.valueOf(e))` → `_toXxx(e)` ——
+    # 上流で String.valueOf(null)="null" が紛れ込むと NumberFormatException
+    # で落ちる（fncGetBondYjlx）。helper は "null"/空を 0 に丸める。
+    body_lines = [_rewrite_sv_parse_calls(l) for l in body_lines]
+
+    # #144 batch5f: statement-level unreachable cut — the line/brace heuristics
+    # above miss nested if/else shapes (e.g. DepositUtil get_section_day_count
+    # where every branch returns but the epilogue `return "";` was still
+    # appended → javac 无法访问的语句). Cut at the first provably-dead
+    # top-level statement; conservative analyzer only fires on explicit
+    # return/throw and if/else where BOTH branches cannot fall through.
+    _dead_pos = _java_dead_cut_pos("\n".join(body_lines))
+    if _dead_pos is not None:
+        _dead_line = "\n".join(body_lines)[:_dead_pos].count("\n")
+        _kept_tail = [l for l in body_lines[_dead_line:]
+                      if not l.strip() or l.strip().startswith("//")]
+        body_lines = body_lines[:_dead_line] + _kept_tail
+
+    # #144 batch5i: same cut inside nested {} blocks — merged exception
+    # handlers leave unreachable statements inside catch/if/loop bodies
+    # (e.g. InstXmlManage insertMoveData catch: UNIQUE_VIOLATION branch
+    # throws, then OTHERS branch statements are dead → javac
+    # 无法访问的语句). Switch bodies are exempt (case labels keep
+    # following statements reachable).
+    _pruned_body = _java_prune_dead("\n".join(body_lines))
+    if _pruned_body != "\n".join(body_lines):
+        body_lines = _pruned_body.split("\n")
 
     has_complex_issues, _failed_checks = _has_compilation_issues(body_lines, out_params, proc)
 
@@ -14229,7 +20432,8 @@ def _generate_stub_body(proc: ProcedureInfo, out_params: list) -> list:
     for _sr in _stub_reasons:
         lines.append(f"//   Reason: {_sr}")
     for p in out_params:
-        lines.append(f"{p.java_name}.set(null);")
+        if p.mode and p.mode.upper() == "OUT":
+            lines.append(f"{p.java_name}.set(null);")
     if proc.is_function:
         ret_type = sql_type_to_java(proc.return_type) if proc.return_type else "Object"
         lines.append(f"return {_type_default(ret_type)};")
@@ -14300,7 +20504,7 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
     test_methods = []
     seen_method_names: dict = {}
     for proc in pkg.procedures:
-        tests = _build_test_methods(proc, mapper_name, service_injections, svc_method_param_counts, pkg)
+        tests = _build_test_methods(proc, mapper_name, service_injections, svc_method_param_counts, pkg, all_packages)
         for i, test_code in enumerate(tests):
             lines_of_code = test_code.strip().split("\n")
             method_line = next((l for l in lines_of_code if "void test_" in l), None)
@@ -14375,13 +20579,29 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
     4. Fallback to the generic placeholder generator.
     """
     jn = param.java_name
-    # 1. Validation literal sampling
+    # 1. Validation literal sampling — 首个在函数体中与该参做相等性比较的
+    # 字面量（#144 batch7：补 Objects.equals/.equals 形态，原仅覆盖
+    # Arrays.asList.contains；CASE/三元枚举守卫同样需要域内取值）。
+    _esc_jn = re.escape(jn)
+    # #144 batch7 续：`"string" in java_type.lower()` 会把
+    # `Map<String, Object>` 误判为 String（demo MapperParamTest 族）——
+    # 按去泛型后的基类型精确判定。
+    _jt_base = param.java_type.split("<", 1)[0].strip()
+    _is_str_param = _jt_base in ("String", "Object", "java.lang.String")
     for line in proc.java_logic_lines:
-        m = re.search(r'Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*' + re.escape(jn) + r'\s*\)', line)
+        m = re.search(r'Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*(?:String\.valueOf\(\s*)?' + _esc_jn + r'\s*\)?\s*\)', line)
         if m:
             lits = re.findall(r'"([^"]*)"', m.group(1))
-            if lits:
+            if lits and _is_str_param:
                 return f'"{lits[0]}"'
+        _bjn = r'\b' + _esc_jn
+        _eq = (re.search(r'Objects\.equals\(\s*' + _bjn + r'\s*,\s*"([^"]+)"\s*\)', line)
+               or re.search(r'Objects\.equals\(\s*"([^"]+)"\s*,\s*' + _bjn + r'\s*\)', line)
+               or re.search(r'String\.valueOf\(\s*' + _bjn + r'\s*\)\.equals\(\s*"([^"]+)"\s*\)', line)
+               or re.search(_bjn + r'\.equals\(\s*"([^"]+)"\s*\)', line)
+               or re.search(r'"([^"]+)"\.equals\(\s*' + _bjn + r'\s*\)', line))
+        if _eq and _is_str_param:
+            return f'"{_eq.group(1)}"'
     # 2. Date-prefix usage: `to_date(x || '-01')` appears in declaration
     # defaults (local_var_defaults) or arithmetic lines. Scan the whole pkg:
     # a param may be validated inside a cross-called method (verifyFingerprint
@@ -14394,15 +20614,57 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
     for line in _date_ctx_lines:
         if re.search(re.escape(jn) + r'\s*\+\s*"-0[1-9]"', line) or re.search(re.escape(jn) + r"\s*\|\|\s*'-0[1-9]'", line):
             return '"2024-01"'
+    # 2.5 String 参数的日期形态由消费方式决定（#144 batch7）：
+    #     Date.valueOf/Timestamp.valueOf 需要 ISO；_parseDate/to_date 的
+    #     格式串决定 YYYYMMDD 紧凑还是带分隔符。名字启发（*date*→
+    #     "20240101"）对 valueOf 消费者是 NumberFormatException/IAE 之源
+    #     （demo sp_goto_skip_logic 的 pBizDate 族）。
+    if _is_str_param:
+        _esc_jn = re.escape(jn)
+        _date_body = "\n".join(list(proc.java_logic_lines) + list(proc.local_var_defaults.values()))
+        # #144 batch7 续：String 参被数值化消费（Double.parseDouble /
+        # Long.parseLong / _toLong / BigDecimal.valueOf 等）时，
+        # "test_pX" 占位必抛 NumberFormatException —— 给可解析字面量
+        # （RptAddedFuncStandstill pICostValue 族）。实参必须是直接参数
+        # （可经 String.valueOf 包裹）—— `[^;\n]*` 跨度会把
+        # `Long.parseLong(_substr(...pIStartDate...))` 的 substr 内层参
+        # 误判为数值消费（DepositUtil pIStartDate 族）。
+        _num_arg = (r'\(\s*(?:String\.valueOf\(\s*)?' + _esc_jn
+                    + r'\b[^()]*\)*\s*\)')
+        if re.search(
+                r'(?:Double|Long|Integer|Float|Short|Byte)\.(?:parse\w+|valueOf)'
+                + _num_arg
+                + r'|_to(?:Long|Integer|Double|Float|BigDecimal)'
+                + _num_arg
+                + r'|new\s+java\.math\.BigDecimal'
+                + _num_arg
+                + r'|(?:java\.math\.)?BigDecimal\.valueOf'
+                + _num_arg, _date_body):
+            # "20240101" 同时满足数值解析（long/double/BigDecimal）与
+            # yyyymmdd 日期形态，且长度足够 substr(len-2) 类消费
+            # （"1" 会让 `_substr(s,1,len-2)` 越界 —— RptAddedFunc 族）。
+            return '"20240101"'
+        if re.search(r'Timestamp\.valueOf\([^;\n]*\b' + _esc_jn + r'\b', _date_body):
+            return '"2024-01-01 00:00:00"'
+        if re.search(r'Date\.valueOf\([^;\n]*\b' + _esc_jn + r'\b', _date_body):
+            return '"2024-01-01"'
+        _pd = re.search(r'_parseDate\(\s*"([^"]*)"\s*,[^;\n]*\b' + _esc_jn + r'\b', _date_body)
+        if _pd:
+            _fmt = _pd.group(1)
+            if "-" in _fmt:
+                return '"2024-01-01"'
+            if "/" in _fmt:
+                return '"2024/01/01"'
+            return '"20240101"'
     # 3. DEFAULT value
     if param.default_value:
         dv = str(param.default_value).strip()
         if dv and dv.lower() != "null":
             if (dv.startswith("'") and dv.endswith("'")) or (dv.startswith('"') and dv.endswith('"')):
                 inner = dv[1:-1]
-                if inner.isdigit() and "string" not in param.java_type.lower():
+                if inner.isdigit() and not _is_str_param:
                     return inner
-                if "string" in param.java_type.lower():
+                if _is_str_param:
                     return f'"{inner}"'
                 # M2 (#114 review): a quoted default on a non-String param (e.g.
                 # `p_start date default '2024-01-01'`) must not produce a bare
@@ -14415,13 +20677,28 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
                     return f"new java.math.BigDecimal(\"{dv}\")"
                 if "string" in lower_jt:
                     return f'"{dv}"'
-                return dv
+                # #144 batch6: a bare numeric literal only compiles where the
+                # target accepts it (int/Integer, or widening to double/float).
+                # Boxed Long/Double/Float and non-numeric types need a typed
+                # rendering — `Long p = 0;` fails testCompile.
+                _jt = param.java_type
+                _is_int_lit = "." not in dv
+                if _jt in ("Long", "long"):
+                    return dv + "L" if _is_int_lit else _default_test_value(_jt, jn, pkg=pkg)
+                if _jt in ("Integer", "int", "Short", "short", "Byte", "byte"):
+                    return dv if _is_int_lit else _default_test_value(_jt, jn, pkg=pkg)
+                if _jt in ("Double", "double"):
+                    return (dv if not _is_int_lit else dv + ".0") + "d"
+                if _jt in ("Float", "float"):
+                    return (dv if not _is_int_lit else dv + ".0") + "f"
+                return _default_test_value(_jt, jn, pkg=pkg)
     # 4. Fallback
     return _default_test_value(param.java_type, jn, pkg=pkg)
 
 
 def _build_test_methods(proc: ProcedureInfo, mapper_name: str, service_injections: dict,
-                         svc_method_param_counts: dict, pkg: PackageInfo) -> list:
+                         svc_method_param_counts: dict, pkg: PackageInfo,
+                         all_packages: Optional[dict] = None) -> list:
     method_name = java_method_name(proc.proc_name)
     results = []
 
@@ -14464,9 +20741,9 @@ def _build_test_methods(proc: ProcedureInfo, mapper_name: str, service_injection
 
     if has_raise:
         results.append(_build_error_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg))
-        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params))
+        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params, all_packages))
     else:
-        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params))
+        results.append(_build_success_test(proc, mapper_name, param_values, out_decls, args_str, service_injections, svc_method_param_counts, pkg, out_params, all_packages))
 
     return results
 
@@ -14526,12 +20803,160 @@ def _default_test_value(java_type: str, param_name: str, pkg=None) -> str:
                 return f"new {svc_class}Service.{java_type}()"
     if "string" in lower or lower == "object":
         if "date" in name_lower:
-            return "\"2024-01-01\""
+            # #144 batch7: Oracle VARCHAR2 日期参数语料惯例为 YYYYMMDD——
+            # 过程体普遍 substr(x,5,2)/to_date(x,'YYYYMMDD')，ISO 形态
+            # "2024-01-01" 会让 substr(5,2)="-0"/parseLong 崩溃。
+            return "\"20240101\""
         if any(kw in name_lower for kw in ("list", "ids", "task_list", "id_list", "values")):
             return "\"1,2,3\""
-        if any(kw in name_lower for kw in ("flag", "amount", "seqno", "interfaceseq", "operflag", "stepno", "count", "quantity", "qty", "price", "total")):
+        if any(kw in name_lower for kw in ("flag", "amount", "seq", "interfaceseq", "operflag", "stepno", "count", "quantity", "qty", "price", "total", "num", "type", "kind", "status", "freq", "mode")):
             return "\"1\""
     return f"\"test_{param_name}\""
+
+
+def _split_top_commas(s: str) -> list:
+    """Split a SQL fragment on top-level commas (paren/quote aware)."""
+    parts, depth, cur, in_q = [], 0, [], False  # type: ignore[var-annotated]
+    for ch in s:
+        if ch == "'":
+            in_q = not in_q
+        if not in_q:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+            elif ch == ',' and depth == 0:
+                parts.append(''.join(cur).strip())
+                cur = []
+                continue
+        cur.append(ch)
+    if cur:
+        parts.append(''.join(cur).strip())
+    return parts
+
+
+def _param_insert_col_types(proc: ProcedureInfo, schema_map: dict) -> dict:
+    """Map lowercased param name -> SQL column type for params bound
+    positionally in INSERT/UPDATE column lists, so IT arg values can
+    respect the target column's type/width (#144 batch8)."""
+    out: dict = {}
+
+    def _bind(col: str, expr: str, tbl_l: dict):
+        ctype = tbl_l.get(col)
+        if not ctype:
+            return
+        # Bare PL/SQL var in VALUES (e.g. `IN_LEVEL`) — no bind prefix.
+        _bare = re.fullmatch(r'\s*([A-Za-z_]\w*)\s*', expr)
+        if _bare and _bare.group(1).lower() not in ('null', 'true', 'false'):
+            name = _bare.group(1).lower()
+            prev = out.get(name)
+            if prev is None or _sql_type_rank(ctype) > _sql_type_rank(prev):
+                out[name] = ctype
+            return
+        for pm in re.finditer(r'#\{\s*(\w+)|\$\{\s*(\w+)|(?<!:):(\w+)', expr):
+            name = next(g for g in pm.groups() if g).lower()
+            prev = out.get(name)
+            if prev is None or _sql_type_rank(ctype) > _sql_type_rank(prev):
+                out[name] = ctype
+
+    for dml in proc.dml_statements:
+        raw = (getattr(dml, 'raw_sql_for_params', '') or getattr(dml, 'sql_text', '') or '').strip()
+        if not raw:
+            continue
+        m = re.match(r'(?is)insert\s+into\s+(\w+)\s*\(([^)]*)\)\s*values\s*\((.*)\)\s*;?\s*$', raw)
+        if m:
+            tbl = m.group(1).lower()
+            cols = [c.strip().strip('"').lower() for c in m.group(2).split(',')]
+            vals = _split_top_commas(m.group(3))
+            tbl_map = schema_map.get(tbl) or schema_map.get(tbl.upper()) or {}
+            tbl_l = {str(k).lower(): v for k, v in tbl_map.items()}
+            for i, col in enumerate(cols):
+                if i < len(vals):
+                    _bind(col, vals[i], tbl_l)
+            continue
+        # INSERT INTO t (cols) SELECT e1, e2, ... — select list maps positionally
+        m_is = re.match(r'(?is)insert\s+into\s+(\w+)\s*\(([^)]*)\)\s*select\s+(.*)', raw)
+        if m_is:
+            tbl = m_is.group(1).lower()
+            cols = [c.strip().strip('"').lower() for c in m_is.group(2).split(',')]
+            sel = m_is.group(3)
+            depth, cut = 0, len(sel)
+            i2 = 0
+            while i2 < len(sel):
+                ch = sel[i2]
+                if ch == "'":
+                    jj = sel.find("'", i2 + 1)
+                    i2 = len(sel) if jj < 0 else jj + 1
+                    continue
+                if ch == '(':
+                    depth += 1
+                elif ch == ')':
+                    depth -= 1
+                elif depth == 0 and sel[i2:i2 + 5].lower() == ' from':
+                    cut = i2
+                    break
+                i2 += 1
+            svals = _split_top_commas(sel[:cut])
+            tbl_map = schema_map.get(tbl) or schema_map.get(tbl.upper()) or {}
+            tbl_l = {str(k).lower(): v for k, v in tbl_map.items()}
+            for i, col in enumerate(cols):
+                if i < len(svals):
+                    _bind(col, svals[i], tbl_l)
+            continue
+        # UPDATE t SET col = #{p} ... — same width/type constraints apply
+        m_upd = re.match(r'(?is)update\s+(\w+)\s+set\s+(.*?)(?:\s+where\b.*)?$', raw)
+        if m_upd:
+            tbl = m_upd.group(1).lower()
+            tbl_map = schema_map.get(tbl) or schema_map.get(tbl.upper()) or {}
+            tbl_l = {str(k).lower(): v for k, v in tbl_map.items()}
+            for am in re.finditer(
+                    r'([a-zA-Z_]\w*)\s*=\s*(#\{\s*\w+[^}]*\}|\$\{\s*\w+[^}]*\}|:\w+)',
+                    m_upd.group(2)):
+                _bind(am.group(1).lower(), am.group(2), tbl_l)
+    return out
+
+
+def _sql_type_rank(t: str) -> int:
+    """Precedence for a param bound to multiple columns: numeric > temporal >
+    other. A digit literal is safe for every type; 'test_x' is not (#144 batch8)."""
+    tl = (t or "").lower()
+    if re.search(r'\b(bigint|int|integer|numeric|decimal|number|double|float|real|serial)\b', tl):
+        return 2
+    if re.search(r'date|time|interval|timestamp', tl):
+        return 1
+    return 0
+
+
+def _param_compared_col_types(dml_statements, pname: str, col_type_map: dict) -> set:
+    """Collect declared column types that `pname` is compared against in the
+    given DML texts, so String IT args can be coerced to a parseable literal
+    when the target column is numeric/date (#144 batch8)."""
+    _out: set = set()
+    if not pname:
+        return _out
+    _pn = re.escape(pname)
+    # 参数引用有三种形态：#{pX}/${pX}（mybatis）与裸 p_x
+    # （游标/动态 SQL 片段未走参数转换，#144 batch8u）。
+    _pnref = (r'(?:#\{\s*' + _pn + r'\b[^}]*\}?|\$\{' + _pn +
+              r'\b[^}]*\}?|\b' + _pn + r'\b)')
+    for _dml in dml_statements:
+        _st = _dml.sql_text or ''
+        if not _st:
+            continue
+        for _cm in re.finditer(
+                r'([a-zA-Z_]\w*)\s*(?:=|<>|!=|<=|>=|<|>|like)\s*'
+                + _pnref, _st, re.I):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+        for _cm in re.finditer(
+                _pnref + r'\s*(?:=|<>|!=|<=|>=|<|>)\s*([a-zA-Z_]\w*)', _st, re.I):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+        for _cm in re.finditer(
+                r'([a-zA-Z_]\w*)\s+between\s+' + _pnref, _st, re.I | re.S):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+        for _cm in re.finditer(
+                _pnref + r'\s+(?:and|or)\s+([a-zA-Z_]\w*)', _st, re.I | re.S):
+            _out.update(col_type_map.get(_cm.group(1).lower(), ()))
+    return _out
 
 
 def _collect_dollar_interpolation_params(proc: ProcedureInfo) -> set:
@@ -14586,11 +21011,66 @@ def _has_unchecked_null_size(proc: ProcedureInfo) -> bool:
     return False
 
 
+_PRIM_MATCHER = {"long": "anyLong()", "Long": "anyLong()", "int": "anyInt()",
+                 "Integer": "anyInt()", "double": "anyDouble()", "Double": "anyDouble()",
+                 "float": "anyFloat()", "Float": "anyFloat()", "boolean": "anyBoolean()",
+                 "Boolean": "anyBoolean()"}
+
+
+def _service_call_stub_lines(proc: ProcedureInfo, pkg: PackageInfo,
+                             service_injections: dict, all_packages: dict) -> list:
+    """为成功路径测试补跨服务 @Mock 的桩（#144 batch7）。
+
+    Mockito 默认应答对引用类型返回 null——`return otherService.f(...)`
+    形态的方法（Bigfund.fncComGetday→utilrateService）会把 null 传给
+    assertNotNull。按被调函数签名补 `when(svc.f(any...)).thenReturn(默认)`。
+    仅处理可唯一解析的 FUNCTION；重载/不可解析/自身包调用跳过。
+    """
+    if not all_packages or not proc.service_calls:
+        return []
+    out = []
+    seen = set()
+    for call in proc.service_calls:
+        svc_var = call.service_name
+        if not svc_var or svc_var not in service_injections:
+            continue
+        if not call.package_name or call.package_name == pkg.package_name:
+            continue
+        dep_name = _find_registered_pkg(call.package_name, all_packages)
+        if not dep_name or dep_name == pkg.package_name:
+            continue
+        target_pkg = all_packages.get(dep_name)
+        if target_pkg is None:
+            continue
+        cands = [p for p in target_pkg.procedures
+                 if java_method_name(p.proc_name) == call.method_name]
+        if len(cands) != 1 or not cands[0].is_function:
+            continue
+        tp = cands[0]
+        sig_params = [p for p in tp.parameters if not p.is_refcursor]
+        key = (svc_var, call.method_name, len(sig_params))
+        if key in seen:
+            continue
+        seen.add(key)
+        matchers = ", ".join(
+            "any()" if p.is_out else _PRIM_MATCHER.get(p.java_type, "any()")
+            for p in sig_params)
+        try:
+            ret_java = sql_type_to_java(tp.return_type)
+            ret_val = _default_test_value(ret_java, call.method_name, pkg=target_pkg)
+        except Exception:
+            continue
+        if not ret_val:
+            continue
+        out.append(f"        when({svc_var}.{call.method_name}({matchers})).thenReturn({ret_val});")
+    return out
+
+
 def _build_success_test(proc: ProcedureInfo, mapper_name: str,
                          param_values: list, out_decls: list,
                          args_str: str, service_injections: dict,
                          svc_method_param_counts: dict, pkg: PackageInfo,
-                         out_params: list = None) -> str:
+                         out_params: Optional[list] = None, all_packages: Optional[dict] = None) -> str:
     method_name = java_method_name(proc.proc_name)
     lines = []
     has_while = any("while (" in line or "while(" in line for line in proc.java_logic_lines)
@@ -14606,6 +21086,10 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
         lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock cannot terminate while loop\")")
     elif is_recursive:
         lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock cannot terminate recursive call\")")
+    # #144 batch7: ScalarSublink 谓词是显式不支持特性（PR #143）——命中即
+    # 抛 UnsupportedOperationException，成功路径测试无意义，禁用而非硬跑。
+    elif "_unsupportedScalarSublink(" in " ".join(proc.java_logic_lines):
+        lines.append("    @org.junit.jupiter.api.Disabled(\"auto-generated mock hits unsupported ScalarSublink predicate\")")
     lines.append("    @Test")
     lines.append(f"    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)")
     lines.append(f"    void test_{method_name}_success() {{")
@@ -14616,6 +21100,8 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
         lines.append(f"        {od}")
 
     _mock_all_mapper_methods(mapper_name, pkg, lines)
+    for _stub in _service_call_stub_lines(proc, pkg, service_injections, all_packages or {}):
+        lines.append(_stub)
 
     is_function = proc.is_function
     is_stubbed = (proc.name, len(proc.parameters)) in STUB_PROCEDURES
@@ -14624,10 +21110,17 @@ def _build_success_test(proc: ProcedureInfo, mapper_name: str,
     # #100: unhandled statement types (RETURN NEXT/QUERY etc.) produce a null-returning
     # stub — the generated test must not assert non-null against it.
     has_unhandled_stmt = any("unhandled PL/pgSQL statement type" in line for line in proc.java_logic_lines)
+    # #144 batch7: 返回值直接来自 `/* TODO: implement X */ null` 桩赋值的
+    # 变量（未实现包函数，如 DBE_XMLDOM.*）——null 是诚实结果，跳过断言。
+    _body_join = "\n".join(proc.java_logic_lines)
+    _todo_null_vars = set(re.findall(r'(\w+)\s*=\s*(?:\([^)]*\)\s*)?/\* TODO: implement[^\n]*?\*/\s*null', _body_join))
+    has_todo_null_return = bool(_todo_null_vars) and any(
+        re.search(r'\breturn\s+' + re.escape(_v) + r'\s*;', _l)
+        for _v in _todo_null_vars for _l in proc.java_logic_lines)
     if is_function:
         lines.append(f"        var result = service.{method_name}({args_str});")
-        if is_stubbed or has_empty_body or has_body_error or has_unhandled_stmt:
-            lines.append(f"        // Stub/empty/error/unhandled implementation — result may be null")
+        if is_stubbed or has_empty_body or has_body_error or has_unhandled_stmt or has_todo_null_return:
+            lines.append(f"        // Stub/empty/error/unhandled/TODO-null implementation — result may be null")
         else:
             lines.append(f"        assertNotNull(result);")
     else:
@@ -14819,6 +21312,116 @@ def _extract_mock_fields_from_sql(sql_text: str) -> dict:
     return fields if fields else {}
 
 
+def _collect_row_domain_literals(pkg: PackageInfo) -> dict:
+    """Map `_row.get("key")` 列名 → 函数体中与该列来源变量做相等比较的
+    首个字符串字面量（#144 batch7）。
+
+    生成代码形如 `vFlag = String.valueOf((_row.get("csbs_status") ...))`
+    随后 `Arrays.asList("1","3").contains(vFlag)` / `Objects.equals(vFlag,"9")`。
+    mock 行若给 "test"/时间戳占位值，枚举守卫全部落空 → 函数返回 null
+    （Oracle 语义合法但 assertNotNull 必挂）。按域内字面量填充可让守卫
+    走到业务分支。结果缓存在 pkg 上（每个 test method 都会调用）。
+    """
+    cached: Optional[dict] = getattr(pkg, "_fg_row_domain_literals", None)
+    if cached is not None:
+        return cached
+    var_key: dict = {}
+    lines: list = []
+    for _p in getattr(pkg, "procedures", []):
+        lines.extend(_p.java_logic_lines)
+    for line in lines:
+        for m in re.finditer(r'(\w+)\s*=[^;\n]*?\.get(?:OrDefault)?\(\s*"(\w+)"', line):
+            var_key.setdefault(m.group(1), m.group(2))
+    # 名字回退的列名宇宙：所有 `.get("col")` 键（含 `.set(...get("col"))`
+    # 形态——OUT 传参行读取不经 `var =` 赋值，var_key 覆盖不到）。
+    known_cols = set(re.findall(r'\.get(?:OrDefault)?\(\s*"(\w+)"', "\n".join(lines)))
+
+    def _col_candidates(var: str) -> list:
+        """var_key 未命中时按名字推断列名：camel→snake 后剥去 pI_/pO_/v_
+        等前缀 token（#144 batch7 续：守卫常落在跨进程 OUT 传入的形参上，
+        如 `Arrays.asList("0","5").contains(pIValueType)` 对应列
+        `value_type`）。"""
+        snake = re.sub(r'(?<!^)(?=[A-Z])', '_', var).lower()
+        toks = snake.split("_")
+        cands = []
+        for i in range(0, 3):
+            if toks and toks[0] in ("p", "v"):
+                toks = toks[1:]
+                if toks and toks[0] in ("i", "o"):
+                    toks = toks[1:]
+                cands.append("_".join(toks))
+            else:
+                break
+        if snake not in cands:
+            cands.insert(0, snake)
+        return [c for c in cands if c]
+
+    lits: dict = {}
+
+    def _add(var: str, lit: str):
+        key = var_key.get(var)
+        if not key:
+            for cand in _col_candidates(var):
+                if cand in known_cols:
+                    key = cand
+                    break
+        if key and key not in lits:
+            lits[key] = lit
+
+    for line in lines:
+        for m in re.finditer(r'Objects\.equals\(\s*(\w+)\s*,\s*"([^"]+)"\s*\)', line):
+            _add(m.group(1), m.group(2))
+        for m in re.finditer(r'Objects\.equals\(\s*"([^"]+)"\s*,\s*(\w+)\s*\)', line):
+            _add(m.group(2), m.group(1))
+        for m in re.finditer(r'String\.valueOf\(\s*(\w+)\s*\)\.equals\(\s*"([^"]+)"\s*\)', line):
+            _add(m.group(1), m.group(2))
+        for m in re.finditer(r'(\w+)\.equals\(\s*"([^"]+)"\s*\)', line):
+            _add(m.group(1), m.group(2))
+        for m in re.finditer(r'"([^"]+)"\.equals\(\s*(\w+)\s*\)', line):
+            _add(m.group(2), m.group(1))
+        for m in re.finditer(r'Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*(?:String\.valueOf\(\s*)?(\w+)\s*\)?\s*\)', line):
+            _fl = re.findall(r'"([^"]*)"', m.group(1))
+            if _fl:
+                _add(m.group(2), _fl[0])
+    setattr(pkg, "_fg_row_domain_literals", lits)
+    return lits
+
+
+def _collect_row_numeric_columns(pkg: PackageInfo) -> set:
+    """Map `_row.get("key")` 列名 → 需要数值型 mock 值的列集合
+    （#144 batch7）。
+
+    列值被 `Long.valueOf(v)`/`_toLong(v)`/`Long.parseLong(v)` 等数值化
+    上下文消费时，`_mock_value_for_column` 的名字启发（"time_date"→
+    时间戳字面量）会产生 NumberFormatException。此类列改填 "1"。
+    """
+    cached: Optional[set] = getattr(pkg, "_fg_row_numeric_columns", None)
+    if cached is not None:
+        return cached
+    var_key: dict = {}
+    lines: list = []
+    for _p in getattr(pkg, "procedures", []):
+        lines.extend(_p.java_logic_lines)
+    for line in lines:
+        for m in re.finditer(r'(\w+)\s*=[^;\n]*?\.get(?:OrDefault)?\(\s*"(\w+)"', line):
+            var_key.setdefault(m.group(1), m.group(2))
+    cols = set()
+    _num_use = re.compile(
+        r'(?:Long|Integer|Double|Float|Short|Byte)\.valueOf\(\s*(\w+)\s*\)'
+        r'|(?:Long|Integer|Double|Float)\.parse\w+\(\s*(\w+)\s*\)'
+        r'|_to(?:Long|Integer|BigDecimal|Double)\(\s*(\w+)\s*\)'
+        r'|new\s+java\.math\.BigDecimal\(\s*(\w+)\s*\)'
+        r'|java\.math\.BigDecimal\.valueOf\(\s*(\w+)\s*\)')
+    for line in lines:
+        for m in _num_use.finditer(line):
+            var = next((g for g in m.groups() if g), None)
+            key = var_key.get(var) if var else None
+            if key:
+                cols.add(key)
+    setattr(pkg, "_fg_row_numeric_columns", cols)
+    return cols
+
+
 def _mock_value_for_column(col_name: str) -> str:
     n = col_name.lower()
     if n.endswith("_id") or n == "id":
@@ -14978,7 +21581,9 @@ def _collect_count_usage(pkg: PackageInfo) -> dict:
     for _p in pkg.procedures:
         lines = _p.java_logic_lines
         for i, line in enumerate(lines):
-            m = re.search(r'(\w+)\s*=\s*(?:this\.)?[\w]*[Mm]apper\.(\w+)\s*\(', line)
+            # #144 batch5f: 实参可能被 _toInteger(...) 等转换 helper 包裹，
+            # 放宽为「= 之后到 Mapper.call( 之间允许任意前缀表达式」。
+            m = re.search(r'(\w+)\s*=\s*[^;\n]*?[Mm]apper\.(\w+)\s*\(', line)
             if not m:
                 continue
             var, method_id = m.group(1), m.group(2)
@@ -15012,16 +21617,25 @@ def _mock_all_mapper_methods(mapper_name: str, pkg: PackageInfo, lines: list, er
                     _seen_keys.add(_k)
                     _extra_keys.append(_k)
 
+    _row_lits = _collect_row_domain_literals(pkg)
+    _row_num_cols = _collect_row_numeric_columns(pkg)
+
     def _tmpl_value(k):
         c = _key_cast.get(k)
         if c and "Map" in c:
             return "new java.util.HashMap<String,Object>()"
+        if c and ("Timestamp" in c or "Date" in c):
+            if "Timestamp" in c:
+                return "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")"
+            return "java.sql.Date.valueOf(\"2024-01-01\")"
+        # #144 batch7: 域内字面量优先（枚举/状态守卫需要命中分支）；
+        # 仅 String/无 cast 列适用——Number/Map cast 列放字符串会 CCE。
+        if c in (None, "String") and k in _row_lits:
+            return f'"{_row_lits[k]}"'
+        if c in (None, "String") and k in _row_num_cols:
+            return '"1"'
         if c == "String":
             return "\"1\""
-        if c and "Timestamp" in c:
-            return "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")"
-        if c and "Date" in c:
-            return "java.sql.Date.valueOf(\"2024-01-01\")"
         return _mock_value_for_column(k)
 
     _tmpl_puts = " ".join(f'_rowTmpl.put("{_escape_java_string(k)}", {_tmpl_value(k)});' for k in _extra_keys)
@@ -15937,7 +22551,9 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
     for seq in sorted(sequences_needed):
         lines.append(f'DROP SEQUENCE IF EXISTS {seq} CASCADE;')
     for seq in sorted(sequences_needed):
-        lines.append(f'CREATE SEQUENCE IF NOT EXISTS {seq} START WITH 1 INCREMENT BY 1;')
+        # openGauss 不支持 CREATE SEQUENCE IF NOT EXISTS（语法错误）；
+        # 前置 DROP SEQUENCE IF EXISTS 已保证幂等。
+        lines.append(f'CREATE SEQUENCE {seq} START WITH 1 INCREMENT BY 1;')
     if sequences_needed:
         lines.append("")
 
@@ -16037,13 +22653,18 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
                     if jt not in dml_tables and re.match(r'^[a-zA-Z_]', jt):
                         dml_tables[jt] = {}
 
-    # Merge DML-inferred tables into schema_map (only tables not already there)
+    # Merge DML-inferred tables into schema_map; for tables already present,
+    # backfill columns referenced by DML but absent from TYPE_OVERRIDES
+    # (#144 batch8: e.g. t.bank_sys_status / t.account_code missing-column errors).
     for tbl in sorted(dml_tables.keys()):
-        if tbl in schema_map:
-            continue
-        if not dml_tables[tbl]:
-            dml_tables[tbl]['id'] = 'BIGSERIAL'
-        schema_map[tbl] = dml_tables[tbl]
+        if tbl not in schema_map:
+            if not dml_tables[tbl]:
+                dml_tables[tbl]['id'] = 'BIGSERIAL'
+            schema_map[tbl] = dml_tables[tbl]
+        else:
+            for col, ctype in dml_tables[tbl].items():
+                if col not in schema_map[tbl]:
+                    schema_map[tbl][col] = ctype
 
     # For tables with only a default 'id' column (from SELECT * FROM tmp_table),
     # try to copy columns from the most-columned table in the same procedure
@@ -16083,6 +22704,140 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
                     if c not in schema_map[tbl]:
                         schema_map[tbl][c] = t
 
+    # Scan final mapper SQL for relations the raw-DML regexes miss
+    # (MERGE ... USING (SELECT ...), INSERT..SELECT, EXISTS subqueries,
+    # views like v_*). Missing relations → "relation does not exist";
+    # infer stub columns from alias-qualified refs (#144 batch8).
+    _mapper_blob_parts = []
+    for pkg in packages:
+        for proc in pkg.procedures:
+            for dml in proc.dml_statements:
+                for _t in (getattr(dml, 'sql_text', '') or '',
+                           getattr(dml, 'base_sql', '') or ''):
+                    if _t:
+                        _mapper_blob_parts.append(_t)
+                for _dc in getattr(dml, 'dynamic_conditions', None) or []:
+                    _frag = getattr(_dc, 'sql_fragment', '') or ''
+                    if _frag:
+                        _mapper_blob_parts.append(_frag)
+    if _mapper_blob_parts:
+        _blob = '\n'.join(_mapper_blob_parts)
+        _blob_l = _blob.lower()
+        _kw = {'select', 'values', 'set', 'where', 'on', 'and', 'or', 'not',
+               'using', 'table', 'join', 'inner', 'left', 'right', 'full',
+               'cross', 'union', 'all', 'as', 'when', 'then', 'else', 'end',
+               'exists', 'in', 'between', 'like', 'is', 'null', 'case', 'distinct'}
+        _rel_aliases: dict = {}
+
+        def _add_rel(_rel: str, _al: str, _after: str):
+            if _rel in _kw or '(' in _after[:1]:
+                return
+            _rel_aliases.setdefault(_rel, set()).add(_rel)
+            if _al and _al not in _kw:
+                _rel_aliases[_rel].add(_al)
+
+        for _rm in re.finditer(
+                r'\b(?:from|join|into|update)\s+([a-zA-Z_]\w*)\s*(?:as\s+)?([a-zA-Z_]\w*)?',
+                _blob_l):
+            _add_rel(_rm.group(1), _rm.group(2) or '',
+                     _blob_l[_rm.end():_rm.end() + 1])
+        # Comma-joins: ``from a t, b s`` — the relation regex only sees the
+        # first entry; scan each FROM list up to the next clause keyword.
+        for _part in _mapper_blob_parts:
+            _pl = _part.lower()
+            for _fm in re.finditer(r'\bfrom\b', _pl):
+                _i = _fm.end()
+                _depth = 0
+                while _i < len(_pl):
+                    _ch = _pl[_i]
+                    if _ch == "'":
+                        _j = _pl.find("'", _i + 1)
+                        _i = len(_pl) if _j < 0 else _j + 1
+                        continue
+                    if _ch == '(':
+                        _depth += 1
+                    elif _ch == ')':
+                        _depth -= 1
+                    if _depth == 0 and re.match(
+                            r'\s*(?:where|group\s+by|order\s+by|having|limit'
+                            r'|union|except|intersect)\b', _pl[_i:]):
+                        break
+                    _i += 1
+                _seg = _pl[_fm.end():_i]
+                # Collapse parenthesised subqueries so commas inside them
+                # are not mistaken for comma-join separators.
+                _prev_seg = None
+                while _prev_seg != _seg:
+                    _prev_seg = _seg
+                    _seg = re.sub(r'\([^()]*\)', '()', _seg)
+                for _cm in re.finditer(
+                        r'(?:^|,)\s*([a-zA-Z_]\w*)\s*(?:as\s+)?([a-zA-Z_]\w*)?',
+                        _seg):
+                    _add_rel(_cm.group(1), _cm.group(2) or '',
+                             _seg[_cm.end():_cm.end() + 1])
+        _als_re = {r: '|'.join(re.escape(a) for a in als)
+                   for r, als in _rel_aliases.items()}
+        # INSERT-target / UPDATE-set column lists are attributable to their
+        # relation even when unqualified (INSERT..SELECT has no alias refs).
+        _dml_cols: dict = {}
+        for _im in re.finditer(
+                r'\binsert\s+into\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)', _blob_l):
+            _r = _im.group(1)
+            for _c in _im.group(2).split(','):
+                _c = _c.strip().strip('"')
+                if re.match(r'^[a-zA-Z_]\w*$', _c) and _c not in _kw:
+                    _dml_cols.setdefault(_r, set()).add(_c)
+        for _um in re.finditer(
+                r'\bupdate\s+([a-zA-Z_]\w*)\b(?:\s+(?:as\s+)?[a-zA-Z_]\w*)?'
+                r'\s+set\s+(.*?)(?=\bwhere\b|\breturning\b|$)', _blob_l, re.S):
+            _r = _um.group(1)
+            _seg = _um.group(2)
+            _prev = None
+            while _prev != _seg:
+                _prev = _seg
+                _seg = re.sub(r'\([^()]*\)', '()', _seg)
+            for _am in re.finditer(r'([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)?)\s*(?<![<>=!])=(?![=>])', _seg):
+                _c = _am.group(1).split('.')[-1]
+                if _c not in _kw:
+                    _dml_cols.setdefault(_r, set()).add(_c)
+        for _rel, _als in _rel_aliases.items():
+            _cols: dict = {}
+            for _dc in _dml_cols.get(_rel, ()):
+                _cols.setdefault(_dc, 0)
+            for _al in _als:
+                for _cm in re.finditer(r'\b' + re.escape(_al) + r'\.([a-zA-Z_]\w*)', _blob_l):
+                    _cn = _cm.group(1)
+                    if _cn not in _kw:
+                        _cols.setdefault(_cn, 0)
+                        # numeric context: col compared/arithmetic'd with digits
+                        _ctx = _blob_l[max(0, _cm.start() - 2):_cm.end() + 25]
+                        if re.search(r'(?:>=|<=|<>|=|<|>|\+|-|\*|/)\s*-?\d', _ctx) or \
+                           re.search(r'\bbetween\s+-?\d', _ctx) or \
+                           re.search(r'\d\s*(?:between|in)\b', _ctx):
+                            _cols[_cn] += 1
+            if _rel in schema_map:
+                # backfill columns referenced via alias but absent from DDL
+                for _cn, _num_hits in _cols.items():
+                    if _cn not in schema_map[_rel]:
+                        schema_map[_rel][_cn] = 'NUMERIC' if _num_hits else 'TEXT'
+                continue
+            if not _cols:
+                _cols['id'] = 'BIGSERIAL'
+            _new = {}
+            for _cn, _num_hits in _cols.items():
+                if _num_hits and _cn != 'id':
+                    # numeric only if never compared to a quoted literal
+                    _q = re.search(r"'[^']*'\s*(?:=|<>|<|>|like)\s*(?:" +
+                                   _als_re[_rel] +
+                                   r')\.' + re.escape(_cn) + r'\b|' +
+                                   r'\b(?:' + _als_re[_rel] +
+                                   r')\.' + re.escape(_cn) + r'\s*(?:=|<>|<|>|like)\s*\'',
+                                   _blob_l)
+                    _new[_cn] = 'TEXT' if _q else 'NUMERIC'
+                else:
+                    _new[_cn] = 'TEXT'
+            schema_map[_rel] = _new
+
     _SYSTEM_OBJECTS = {'sys_dummy', 'dual', 'pg_class', 'pg_namespace', 'pg_attribute', 'pg_type',
                         'pg_proc', 'pg_views', 'pg_tables', 'pg_sequences', 'pg_database',
                         'information_schema', 'pg_catalog',
@@ -16105,6 +22860,32 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
     for _ct in _child_tables:
         if _ct not in _fk_deps:
             _fk_deps[_ct] = {'employees', 'departments', 'products', 'orders', 'customers'}
+
+    # init_sql 内の ALTER TABLE ... ADD COLUMN を schema_map に事前注入する。
+    # openGauss は ADD COLUMN IF NOT EXISTS を解さず、@Sql(ISOLATED) は
+    # スクリプト全体を単一 Tx で実行するため、1 文のエラーで全 DDL が
+    # 巻き戻る。列を CREATE TABLE に織り込み、ALTER 文自体は出力しない。
+    _init_sql_files = itest_cfg.get("init_sql", [])
+    if isinstance(_init_sql_files, str):
+        _init_sql_files = [_init_sql_files]
+    for _script in _init_sql_files:
+        if not os.path.isfile(_script):
+            continue
+        try:
+            with open(_script, 'r', encoding='utf-8', errors='replace') as _f:
+                _raw_init = _f.read()
+        except OSError:
+            continue
+        for _am in re.finditer(
+            r'ALTER\s+TABLE\s+"?([A-Za-z_]\w*)"?\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z_]\w*)"?\s+([^;]+);',
+            _raw_init, re.IGNORECASE
+        ):
+            _at, _ac, _aty = _am.group(1), _am.group(2), _am.group(3).strip()
+            _skey = next((k for k in schema_map if k.lower() == _at.lower()), _at)
+            schema_map.setdefault(_skey, {})
+            if not any(c.lower() == _ac.lower() for c in schema_map[_skey]):
+                schema_map[_skey][_ac] = _aty
+
     _sorted_tables = list(schema_map.keys())
     _sorted_tables.sort(key=lambda t: len(_fk_deps.get(t.lower(), set())), reverse=True)
 
@@ -16122,7 +22903,9 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
         for col, sql_type in sorted(columns.items()):
             sql_stripped = sql_type.strip()
             col_lower = col.lower()
-            if col_lower.startswith("constraint") or col_lower.startswith("check") or col_lower.startswith("primary") or col_lower.startswith("foreign") or col_lower.startswith("unique") or col_lower.startswith("index") or col_lower == "like":
+            # Exact keyword match only: startswith() dropped legit columns
+            # like index_id / check_state / checker_aas / primary_key (#144).
+            if col_lower in ("constraint", "check", "primary", "foreign", "unique", "index", "like"):
                 continue
             if "GENERATED ALWAYS" in sql_stripped.upper():
                 continue
@@ -16133,6 +22916,7 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
                 effective_type = "BIGSERIAL"
             effective_type = re.sub(r'\bvarchar2\b', 'varchar', effective_type, flags=re.IGNORECASE)
             effective_type = re.sub(r'\bNUMBER\b', 'NUMERIC', effective_type, flags=re.IGNORECASE)
+            effective_type = re.sub(r'\bxmltype\b', 'xml', effective_type, flags=re.IGNORECASE)
             m_width = re.match(r'varchar\((\d+)\)', effective_type, re.IGNORECASE)
             if m_width and int(m_width.group(1)) > 8000:
                 effective_type = "TEXT"
@@ -16197,12 +22981,15 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
                 inner = m.group(0)
                 alters = re.findall(r'ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)\s+(.+?);', inner, re.IGNORECASE | re.DOTALL)
                 if alters:
-                    return " ".join(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS {c} {ty};" for t, c, ty in alters)
+                    # openGauss-lite 不支持 ADD COLUMN IF NOT EXISTS（语法错误）；
+                    # itest-schema.sql 由 @Sql CONTINUE_ON_ERROR 逐方法执行，
+                    # 重复列报错会被忽略，plain ADD COLUMN 即可幂等。
+                    return " ".join(f"ALTER TABLE {t} ADD COLUMN {c} {ty};" for t, c, ty in alters)
                 return ""
             _init_content = re.sub(r'DO\s*\$\$.*?\$\$;', _convert_do_to_direct, _init_content, flags=re.DOTALL | re.IGNORECASE)
             _init_content = re.sub(
-                r'^(\s*ALTER\s+TABLE\s+\w+\s+ADD\s+COLUMN\s+)(?!IF\s+NOT\s+EXISTS)(.+;)\s*$',
-                lambda m: m.group(1).strip() + " IF NOT EXISTS " + m.group(2).strip(),
+                r'^(\s*ALTER\s+TABLE\s+\w+\s+ADD\s+COLUMN\s+)(.+;)\s*$',
+                lambda m: m.group(1).strip() + " " + m.group(2).strip(),
                 _init_content, flags=re.MULTILINE | re.IGNORECASE
             )
             _init_content = re.sub(
@@ -16212,6 +22999,13 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
             )
             for _pi, _ps in enumerate(_protected):
                 _init_content = _init_content.replace(f"__IPROT_{_pi}__", _ps)
+            # ALTER TABLE ... ADD COLUMN は schema_map へ事前注入済みのため
+            # 出力しない（openGauss 非対応構文・単一 Tx での冪等性のため）。
+            _init_content = re.sub(
+                r'ALTER\s+TABLE\s+"?[A-Za-z_]\w*"?\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?"?[A-Za-z_]\w*"?\s+[^;]*;',
+                '',
+                _init_content, flags=re.IGNORECASE
+            )
             lines.append(_init_content)
         else:
             lines.append(f"-- init_sql not found: {script}")
@@ -16267,6 +23061,93 @@ def _itest_write_schema_sql(base_path: Path, packages: list, itest_cfg: dict):
         for func_sql in standalone_funcs:
             func_lines.append(func_sql)
             func_lines.append("//")
+    # Oracle XML helpers have no openGauss counterpart; provide text shims
+    # when mapper SQL uses them (#144 batch8).
+    _need_shims = set()
+    for _pkg in packages:
+        for _proc in getattr(_pkg, 'procedures', []) or []:
+            for _dml in getattr(_proc, 'dml_statements', []) or []:
+                _parts = [_dml.sql_text or '', getattr(_dml, 'base_sql', '') or '']
+                _parts += [getattr(_dc, 'sql_fragment', '') or ''
+                           for _dc in (getattr(_dml, 'dynamic_conditions', None) or [])]
+                _st = '\n'.join(_parts)
+                for _fn in ('extractvalue', 'xmltype', 'extractxml',
+                            'getstringval', 'get_secu_factor', 'unnest_table'):
+                    if re.search(_fn + r'\s*\(', _st, re.IGNORECASE):
+                        _need_shims.add(_fn)
+    # Package functions invoked unqualified inside mapper SQL have no DB
+    # counterpart — emit minimal stubs (#144 batch8).
+    if 'getstringval' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION getstringval(p_xml text)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        # @Sql(separator="//") は文単位で分割する —— overload 間にも `//` が
+        # 必要。無いと 2 文が 1 prepared statement になり「cannot insert
+        # multiple commands」で shim 全体が適用されない（#144 batch8m）。
+        func_lines.append("//")
+        # xml-typed arguments do not implicitly cast to text (#144 batch8).
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION getstringval(p_xml xml)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml::text;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'unnest_table' in _need_shims:
+        # Oracle nested-table unnest over a Map-bound hstore: element values
+        # live under numeric-string keys plus a 'count' bookkeeping key
+        # (#144 batch8).
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION unnest_table(p_map hstore)\n"
+            "RETURNS SETOF text AS $$\n"
+            "  SELECT e.value FROM each(p_map) AS e\n"
+            "  WHERE e.key <> 'count';\n"
+            "$$ LANGUAGE sql STABLE;")
+        func_lines.append("//")
+    if 'get_secu_factor' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION get_secu_factor(p_security_id text, p_date text)\n"
+            "RETURNS numeric AS $$\n"
+            "BEGIN\n"
+            "  RETURN 1;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'extractvalue' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION extractvalue(p_xml text, p_path text)\n"
+            "RETURNS text AS $$\n"
+            "DECLARE v_res text;\n"
+            "BEGIN\n"
+            "  SELECT (xpath('string(/' || p_path || ')', p_xml::xml))[1] INTO v_res;\n"
+            "  RETURN v_res;\n"
+            "EXCEPTION WHEN OTHERS THEN RETURN NULL;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'xmltype' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION xmltype(p_xml text)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
+    if 'extractxml' in _need_shims:
+        func_lines.append(
+            "CREATE OR REPLACE FUNCTION extractxml(p_xml text, p_path text)\n"
+            "RETURNS text AS $$\n"
+            "BEGIN\n"
+            "  RETURN p_xml;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+        func_lines.append("//")
     if func_lines:
         _write_source_file(res_dir / "itest-functions.sql", "\n".join(func_lines))
     else:
@@ -16404,42 +23285,139 @@ def _convert_oracle_func_to_pg(func_sql: str) -> str:
     return inner
 
 
+def _oracle_stub_pg_type(t: str) -> str:
+    tl = (t or "").strip().lower()
+    if tl.startswith(("varchar", "nvarchar", "char", "nchar", "clob", "nclob", "long")):
+        return "text"
+    if tl.startswith(("number", "numeric", "decimal", "dec", "int", "smallint",
+                      "bigint", "float", "double", "real", "binary_")):
+        return "numeric"
+    # dates/timestamps/unknown → text (call sites overwhelmingly pass strings)
+    return "text"
+
+
+def _oracle_func_stub_sql(raw: str):
+    """Signature-preserving stub for an Oracle FUNCTION that the body converter
+    cannot translate. Returns None for non-scalar (TABLE/record) returns."""
+    hdr = re.match(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([^\s(]+)(\s*\()?',
+        raw, re.IGNORECASE | re.DOTALL)
+    if not hdr:
+        return None
+    name = hdr.group(1).split('.')[-1]
+    rest = raw[hdr.end():]
+    params = []
+    if hdr.group(2):
+        depth, idx = 1, 0
+        while idx < len(rest) and depth > 0:
+            if rest[idx] == '(':
+                depth += 1
+            elif rest[idx] == ')':
+                depth -= 1
+            idx += 1
+        params_str = rest[:idx].rstrip(')')
+        rest = rest[idx:]
+    else:
+        params_str = ""
+    for a in _split_sql_call_args(params_str):
+        a = a.strip()
+        if not a:
+            continue
+        a = re.sub(r'^(?:IN\s+OUT|IN|OUT)\s+', '', a, flags=re.IGNORECASE)
+        pm = re.match(r'([A-Za-z_]\w*)\s+(.+)$', a, re.DOTALL)
+        if not pm:
+            continue
+        pname, spec = pm.group(1), pm.group(2)
+        has_def = bool(re.search(r'\bDEFAULT\b', spec, re.IGNORECASE))
+        spec = re.sub(r'\bDEFAULT\b.*$', '', spec, flags=re.IGNORECASE | re.DOTALL)
+        spec = re.sub(r'%\w+', '', spec).strip()
+        first_tok = spec.split()[0] if spec.split() else "text"
+        ptype = _oracle_stub_pg_type(first_tok)
+        params.append(f"{pname} {ptype}" + (" DEFAULT NULL" if has_def else ""))
+    rm = re.search(r'\bRETURN\s+(.+?)\s+(?:IS|AS)\b', rest, re.IGNORECASE | re.DOTALL)
+    if not rm:
+        return None
+    ret = rm.group(1).strip()
+    if re.match(r'(?i)^TABLE\b', ret):
+        return None
+    ret_pg = _oracle_stub_pg_type(ret.split()[0] if ret.split() else "text")
+    plist = ", ".join(params)
+    return (f"CREATE OR REPLACE FUNCTION {name}({plist})\n"
+            f"RETURNS {ret_pg} AS $$\n"
+            "BEGIN\n"
+            "  RETURN NULL;\n"
+            "END;\n"
+            "$$ LANGUAGE plpgsql;")
+
+
+def _pg_func_needs_stub(pg: str) -> bool:
+    """Heuristic: the shallow Oracle→plpgsql conversion left constructs that are
+    invalid in openGauss, so a signature stub is safer than a broken body."""
+    if not pg or pg.startswith("--"):
+        return False
+    up = pg.upper()
+    if "%TYPE" in up or "%ROWTYPE" in up:
+        return True
+    if re.search(r'\bVARCHAR2\b|\bNUMBER\s*\(|\bINTERVALTONUM\b|\bCONNECT\s+BY\b',
+                 pg, re.IGNORECASE):
+        return True
+    hdr = pg[:pg.find("AS $$")] if "AS $$" in pg else pg[:800]
+    if re.search(r'\b(?:IN|OUT|IN\s+OUT)\s+(?:VARCHAR2?|NVARCHAR2?|NUMBER|NUMERIC|'
+                 r'CHAR|NCHAR|DATE|TIMESTAMP|INTEGER|INT|CLOB|LONG)\b',
+                 hdr, re.IGNORECASE):
+        return True
+    return pg.count("(") != pg.count(")")
+
+
 def _extract_standalone_functions_sql(packages: list) -> list:
     source_files_seen = set()
     func_blocks = []
 
+    # Collect every procedure source path first: multiple FUNCTION files can
+    # merge into one package (e.g. schema-qualified BIGFUND.* functions), so
+    # scanning only procedures[0] would miss the rest (#144 batch8).
+    all_source_paths = []
     for pkg in packages:
-        full_path = ''
-        if pkg.procedures:
-            full_path = getattr(pkg.procedures[0], '_source_path', '')
-        if not full_path:
-            continue
-        if full_path in source_files_seen:
-            continue
-        source_files_seen.add(full_path)
+        for proc in getattr(pkg, 'procedures', []) or []:
+            full_path = getattr(proc, '_source_path', '')
+            if full_path and full_path not in source_files_seen:
+                source_files_seen.add(full_path)
+                all_source_paths.append(full_path)
 
+    for full_path in all_source_paths:
         if not os.path.isfile(full_path):
             continue
 
         with open(full_path, 'r', encoding='utf-8', errors='replace') as f:
             content = f.read()
 
-        for m in re.finditer(
-            r'(CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+.*?END\s*;\s*/)',
-            content, re.IGNORECASE | re.DOTALL
-        ):
-            raw = m.group(1)
+        # Some extracted FUNCTION files omit the trailing '/' statement
+        # terminator, so anchor each block on the next CREATE or EOF and take
+        # the last `END ;` inside the chunk (#144 batch8).
+        _starts = [m.start() for m in re.finditer(
+            r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+', content, re.IGNORECASE)]
+        for _si, _st in enumerate(_starts):
+            _en = _starts[_si + 1] if _si + 1 < len(_starts) else len(content)
+            _chunk = content[_st:_en]
+            _tail = re.search(r'END\s*;\s*(?:/\s*)?$', _chunk, re.IGNORECASE)
+            if not _tail:
+                continue
+            raw = _chunk[:_tail.end()].strip()
             upper = raw.upper()
             if any(t in upper for t in ['VARCHAR2_ARRAY', 'VARCHAR_ARRAY', 'VARRAY', 'TABLE OF']):
                 continue
             if re.search(r'\bCOMMIT\s*;', upper):
                 continue
             pg_func = _convert_oracle_func_to_pg(raw)
-            if pg_func and not pg_func.startswith('--'):
-                pg_upper = pg_func.upper()
-                if 'TYPE ' in pg_upper and 'IS RECORD' in pg_upper:
-                    continue
-                func_blocks.append(pg_func)
+            _rectype = bool(pg_func and not pg_func.startswith("--") and
+                            'TYPE ' in pg_func.upper() and 'IS RECORD' in pg_func.upper())
+            if (not pg_func or pg_func.startswith("--") or _rectype or
+                    _pg_func_needs_stub(pg_func)):
+                stub = _oracle_func_stub_sql(raw)
+                if stub:
+                    func_blocks.append(stub)
+                continue
+            func_blocks.append(_rewrite_pkg_sql_funcs(pg_func))
 
     return func_blocks
 
@@ -16498,8 +23476,14 @@ def _itest_extract_table_from_insert(sql: str) -> str:
 
 
 def _itest_extract_table_from_update_delete(sql: str) -> str:
-    m = re.search(r'\b(?:update|delete\s+from?)\s+(?:\w+\.)?(\w+)', sql, re.IGNORECASE)
-    return m.group(1).lower() if m else ""
+    # UPDATE needs the SET keyword after the table name — otherwise MERGE's
+    # "when matched then update set ..." yields the bogus table "set".
+    m = re.search(r'\bupdate\s+(?:\w+\.)?(\w+)\s+set\b', sql, re.IGNORECASE) or \
+        re.search(r'\bdelete\s+from\s+(?:\w+\.)?(\w+)', sql, re.IGNORECASE)
+    if not m:
+        return ""
+    tbl = m.group(1).lower()
+    return "" if tbl in ('set', 'where', 'into', 'values', 'select') else tbl
 
 
 def _itest_extract_join_tables(sql: str) -> list:
@@ -16518,22 +23502,66 @@ def _param_java_type(proc, param_name: str) -> str:
     return "String"
 
 
-def _itest_sql_value(java_value: str, sql_type: str) -> str:
-    """Convert a Java test expression to a SQL literal for fixture INSERT."""
+def _itest_sql_value(java_value: str, sql_type: str):
+    """Convert a Java test expression to a SQL literal for fixture INSERT.
+
+    Returns None when the Java expression has no faithful SQL literal
+    (record-type constructor dumps, ``new X(...)``, field-init blocks), so the
+    caller can fall back to a type-driven generated value (#144 batch8).
+    """
     v = java_value.strip()
     m = re.match(r'^"(.*)"$', v)
     if m:
-        return f"'{m.group(1)}'"
-    m = re.match(r'java\.sql\.Date\.valueOf\("([^"]*)"\)', v)
-    if m:
-        return f"'{m.group(1)}'"
-    m = re.match(r'java\.sql\.Timestamp\.valueOf\("([^"]*)"\)', v)
-    if m:
-        return f"'{m.group(1)}'"
-    m = re.match(r'new java\.math\.BigDecimal\("([^"]*)"\)', v)
-    if m:
-        return m.group(1)
-    return v
+        cand = f"'{m.group(1)}'"
+    else:
+        m = re.match(r'java\.sql\.Date\.valueOf\("([^"]*)"\)', v)
+        if m:
+            cand = f"'{m.group(1)}'"
+        else:
+            m = re.match(r'java\.sql\.Timestamp\.valueOf\("([^"]*)"\)', v)
+            if m:
+                cand = f"'{m.group(1)}'"
+            else:
+                m = re.match(r'new java\.math\.BigDecimal\("([^"]*)"\)', v)
+                if m:
+                    cand = m.group(1)
+                else:
+                    cand = v
+    # Java constructor / anonymous-class / field-init expressions are not SQL.
+    if re.search(r'\bnew\s+[\w.]+\s*\(', cand) or '{' in cand or re.search(r'\w\s*=\s*"', cand):
+        return None
+    lt = (sql_type or "").lower()
+    # Java Long literal suffix (100L) is not valid SQL.
+    _lm_l = re.match(r'^(-?\d+)[lL]$', cand)
+    if _lm_l:
+        cand = _lm_l.group(1)
+    _is_num_ctx = any(t in lt for t in ("numeric", "decimal", "number", "float", "double", "real")) or re.search(r'\bint\d*\b|bigint|smallint', lt)
+    # Bare numeric literal into a string column needs quotes (no implicit
+    # int->varchar assignment cast in openGauss).
+    if not _is_num_ctx and re.match(r'^-?\d+(\.\d+)?$', cand):
+        cand = f"'{cand}'"
+    if _is_num_ctx:
+        if not re.match(r'^-?\d+(\.\d+)?$', cand):
+            return None
+        # numeric(p[,s]) precision: reject literals that overflow so the
+        # caller falls back to a precision-filling generated value.
+        _nm = re.match(r'(?:numeric|decimal|number)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)', lt)
+        if _nm and '.' not in cand:
+            _p, _s = int(_nm.group(1)), int(_nm.group(2) or "0")
+            _intd = len(cand.lstrip('-').lstrip('0') or '0')
+            if _intd > max(_p - _s, 0):
+                return None
+    if "date" in lt or "time" in lt or "interval" in lt:
+        if not re.match(r"^'\d{4}-\d{2}-\d{2}", cand):
+            return None
+    # Respect varchar(N)/char(N) width: param-derived literals like
+    # 'test_pIFundCode' overflow narrow stub columns (#144 batch8).
+    _lm = re.match(r'(?:varchar2?|character\s+varying|char|character)\s*\(\s*(\d+)\s*\)', lt)
+    if _lm and len(cand) >= 2 and cand.startswith("'") and cand.endswith("'"):
+        _ml = int(_lm.group(1))
+        if len(cand) - 2 > _ml:
+            cand = "'" + cand[1:-1][:_ml] + "'"
+    return cand
 
 
 def _itest_generate_test_value(col_name: str, sql_type: str) -> str:
@@ -16553,10 +23581,11 @@ def _itest_generate_test_value(col_name: str, sql_type: str) -> str:
         if _m:
             _precision = int(_m.group(1))
             _scale = int(_m.group(2) or "0")
-            _int_digits = _precision - _scale
-            if _int_digits <= 1:
-                # e.g., numeric(5,4) → max 9.9999
-                return f"{'9.' + '9' * _scale}" if _scale > 0 else "9"
+            _int_digits = max(_precision - _scale, 0)
+            # Fill every allowed digit: numeric(2,0) -> 99, numeric(5,4) -> 9.9999
+            _int_part = '9' * _int_digits if _int_digits else '0'
+            _frac = ('.' + '9' * _scale) if _scale else ''
+            return _int_part + _frac
         return "99.99"
     if "timestamp" in lower_type:
         return "'2024-01-01 00:00:00'"
@@ -16829,10 +23858,14 @@ def _itest_write_fixtures(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo
     fk_parents = _collect_fk_parents()
     topo = _topo_order_tables(list(test_data.keys()), fk_parents)
     for table in reversed(topo):
+        if table.lower() == "sys_dummy":
+            continue  # Oracle dummy view — not a fixture table (#144 batch8)
         lines.append(f"DELETE FROM {table};")
     _skip_prefixes = ("constraint", "check", "primary", "foreign", "unique", "index", "like")
     bindings = bindings or {}
     for table in topo:
+        if table.lower() == "sys_dummy":
+            continue
         columns = test_data.get(table)
         if not columns:
             continue
@@ -16854,9 +23887,16 @@ def _itest_write_fixtures(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo
             if bound_param and proc is not None:
                 _pt = _param_java_type(proc, bound_param)
                 _pv = _default_test_value(_pt, bound_param, pkg=pkg)
-                values.append(_itest_sql_value(str(_pv), sql_type))
+                _sv = _itest_sql_value(str(_pv), sql_type)
+                values.append(_sv if _sv is not None else _itest_generate_test_value(col, sql_type))
             elif _lit is not None:
-                values.append(_lit)
+                _lt = (sql_type or "").lower()
+                _lit_ok = True
+                if any(t in _lt for t in ("numeric", "decimal", "number", "float", "double", "real")) or re.search(r'\bint\d*\b|bigint|smallint', _lt):
+                    _lit_ok = bool(re.match(r"^-?\d+(\.\d+)?$", _lit.strip().strip("'")))
+                elif "date" in _lt or "time" in _lt or "interval" in _lt:
+                    _lit_ok = bool(re.match(r"^'\d{4}-\d{2}-\d{2}", _lit.strip()))
+                values.append(_lit if _lit_ok else _itest_generate_test_value(col, sql_type))
             else:
                 values.append(_itest_generate_test_value(col, sql_type))
         cols_str = ", ".join(col_names)
@@ -16875,6 +23915,8 @@ def _itest_write_fixtures(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo
 def _itest_write_dml_cleanup(base_path: Path, proc: ProcedureInfo, pkg: PackageInfo, dml_tables: set) -> str:
     lines = []
     for t in sorted(dml_tables):
+        if t.lower() == "sys_dummy":
+            continue  # Oracle dummy view — DELETE is not allowed (#144 batch8)
         lines.append(f"DELETE FROM {t};")
     if not lines:
         return ""
@@ -16951,8 +23993,56 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         target_jp = _pkg_java_package(_all_pkgs[pkg_name]) if pkg_name in _all_pkgs else BASE_PACKAGE
         imports.add(f"import {target_jp}.service.{svc_class_inj};")
 
+    # 全 schema 最小 varchar/char 宽度：参数值经跨包调用流入未知 INSERT
+    # 目标列时（ServiceCall 不记录实参），test_* 兜底字面量截到
+    # max(该宽度, 8)（下限保证 substr(x,1,len-2) 类长度运算不崩，#144
+    # batch8u AasNominal pIOperator→varchar(9) / batch8w substr 回归）。
+    _min_varchar: Optional[int] = None
+    for _tbl_cols in (schema_map or {}).values():
+        for _ct in _tbl_cols.values():
+            _vm = re.match(r'(?:varchar2?|character\s+varying|char|character)\s*\(\s*(\d+)\s*\)',
+                           str(_ct).lower())
+            if _vm:
+                _w = int(_vm.group(1))
+                _min_varchar = _w if _min_varchar is None else min(_min_varchar, _w)
+
     test_methods = []
     seen_method_names: dict = {}
+    # Merge INSERT/UPDATE-bound param→column types across ALL procs in the
+    # package once: a proc's IN param often flows into a sibling proc's DML
+    # under the same name (e.g. logging procs), so width limits apply
+    # transitively (#144 batch8).
+    _pkg_param_col_types: dict = {}
+    for _sp in pkg.procedures:
+        for _pn, _pt in _param_insert_col_types(_sp, schema_map).items():
+            _prev = _pkg_param_col_types.get(_pn)
+            if _prev is None or _sql_type_rank(str(_pt)) > _sql_type_rank(str(_prev)):
+                _pkg_param_col_types[_pn] = _pt
+    # Column → declared SQL types across the IT schema, for detecting
+    # String params bound into numeric/date comparisons (#144 batch8).
+    _col_type_map: dict = {}
+    for _tt, _cc in (schema_map or {}).items():
+        for _cn, _ct in _cc.items():
+            _col_type_map.setdefault(str(_cn).lower(), set()).add(str(_ct).lower())
+    # 跨 proc 合并比较列类型：调用方 IN 参数常透传给同包兄弟过程的同名
+    # 参数（proc_in_out_update_bank_status.p_i_step_code →
+    # proc_after_approval 的 invest_step_code numeric 比较，#144 batch8u）。
+    _pkg_cmp_col_types: dict = {}
+    _proc_cmp_col_types: dict = {}
+    for _sp in pkg.procedures:
+        _own: dict = {}
+        for _pp in _sp.parameters:
+            if _pp.is_out:
+                continue
+            _cts = _param_compared_col_types(
+                _sp.dml_statements, _pp.java_name or "", _col_type_map)
+            _cts |= _param_compared_col_types(
+                _sp.dml_statements, _pp.name or "", _col_type_map)
+            for _key in ((_pp.java_name or "").lower(), (_pp.name or "").lower()):
+                if _key:
+                    _own[_key] = _own.get(_key, set()) | _cts
+                    _pkg_cmp_col_types[_key] = _pkg_cmp_col_types.get(_key, set()) | _cts
+        _proc_cmp_col_types[id(_sp)] = _own
     for proc in pkg.procedures:
         method_name = java_method_name(proc.proc_name)
         in_params = [p for p in proc.parameters if not p.is_out]
@@ -16965,6 +24055,7 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
                 _numeric_string_params.add(ref.lower())
 
         _dollar_params = _collect_dollar_interpolation_params(proc)
+        _param_col_types = _pkg_param_col_types
 
         param_values = []
         param_args = []
@@ -16972,6 +24063,79 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
             val = _default_test_value(p.java_type, p.java_name, pkg=pkg)
             if p.java_type == "String" and (p.name.lower() in _numeric_string_params or p.java_name.lower() in _numeric_string_params):
                 val = '"1"'
+            _pc_type = _param_col_types.get(p.java_name.lower()) or _param_col_types.get(p.name.lower())
+            _width_cap: Optional[int] = None
+            def _note_width(_ty) -> None:
+                nonlocal _width_cap
+                _wm = re.search(r'(?:varchar2?|character\s+varying|char|character)\s*\(\s*(\d+)\s*\)', str(_ty).lower())
+                if _wm:
+                    _w = int(_wm.group(1))
+                    _width_cap = _w if _width_cap is None else min(_width_cap, _w)
+            if _pc_type:
+                _note_width(_pc_type)
+            if p.java_type == "String" and _pc_type:
+                _lt = str(_pc_type).lower()
+                if re.search(r'\b(bigint|int|integer|numeric|decimal|number|double|float|real|serial)\b', _lt):
+                    val = '"1"'
+                elif re.search(r'date|time|interval|timestamp', _lt):
+                    val = '"20240101"'
+                elif val.startswith('"') and val.endswith('"'):
+                    _mlen = re.search(r'\(\s*(\d+)\s*\)', _lt)
+                    # Date-shaped literals are exempt: truncating "20240101"
+                    # yields an invalid date that crashes LocalDate.parse
+                    # before any SQL runs (#144 batch8w Bigfund
+                    # fncGetBondYjlx).
+                    if _mlen and not re.fullmatch(r'\d{8}|\d{4}-\d{2}-\d{2}', val[1:-1]):
+                        _inner = val[1:-1]
+                        if len(_inner) > int(_mlen.group(1)):
+                            val = '"' + _inner[:int(_mlen.group(1))] + '"'
+            elif _pc_type:
+                # numeric(p[,s]) columns reject literals with more integer
+                # digits than p-s allows (send_receive numeric(1,0) ← 100L
+                # family, #144 batch8).
+                _nm = re.match(r'(?i)(?:numeric|decimal|number)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)', str(_pc_type))
+                if _nm:
+                    _int_digits = int(_nm.group(1)) - int(_nm.group(2) or 0)
+                    _mv = re.fullmatch(r'(-?\d+)(L|l)?', val.strip())
+                    if _mv and _int_digits >= 0 and len(_mv.group(1).lstrip('-')) > _int_digits:
+                        val = ('-1' if _mv.group(1).startswith('-') else '1') + (_mv.group(2) or '')
+            if p.java_type == "String":
+                # "20240101" parses as numeric AND date AND text — safe for
+                # any non-string column comparison context (#144 batch8).
+                # Width caps use only THIS proc's compared types: a sibling
+                # proc comparing the same-named param to a narrow column
+                # (yyyymm varchar(6)) must not truncate this proc's date
+                # literal ("20240101"→"202401" broke LocalDate.parse,
+                # #144 batch8w Bigfund fncGetBondYjlx).
+                _cmp_own = (_proc_cmp_col_types.get(id(proc), {}).get(p.java_name.lower(), set()) |
+                            _proc_cmp_col_types.get(id(proc), {}).get((p.name or "").lower(), set()))
+                _cmp_types = (_pkg_cmp_col_types.get(p.java_name.lower(), set()) |
+                              _pkg_cmp_col_types.get((p.name or "").lower(), set()))
+                for _ty in _cmp_own:
+                    _note_width(_ty)
+                if any(not re.search(r'varchar|char|text|json|uuid|xml|bool|name|code|id\b', _ty)
+                       for _ty in _cmp_types):
+                    val = '"20240101"'
+            # Hard width cap wins over every heuristic above: an over-long
+            # literal always errors, a short one may merely miss rows.
+            # Date-shaped literals are exempt: truncating "20240101" yields
+            # an invalid date that crashes LocalDate.parse before any SQL
+            # runs (#144 batch8w Bigfund fncGetBondYjlx).
+            if p.java_type == "String" and _width_cap is not None and \
+                    val.startswith('"') and val.endswith('"') and \
+                    not re.fullmatch(r'\d{8}|\d{4}-\d{2}-\d{2}', val[1:-1]) and \
+                    len(val) - 2 > _width_cap:
+                val = '"' + val[1:-1][:_width_cap] + '"'
+            # Clamp to max(schema-min varchar, 8): the floor keeps values
+            # long enough for proc-side length arithmetic (substr(x,1,len-2)
+            # crashed on "t", #144 batch8w RptAddedFuncStandstill), while 8
+            # still fits the narrowest observed cross-package target
+            # (varchar(9)). Evidence-based caps above already handle known
+            # narrow bindings; this covers unknown cross-package flows.
+            if p.java_type == "String" and _min_varchar is not None and \
+                    val.startswith('"test') and val.endswith('"') and \
+                    len(val) - 2 > max(_min_varchar, 8):
+                val = '"' + val[1:-1][:max(_min_varchar, 8)] + '"'
             if p.java_type == "String" and (p.java_name.lower() in _dollar_params or p.name.lower() in _dollar_params):
                 val = _itest_dollar_param_value(p.java_name)
             decl_type = p.java_type
@@ -18154,6 +25318,7 @@ def _run_mcp_server():
                 for proc in pkg.procedures:
                     try:
                         _promote_out_local_vars(proc, all_package_names)
+                        _hoist_try_scoped_decls(proc)
                     except Exception:
                         pass
 
@@ -18662,6 +25827,10 @@ def main():
     for pkg, proc in all_procs:
         try:
             _promote_out_local_vars(proc, all_package_names)
+        except Exception:
+            pass
+        try:
+            _hoist_try_scoped_decls(proc)
         except Exception:
             pass
 

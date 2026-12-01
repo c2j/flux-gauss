@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_144_stmt_call_out.sql",
+  "package_name": "issue_144_stmt_call_out",
+  "files": {
+    "Service.java": "ca47adf2be09cee8",
+    "Mapper.java": "22bc049f465e621e",
+    "Mapper.xml": "2a2fc0e61ad99f5d",
+    "ServiceTest.java": "38905da53dc93a35"
+  }
+}

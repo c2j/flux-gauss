@@ -1,0 +1,46 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.CollReadMapper;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_promoted_coll_read.sql
+public class CollReadService {
+    private static final Logger log = LoggerFactory.getLogger(CollReadService.class);
+
+    private final CollReadMapper collReadMapper;
+
+    public CollReadService(CollReadMapper collReadMapper) {
+        this.collReadMapper = collReadMapper;
+    }
+
+    // Source: pkg_coll_read.prc_fill (PROCEDURE) — {FIXTURES_ROOT}/issue_144_promoted_coll_read.sql:17-21
+    public void prcFill(AtomicReference<java.util.List<Long>> pArr, String pTag) {
+        while (pArr.get().size() < (int)(long)(1)) { pArr.get().add(null); }
+        pArr.get().set((int)(long)(1) - 1, Long.valueOf(10));
+        while (pArr.get().size() < (int)(long)(2)) { pArr.get().add(null); }
+        pArr.get().set((int)(long)(2) - 1, Long.valueOf(20));
+    }
+
+    // Source: pkg_coll_read.prc_consume (PROCEDURE) — {FIXTURES_ROOT}/issue_144_promoted_coll_read.sql:23-26
+    public void prcConsume(long pA, String pB) {
+        // Auto-generated from stored procedure
+    }
+
+    // Source: pkg_coll_read.prc_drive (PROCEDURE) — {FIXTURES_ROOT}/issue_144_promoted_coll_read.sql:28-39
+    public void prcDrive() {
+        AtomicReference<java.util.List<Long>> vArr = new AtomicReference<>(new java.util.ArrayList<>());
+        String vTag = null;
+        Long vAfter = ((Number)(0L)).longValue();
+        vTag = "x";
+        this.prcFill(vArr, vTag);
+        this.prcConsume(((Number) ((1) >= 1 && (1) <= (vArr.get()).size() ? vArr.get().get((int)(long)(1) - 1) : null)).longValue(), vTag);
+        vAfter = ((2) >= 1 && (2) <= (vArr.get()).size() ? vArr.get().get((int)(long)(2) - 1) : null);
+    }
+}

@@ -1,0 +1,58 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ServicetestArgtypesMapper;
+import java.math.BigDecimal;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144ServicetestArgtypesService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ServicetestArgtypesService.class);
+
+    private final Issue144ServicetestArgtypesMapper issue144ServicetestArgtypesMapper;
+
+    public Issue144ServicetestArgtypesService(Issue144ServicetestArgtypesMapper issue144ServicetestArgtypesMapper) {
+        this.issue144ServicetestArgtypesMapper = issue144ServicetestArgtypesMapper;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    // Source: issue_144_servicetest_argtypes.prc_argtypes_defaults (PROCEDURE) — issue_144_servicetest_argtypes.sql:25-44
+    @Transactional
+    public void prcArgtypesDefaults(Integer pCnt, Long pParDay, Long pParKind, Long pRate, Double pAmt, java.math.BigDecimal pDec, String pFlag, AtomicReference<String> pResult) {
+        Long vCnt = 0L;
+        int _sqlRowCount = 0;
+        try {
+            pResult.set(null);
+            vCnt = _toLong(_dAdd(_dAdd(_toDouble(pCnt), _toDouble(pParDay)), _toDouble(pParKind)));
+            _sqlRowCount = issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, vCnt);
+            pResult.set("ok");
+        } catch (Exception e) { // EXCEPTION handlers — src: issue_144_servicetest_argtypes.sql:25
+            pResult.set("err");
+        }
+    }
+}

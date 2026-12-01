@@ -38,6 +38,10 @@ pub static SQL_TO_JAVA: &[(&str, &str)] = &[
     ("uuid", "String"),
     ("record", "Map<String, Object>"),
     ("exception", "Throwable"),
+    // XML 类型统一以 String 承载（GETSTRINGVAL 语义），与 _xmlConcat/_xmlElement
+    // helper 的 String 返回值一致（PR #143 review，与 Python 侧对齐）。
+    ("xmltype", "String"),
+    ("xml", "String"),
 ];
 
 /// SQL type name → MyBatis JdbcType
@@ -81,6 +85,77 @@ pub static SQL_TO_JDBC_TYPE: &[(&str, &str)] = &[
     ("exception", "VARCHAR"),
 ];
 
+/// Python `_CUSTOM_TYPE_PRESETS` 对偶：Oracle/OpenGauss array-type 与
+/// RECORD/REF CURSOR 命名约定 → Java 类型。仅在精确 SQL_TO_JAVA 未命中后
+/// 按 Python 同序兜底（short_name 精确 → 全名精确 → 子串包含）。
+const CUSTOM_TYPE_PRESETS: &[(&str, &str)] = &[
+    ("arrytype", "java.util.List<String>"),
+    ("arrtype", "java.util.List<String>"),
+    ("array_type", "java.util.List<String>"),
+    ("arraytype", "java.util.List<String>"),
+    ("str_array", "java.util.List<String>"),
+    ("string_array", "java.util.List<String>"),
+    ("varchar2_array", "java.util.List<String>"),
+    ("varchar_array", "java.util.List<String>"),
+    ("text_array", "java.util.List<String>"),
+    ("char_array", "java.util.List<String>"),
+    ("split_tbl", "java.util.List<String>"),
+    ("split_array", "java.util.List<String>"),
+    ("id_list", "java.util.List<String>"),
+    ("string_list", "java.util.List<String>"),
+    ("string_tbl", "java.util.List<String>"),
+    ("tab_varchar2", "java.util.List<String>"),
+    ("tab_varchar", "java.util.List<String>"),
+    ("tab_text", "java.util.List<String>"),
+    ("tab_char", "java.util.List<String>"),
+    ("tab_string", "java.util.List<String>"),
+    ("num_array", "java.util.List<java.math.BigDecimal>"),
+    ("number_array", "java.util.List<java.math.BigDecimal>"),
+    ("number_tbl", "java.util.List<java.math.BigDecimal>"),
+    ("decimal_array", "java.util.List<java.math.BigDecimal>"),
+    ("dec_array", "java.util.List<java.math.BigDecimal>"),
+    ("int_array", "java.util.List<Integer>"),
+    ("integer_array", "java.util.List<Integer>"),
+    ("int_list", "java.util.List<Integer>"),
+    ("integer_list", "java.util.List<Integer>"),
+    ("integer_tbl", "java.util.List<Integer>"),
+    ("tab_number", "java.util.List<java.math.BigDecimal>"),
+    ("tab_integer", "java.util.List<Integer>"),
+    ("tab_numeric", "java.util.List<java.math.BigDecimal>"),
+    ("long_array", "java.util.List<Long>"),
+    ("long_list", "java.util.List<Long>"),
+    ("bigint_array", "java.util.List<Long>"),
+    ("tab_bigint", "java.util.List<Long>"),
+    ("date_array", "java.util.List<java.sql.Date>"),
+    ("date_list", "java.util.List<java.sql.Date>"),
+    ("date_tbl", "java.util.List<java.sql.Date>"),
+    ("timestamp_array", "java.util.List<java.sql.Timestamp>"),
+    ("timestamp_list", "java.util.List<java.sql.Timestamp>"),
+    ("tab_date", "java.util.List<java.sql.Date>"),
+    ("tab_timestamp", "java.util.List<java.sql.Timestamp>"),
+    ("bool_array", "java.util.List<Boolean>"),
+    ("boolean_array", "java.util.List<Boolean>"),
+    ("raw_array", "java.util.List<byte[]>"),
+    ("blob_array", "java.util.List<byte[]>"),
+    ("byte_array", "java.util.List<byte[]>"),
+    ("rec_type", "java.util.Map<String, Object>"),
+    ("record_type", "java.util.Map<String, Object>"),
+    ("obj_type", "java.util.Map<String, Object>"),
+    ("row_type", "java.util.Map<String, Object>"),
+    ("sys_refcursor", "java.util.List<java.util.Map<String, Object>>"),
+    ("ref_cursor", "java.util.List<java.util.Map<String, Object>>"),
+    ("refcursor", "java.util.List<java.util.Map<String, Object>>"),
+    ("int4range", "Object"),
+    ("int8range", "Object"),
+    ("numrange", "Object"),
+    ("tsrange", "Object"),
+    ("tstzrange", "Object"),
+    ("daterange", "Object"),
+    ("jsonb_array", "java.util.List<String>"),
+    ("json_array", "java.util.List<String>"),
+    ("uuid_array", "java.util.List<String>"),
+];
+
 /// Look up Java type from SQL type name (case-insensitive).
 ///
 /// Review #129 P0: normalize BEFORE the exact-match table lookup — raw
@@ -96,7 +171,22 @@ pub fn sql_type_to_java(sql_type: &str) -> Option<&'static str> {
         return Some("java.util.List<String>");
     }
 
-    SQL_TO_JAVA.iter().find(|(k, _)| *k == base).map(|(_, v)| *v)
+    if let Some((_, v)) = SQL_TO_JAVA.iter().find(|(k, _)| *k == base) {
+        return Some(*v);
+    }
+
+    // Issue #144 R1-R1 follow-up (PR #145 L0): preset array/record/REF CURSOR
+    // names resolve corpus-wide even when never CREATE TYPE'd —
+    // `p_array IN VARCHAR2_ARRAY` previously stayed Object while the body
+    // emitted `(List) p_array`, and generated tests passed a String arg.
+    let short = base.rsplit('.').next().unwrap_or(base);
+    if let Some((_, v)) = CUSTOM_TYPE_PRESETS.iter().find(|(k, _)| *k == short) {
+        return Some(*v);
+    }
+    if let Some((_, v)) = CUSTOM_TYPE_PRESETS.iter().find(|(k, _)| *k == base) {
+        return Some(*v);
+    }
+    CUSTOM_TYPE_PRESETS.iter().find(|(k, _)| short.contains(k) || base.contains(k)).map(|(_, v)| *v)
 }
 
 /// Look up JDBC type from SQL type name (case-insensitive)

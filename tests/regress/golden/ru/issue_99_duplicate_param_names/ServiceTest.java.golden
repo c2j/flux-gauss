@@ -27,8 +27,9 @@ class Issue99DuplicateParamNamesServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_GroupConcat_success() {
-        Object text = new java.util.HashMap<String, Object>();
-        Object text2 = new java.util.HashMap<String, Object>();
+        Object text = "test_text";
+        Object text2 = "test_text2";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.GroupConcat(text, text2);
     }
 }

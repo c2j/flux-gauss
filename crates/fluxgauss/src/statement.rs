@@ -76,18 +76,51 @@ fn is_terminal_statement(line: &str) -> bool {
 
 pub(crate) fn is_unreachable_after_terminal(java_logic_lines: &[String]) -> bool {
     let mut depth: i32 = 0;
+    // if/else 双分支均终止 → 后续语句不可达（PL/SQL 允许，JLS 不允许）。
+    // 反向扫描时跟踪：每个分支【最后一条】语句是否终止（深度 1 处首个
+    // 非结构行）、是否跨过 else 边界、各分支终止标志。
+    let mut pending_term: Option<bool> = None;
+    let mut branch_terms: Vec<bool> = Vec::new();
+    let mut saw_else = false;
     for line in java_logic_lines.iter().rev() {
         let t = line.trim_start();
         if t.starts_with("//") || t.is_empty() {
             continue;
         }
-        if t.starts_with("} else") {
+        // 屏障：扫描回到 else 分支【内部】（depth==0，尚未跨过其收尾 `}`）时，
+        // 分支前的代码不影响分支内可达性 → 直接判可达（旧行为，承重）。
+        // depth==1 的 `} else {` 则是"刚闭合的 if/else"的分支边界，走下方跟踪。
+        if depth == 0 && t.starts_with("} else") {
             return false;
+        }
+        // else 边界（`} else {` / `} else if (`）：仅最内层（depth==1）生效，
+        // 嵌套分支的 else 不污染外层跟踪。`else {` 独立行暂不支持（与旧行为一致）。
+        if depth == 1 && t.starts_with('}') && t.contains("else") {
+            branch_terms.push(pending_term.take().unwrap_or(false));
+            saw_else = true;
         }
         let opens = t.chars().filter(|&c| c == '{').count() as i32;
         let closes = t.chars().filter(|&c| c == '}').count() as i32;
         depth += closes - opens; // reverse: } opens scope, { closes it
+                                 // 深度 1 的【首个】非结构行 = 该分支的最后一条语句（反向即末语句）。
+        if depth == 1 && pending_term.is_none() && opens == 0 && closes == 0 {
+            pending_term = Some(is_terminal_statement(t));
+        }
         if depth <= 0 {
+            // if/else（含 else-if 链）所有分支均终止 → 其后语句不可达。
+            if saw_else
+                && pending_term == Some(true)
+                && !branch_terms.is_empty()
+                && branch_terms.iter().all(|b| *b)
+                && t.contains("if")
+                && t.contains('(')
+            {
+                return true;
+            }
+            // 结构关闭，重置跟踪器（避免泄漏到外层作用域）。
+            pending_term = None;
+            branch_terms.clear();
+            saw_else = false;
             if t.starts_with("return") || t.starts_with("throw") || t.starts_with("currentState = ") {
                 return true;
             }
@@ -257,11 +290,16 @@ fn push_logic_line(proc: &mut ProcedureInfo, line: String) {
         }
         return;
     }
+    // switch 的 case/default 标签不受前序不可达影响——注释掉标签会破坏 switch。
+    let is_case_label = {
+        let s = line.trim_start();
+        s.starts_with("case ") || s.starts_with("default")
+    };
     if is_unreachable_after_terminal(&proc.java_logic_lines) {
         let is_for_query_setup = line.starts_with("List<Map<String, Object>>") && line.contains("List = mapper.select");
         let is_null_guard = line.starts_with("if (") && line.contains("List == null)");
         let is_for_loop = line.starts_with("for (Map<String, Object>");
-        if is_for_query_setup || is_null_guard || is_for_loop {
+        if is_for_query_setup || is_null_guard || is_for_loop || is_case_label {
             proc.java_logic_lines.push(line);
             return;
         }
@@ -270,7 +308,7 @@ fn push_logic_line(proc: &mut ProcedureInfo, line: String) {
     }
     // If the previous line was already marked UNREACHABLE, this line is also unreachable
     if let Some(last) = proc.java_logic_lines.last() {
-        if last.trim_start().starts_with("// UNREACHABLE:") {
+        if last.trim_start().starts_with("// UNREACHABLE:") && !is_case_label {
             proc.java_logic_lines.push(format!("// UNREACHABLE: {}", line));
             return;
         }
@@ -651,12 +689,188 @@ fn extract_assignment_target_name(target: &ogsql_parser::ast::Expr) -> Option<St
     }
 }
 
+/// `s.diff_column` 形态：root 是游标 FOR 循环记录变量或 Map 类型局部变量
+/// （生成 Java 为 Map）。Python `_is_record_field_ref` 的对偶实现。
+fn is_record_field_ref(root: &str, proc: &ProcedureInfo) -> bool {
+    let root_lower = root.to_lowercase();
+    if proc.loop_vars.contains(&root_lower) {
+        return true;
+    }
+    proc.local_vars.get(&root_lower).is_some_and(|t| t.starts_with("Map<"))
+}
+
+/// 记录字段引用 → MyBatis 占位符名 `root_field`，并登记 Java 取值表达式
+/// （`s.get("diff_column")`）。Issue #144 batch1b：动态 SQL 片段里的
+/// `s.diff_column`（游标 FOR 记录字段）此前退化为裸 `diffColumn` 占位符，
+/// 调用点生成不存在的局部变量实参。Python `_record_field_placeholder` 对偶。
+fn record_field_placeholder(root: &str, field: &str, proc: &mut ProcedureInfo) -> String {
+    let placeholder = format!("{}_{}", root, field);
+    proc.dot_access_exprs.insert(placeholder.clone(), format!("{}.get(\"{}\")", snake_to_camel(root), field));
+    proc.dot_access_roots.insert(placeholder.clone(), root.to_string());
+    placeholder
+}
+
+/// Issue #144 batch5g (Python `_process_for` 记录循环变量 DML 展开对偶):
+/// 记录型 FOR 循环（Query/Cursor，%ROWTYPE）体内产生的静态 DML 若引用
+/// `r.field`，把字段访问改写为 `#{r_field}` 占位符并登记
+/// `(r_field, "Object")` extra_param（占位符名 → `r.get("field")` 实参经
+/// `record_field_placeholder`/`dot_access_exprs` 桥接）；整记录裸引用兜底
+/// 登记 `(rJava, "Object")`（Map 实参 → Object 形参可编译）。
+fn expand_record_loop_var_dmls(proc: &mut ProcedureInfo, variable: &str, var_java: &str, dml_start: usize) {
+    let field_re = regex::Regex::new(&format!(r"(?:^|[^\w$#{{}}]){}\.(\w+)", regex::escape(variable))).unwrap();
+    let ph_re = regex::Regex::new(r"[#\$]\{(\w+)").unwrap();
+    let bare_re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(variable))).unwrap();
+
+    // Pass 1: 判定哪些 DML 引用循环变量并收集字段名（只读 sql_text）。
+    let mut work: Vec<(usize, Vec<String>)> = Vec::new();
+    for (i, dml) in proc.dml_statements.iter().enumerate().skip(dml_start) {
+        let sql_raw = dml.sql_text.clone();
+        if sql_raw.is_empty() {
+            continue;
+        }
+        let uses = ph_re.captures_iter(&sql_raw).any(|c| c.get(1).is_some_and(|m| m.as_str() == var_java))
+            || bare_re.is_match(&sql_raw);
+        if !uses {
+            continue;
+        }
+        let (masked, _) = crate::generate::mapper::mask_sql_literals(&sql_raw);
+        let mut fields: Vec<String> = Vec::new();
+        for caps in field_re.captures_iter(&masked) {
+            let f = caps.get(1).unwrap().as_str().to_string();
+            if !fields.contains(&f) {
+                fields.push(f);
+            }
+        }
+        work.push((i, fields));
+    }
+
+    // Pass 2: 登记占位符并改写 sql_text/base_sql（需要 &mut proc）。
+    for (i, fields) in work {
+        // 每个字段先登记 dot_access_exprs（record_field_placeholder 返回
+        // `root_field`，与占位符名一致）。
+        for f in &fields {
+            record_field_placeholder(variable, f, proc);
+        }
+        let rewrite = |sql: &str| -> String {
+            let (masked, spans) = crate::generate::mapper::mask_sql_literals(sql);
+            let mut out = String::with_capacity(masked.len());
+            let mut last = 0usize;
+            for caps in field_re.captures_iter(&masked) {
+                let m = caps.get(0).unwrap();
+                let field = caps.get(1).unwrap().as_str();
+                let whole = m.as_str();
+                // 保留前导边界字符（非捕获组只保证不匹配，不进替换文本）。
+                let prefix_len = whole.len() - variable.len() - 1 - field.len();
+                out.push_str(&masked[last..m.start()]);
+                out.push_str(&whole[..prefix_len]);
+                out.push_str("#{");
+                out.push_str(variable);
+                out.push('_');
+                out.push_str(field);
+                out.push('}');
+                last = m.end();
+            }
+            out.push_str(&masked[last..]);
+            crate::generate::mapper::restore_sql_literals(&out, &spans)
+        };
+        let dml = &mut proc.dml_statements[i];
+        let sql_raw = dml.sql_text.clone();
+        dml.sql_text = rewrite(&sql_raw);
+        if !dml.base_sql.is_empty() {
+            let bs = dml.base_sql.clone();
+            dml.base_sql = rewrite(&bs);
+        }
+        let mut seen: std::collections::HashSet<String> = dml.extra_params.iter().map(|(n, _)| n.clone()).collect();
+        for f in fields {
+            let ph = format!("{}_{}", variable, f);
+            if seen.insert(ph.clone()) {
+                dml.extra_params.push((ph, "Object".to_string()));
+            }
+        }
+        // 整记录裸引用兜底（少见）：Map 实参 → Object 形参可编译。
+        if bare_re.is_match(&dml.sql_text) && seen.insert(var_java.to_string()) {
+            dml.extra_params.push((var_java.to_string(), "Object".to_string()));
+        }
+    }
+}
+
+/// 片段是否引用了循环记录字段占位符（`#{j_column_name}` ← `j.column_name`）。
+/// Issue #144 batch2b：这类片段只在对应循环体内有效；concat-chain 合并把它
+/// 拖进循环外的模板会在调用点生成循环变量越界引用。Python `_frag_refs_loop_record` 对偶。
+fn frag_refs_loop_record(frag: &str, proc: &ProcedureInfo) -> bool {
+    if proc.dot_access_roots.is_empty() {
+        return false;
+    }
+    let placeholder_re = regex::Regex::new(r"[#\$]\{(\w+)").unwrap();
+    for caps in placeholder_re.captures_iter(frag) {
+        let ph = &caps[1];
+        if let Some(root) = proc.dot_access_roots.get(ph) {
+            if proc.loop_vars.contains(&root.to_lowercase()) {
+                return true;
+            }
+        }
+    }
+    let dotted_re = regex::Regex::new(r"[#\$]\{(\w+)\.\w+").unwrap();
+    for caps in dotted_re.captures_iter(frag) {
+        if proc.loop_vars.contains(&caps[1].to_lowercase()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 把 SQL 文本（模板 + 动态条件片段）中出现的记录字段占位符补进
+/// extra_params（类型 Object）。Python `_append_dot_access_params` 对偶 —
+/// Rust 的 concat-chain 片段不合并进模板文本，因此除模板本身外还要扫描
+/// dynamic_conditions 的 sql_fragment。
+fn append_dot_access_params(proc: &ProcedureInfo, texts: &[&str], extra: &mut Vec<(String, String)>) {
+    if proc.dot_access_exprs.is_empty() {
+        return;
+    }
+    let placeholder_re = regex::Regex::new(r"[#\$]\{(\w+)").unwrap();
+    let mut refs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for text in texts {
+        for caps in placeholder_re.captures_iter(text) {
+            refs.insert(caps[1].to_string());
+        }
+    }
+    let seen: std::collections::HashSet<String> = extra.iter().map(|(n, _)| n.clone()).collect();
+    for ph in proc.dot_access_exprs.keys() {
+        if refs.contains(ph) && !seen.contains(ph) {
+            extra.push((ph.clone(), "Object".to_string()));
+        }
+    }
+}
+
 /// Flatten a BinaryOp(||) concatenation tree into a SQL template with placeholders.
 /// Returns (sql_template, [(java_name, is_identifier), ...]) or None if the expression
 /// is not a recognizable SQL concatenation pattern.
-fn flatten_concat(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> Option<(String, Vec<(String, bool)>)> {
+/// Issue #144 batch4d (Python `_is_bind_prefix` + `$k` emit 对偶):
+/// `... = :' || <for-range-var>` 在动态 SQL 拼接里构造 `:1`、`:2`… 位置绑定
+/// 文本，值由 EXECUTE USING 提供。命中时把前导 `:` 换成 `$k` 标记并返回
+/// true（调用方不得再登记参数）；孤立的 `':'` 字面量（IN 子句构造器）不算。
+fn try_emit_pos_bind(parts: &mut Vec<String>, proc: &mut ProcedureInfo, var_name: &str) -> bool {
+    let prev = parts.last().map(|p| p.trim_end().to_string()).unwrap_or_default();
+    if !(prev.ends_with(':') && !prev[..prev.len() - 1].trim().is_empty()) {
+        return false;
+    }
+    if !proc.for_range_vars.contains(&var_name.to_lowercase()) {
+        return false;
+    }
+    proc.concat_bind_seq += 1;
+    let k = proc.concat_bind_seq;
+    if let Some(p) = parts.last_mut() {
+        let t = p.trim_end();
+        *p = t[..t.len() - 1].to_string();
+    }
+    parts.push(format!("${}", k));
+    true
+}
+
+fn flatten_concat(expr: &ogsql_parser::ast::Expr, proc: &mut ProcedureInfo) -> Option<(String, Vec<(String, bool)>)> {
     let mut parts: Vec<String> = Vec::new();
     let mut params: Vec<(String, bool)> = Vec::new();
+    proc.concat_bind_seq = 0;
     flatten_concat_inner(expr, proc, &mut parts, &mut params);
     if parts.is_empty() {
         return None;
@@ -685,7 +899,7 @@ fn flatten_concat(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> Optio
 fn detect_sql_concat_append(
     target_name: &str,
     expression: &ogsql_parser::ast::Expr,
-    proc: &ProcedureInfo,
+    proc: &mut ProcedureInfo,
 ) -> Option<(String, String, String)> {
     use ogsql_parser::ast::Expr;
     if let Expr::BinaryOp { left, op, .. } = expression {
@@ -698,6 +912,7 @@ fn detect_sql_concat_append(
         }
         let mut parts: Vec<String> = Vec::new();
         let mut _params: Vec<(String, bool)> = Vec::new();
+        proc.concat_bind_seq = 0;
         flatten_suffix_after_var(expression, target_name, proc, &mut parts, &mut _params);
         if parts.is_empty() {
             return None;
@@ -725,7 +940,7 @@ fn extract_leftmost_var_from_concat(expr: &ogsql_parser::ast::Expr) -> String {
 fn flatten_suffix_after_var(
     expr: &ogsql_parser::ast::Expr,
     var_name: &str,
-    proc: &ProcedureInfo,
+    proc: &mut ProcedureInfo,
     parts: &mut Vec<String>,
     params: &mut Vec<(String, bool)>,
 ) -> bool {
@@ -842,7 +1057,7 @@ fn collect_extra_params_from_template(proc: &ProcedureInfo, var_name: &str) -> V
 
 fn flatten_concat_inner(
     expr: &ogsql_parser::ast::Expr,
-    proc: &ProcedureInfo,
+    proc: &mut ProcedureInfo,
     parts: &mut Vec<String>,
     params: &mut Vec<(String, bool)>,
 ) {
@@ -861,8 +1076,46 @@ fn flatten_concat_inner(
         Expr::Literal(Literal::Float(f)) => {
             parts.push(f.clone());
         }
+        Expr::PlVariable(name) | Expr::ColumnRef(name) if name.len() >= 2 => {
+            // Issue #144 batch1b: `s.diff_column`（游标 FOR 记录字段）→
+            // `#{s_diff_column}` 占位符 + `s.get("diff_column")` 实参，
+            // 而不是退化为裸 `diffColumn`（不存在的局部变量）。
+            let root = ident_string(&name[0]);
+            if is_record_field_ref(&root, proc) {
+                let field = name[1..].iter().map(ident_string).collect::<Vec<_>>().join("_");
+                let placeholder = record_field_placeholder(&root, &field, proc);
+                parts.push(format!("#{{{}}}", placeholder));
+                params.push((placeholder, false));
+                return;
+            }
+            let var_name = ident_string(&name[name.len() - 1]);
+            // Issue #144 batch4d (Python `sql_expr_vars` 内联对偶): 字面量
+            // 赋值的变量在 concat 中展开为 SQL 片段，不发参数。
+            if let Some(inline) = proc.sql_expr_vars.get(&var_name.to_lowercase()).cloned() {
+                parts.push(inline);
+                return;
+            }
+            if try_emit_pos_bind(parts, proc, &var_name) {
+                return;
+            }
+            let java_name = crate::naming::snake_to_camel(&var_name);
+            let is_identifier = parts.last().map(|last| !last.trim_end().ends_with('\'')).unwrap_or(true);
+            if is_identifier {
+                parts.push(format!("${{{}}}", java_name));
+            } else {
+                parts.push(format!("#{{{}}}", java_name));
+            }
+            params.push((java_name, is_identifier));
+        }
         Expr::PlVariable(name) | Expr::ColumnRef(name) if !name.is_empty() => {
             let var_name = ident_string(&name[name.len() - 1]);
+            if let Some(inline) = proc.sql_expr_vars.get(&var_name.to_lowercase()).cloned() {
+                parts.push(inline);
+                return;
+            }
+            if try_emit_pos_bind(parts, proc, &var_name) {
+                return;
+            }
             let java_name = crate::naming::snake_to_camel(&var_name);
             // Determine if this is an identifier context (table/column name → ${})
             // Heuristic: if trailing text ends with a quote, it's a value → #{}
@@ -884,6 +1137,47 @@ fn flatten_concat_inner(
     }
 }
 
+/// Issue #144 batch4d (Python `_uph_for` 对偶): EXECUTE USING 实参 →
+/// 类型化 `#{name, jdbcType=…, javaType=…}` 占位符；类型不可解析时退化为
+/// 裸 `#{name}`。
+fn typed_using_placeholder(arg_name: &str, java_name: &str, proc: &ProcedureInfo) -> String {
+    let lower = arg_name.to_lowercase();
+    let squashed = |s: &str| s.to_lowercase().replace('_', "");
+    for p in &proc.parameters {
+        if squashed(&p.name) == squashed(arg_name) {
+            let jdbc = crate::type_map::sql_type_to_jdbc(&p.sql_type).unwrap_or("VARCHAR");
+            return format!("#{{{}, jdbcType={}, javaType={}}}", java_name, jdbc, p.java_type);
+        }
+    }
+    if let Some(jt) = proc
+        .local_vars
+        .get(&lower)
+        .or_else(|| proc.local_vars.get(arg_name))
+        .or_else(|| proc.out_local_vars.get(&lower))
+        .or_else(|| proc.out_local_vars.get(arg_name))
+    {
+        let jdbc = crate::type_map::java_type_to_jdbc(jt);
+        return format!("#{{{}, jdbcType={}, javaType={}}}", java_name, jdbc, jt);
+    }
+    format!("#{{{}}}", java_name)
+}
+
+/// `$k` 绝对位置 → USING 实参占位符（1 基；越界返回 None，保留 `$k` 由
+/// mapper 守卫丢弃片段）。
+fn using_placeholder_for_pos(
+    pos: u32,
+    using_args: &[ogsql_parser::ast::plpgsql::PlUsingArg],
+    proc: &ProcedureInfo,
+) -> Option<String> {
+    let arg = using_args.get(pos.checked_sub(1)? as usize)?;
+    if let Some(sql_literal) = expr_to_sql_literal(&arg.argument) {
+        return Some(sql_literal);
+    }
+    let name = extract_var_name_from_expr(&arg.argument)?;
+    let java_name = snake_to_camel(&name);
+    Some(typed_using_placeholder(&name, &java_name, proc))
+}
+
 fn handle_resolved_execute_sql(
     proc: &mut ProcedureInfo,
     sql_template: &str,
@@ -895,6 +1189,12 @@ fn handle_resolved_execute_sql(
     let mut clean_sql = sql_template.to_string();
     let dml_type = detect_dml_type(&clean_sql);
     if let Some(dml_type) = dml_type {
+        // Issue #144 batch4d: 模板中的 `$k` 位置绑定标记在 USING 位置替换前
+        // 计数 —— 动态条件片段的 `$k` 以「模板峰值 + 累计偏移」映射到 USING
+        // 实参位置（Python `_bind_off` 对偶）。
+        let bind_mark_re = regex::Regex::new(r"\$(\d+)").unwrap();
+        let template_bind_max =
+            bind_mark_re.captures_iter(&clean_sql).filter_map(|c| c[1].parse::<u32>().ok()).max().unwrap_or(0);
         for (i, arg) in execute.using_args.iter().enumerate() {
             let pos = i + 1;
             let pos_re = regex::Regex::new(&format!(r"(?::|\$){}(\b|[^0-9])", pos)).unwrap();
@@ -904,9 +1204,9 @@ fn handle_resolved_execute_sql(
                     .to_string();
             } else if let Some(arg_name) = extract_var_name_from_expr(&arg.argument) {
                 let java_name = snake_to_camel(&arg_name);
-                clean_sql = pos_re
-                    .replace_all(&clean_sql, |caps: &regex::Captures| format!("#{{{}}}{}", java_name, &caps[1]))
-                    .to_string();
+                let uph = typed_using_placeholder(&arg_name, &java_name, proc);
+                clean_sql =
+                    pos_re.replace_all(&clean_sql, |caps: &regex::Captures| format!("{}{}", uph, &caps[1])).to_string();
             }
         }
 
@@ -946,8 +1246,62 @@ fn handle_resolved_execute_sql(
             }
         }
 
-        let dynamic_conditions = collect_dynamic_conditions(proc, var_name);
-        let base_sql = resolve_dynamic_sql_text(proc, var_name).unwrap_or_default();
+        let mut dynamic_conditions = collect_dynamic_conditions(proc, var_name);
+        // Issue #144 batch4d: 片段内 `:pos` 字面量实参内联、`$k` 按
+        // 「模板绑定峰值 + 累计片段偏移」映射到 USING 位置（Python
+        // `_process_execute` 动态条件重写对偶）。未解析的 `$k` 保留，
+        // 由 mapper 侧守卫丢弃该片段。
+        let mut bind_off = template_bind_max;
+        for dc in &mut dynamic_conditions {
+            for (i, arg) in execute.using_args.iter().enumerate() {
+                let pos = i + 1;
+                let lit_re = regex::Regex::new(&format!(r":\s*{}\b", pos)).unwrap();
+                if lit_re.is_match(&dc.sql_fragment) {
+                    if let Some(sql_literal) = expr_to_sql_literal(&arg.argument) {
+                        dc.sql_fragment = lit_re.replace(&dc.sql_fragment, sql_literal.as_str()).to_string();
+                    }
+                }
+            }
+            let marks: Vec<u32> =
+                bind_mark_re.captures_iter(&dc.sql_fragment).filter_map(|c| c[1].parse::<u32>().ok()).collect();
+            let mut uniq = marks.clone();
+            uniq.sort_unstable();
+            uniq.dedup();
+            for k in uniq {
+                let abs_pos = bind_off + k;
+                if let Some(uph) = using_placeholder_for_pos(abs_pos, &execute.using_args, proc) {
+                    let re = regex::Regex::new(&format!(r"\${}\b", k)).unwrap();
+                    dc.sql_fragment = re.replace_all(&dc.sql_fragment, uph.as_str()).to_string();
+                }
+            }
+            if let Some(mx) = marks.iter().max() {
+                bind_off += mx;
+            }
+        }
+        // base_sql 是 mapper 实际渲染的 SQL —— 同样要消费 `$k`/`:N`
+        // USING 位置替换（Python `_apply_using_args_to_sql` 对 base 同样生效）。
+        let mut base_sql = resolve_dynamic_sql_text(proc, var_name).unwrap_or_default();
+        for (i, arg) in execute.using_args.iter().enumerate() {
+            let pos = i + 1;
+            let pos_re = regex::Regex::new(&format!(r"(?::|\$){}(\b|[^0-9])", pos)).unwrap();
+            if let Some(sql_literal) = expr_to_sql_literal(&arg.argument) {
+                base_sql = pos_re
+                    .replace_all(&base_sql, |caps: &regex::Captures| format!("{}{}", sql_literal, &caps[1]))
+                    .to_string();
+            } else if let Some(arg_name) = extract_var_name_from_expr(&arg.argument) {
+                let java_name = snake_to_camel(&arg_name);
+                let uph = typed_using_placeholder(&arg_name, &java_name, proc);
+                base_sql =
+                    pos_re.replace_all(&base_sql, |caps: &regex::Captures| format!("{}{}", uph, &caps[1])).to_string();
+            }
+        }
+
+        // Issue #144 batch1b: 记录字段占位符（#{s_diff_column}）可能来自
+        // concat_vars 之外的链式片段 —— 扫描模板与条件片段补 extra_params。
+        let frag_texts: Vec<&str> = dynamic_conditions.iter().map(|dc| dc.sql_fragment.as_str()).collect();
+        let mut scan_texts: Vec<&str> = vec![clean_sql.as_str()];
+        scan_texts.extend(frag_texts);
+        append_dot_access_params(proc, &scan_texts, &mut extra_params);
 
         proc.dml_statements.push(DmlStatement {
             sql_type: dml_type,
@@ -1687,7 +2041,7 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
     match method {
         "DELETE" => match args.len() {
             0 => push_logic_line(proc, format!("{}.clear();", base)),
-            1 => push_logic_line(proc, format!("{}.remove({} - 1);", base, crate::expr::coll_idx_java(idx(0)))),
+            1 => push_logic_line(proc, format!("{}.remove({} - 1);", base, crate::expr::coll_idx_java(idx(0), proc))),
             // Oracle DELETE(m,n) removes the 1-based inclusive range m..n;
             // subList is 0-based [from, to) → from = m-1, to = n.
             _ => push_logic_line(
@@ -1695,8 +2049,8 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
                 format!(
                     "{}.subList({} - 1, {}).clear();",
                     base,
-                    crate::expr::coll_idx_java(idx(0)),
-                    crate::expr::coll_idx_java(idx(1))
+                    crate::expr::coll_idx_java(idx(0), proc),
+                    crate::expr::coll_idx_java(idx(1), proc)
                 ),
             ),
         },
@@ -1709,7 +2063,7 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
                     proc,
                     format!(
                         "for (int _ext = 0; _ext < {}; _ext++) {{ {}.add(null); }}",
-                        crate::expr::coll_idx_java(idx(0)),
+                        crate::expr::coll_idx_java(idx(0), proc),
                         base
                     ),
                 );
@@ -1724,7 +2078,7 @@ fn emit_collection_method_stmt(method: &str, obj: &str, args: &[String], proc: &
                     proc,
                     format!(
                         "for (int _trim = 0; _trim < {} && !{}.isEmpty(); _trim++) {{ {}.remove({}.size() - 1); }}",
-                        crate::expr::coll_idx_java(idx(0)),
+                        crate::expr::coll_idx_java(idx(0), proc),
                         base,
                         base,
                         base
@@ -1943,28 +2297,6 @@ fn process_procedure_call(
                         if param.is_out() {
                             let arg_trimmed = arg.trim();
                             if !arg_trimmed.contains('.') && !arg_trimmed.contains('(') {
-                                // Capture the caller's ACTUAL wrapper type
-                                // before the out_local_vars insert below
-                                // overwrites it with the callee's target type —
-                                // otherwise the AtomicReference<T> mismatch
-                                // check can never fire for promoted locals.
-                                let caller_inner_pre = proc
-                                    .parameters
-                                    .iter()
-                                    .find(|p| p.is_out() && crate::naming::snake_to_camel(&p.name) == arg_trimmed)
-                                    .map(|p| p.java_type.clone())
-                                    .or_else(|| {
-                                        proc.out_local_vars
-                                            .iter()
-                                            .find(|(k, _)| crate::naming::snake_to_camel(k) == arg_trimmed)
-                                            .map(|(_, t)| t.clone())
-                                    })
-                                    .or_else(|| {
-                                        proc.local_vars
-                                            .iter()
-                                            .find(|(k, _)| crate::naming::snake_to_camel(k) == arg_trimmed)
-                                            .map(|(_, t)| t.clone())
-                                    });
                                 for vname in proc.local_vars.keys() {
                                     let vname_camel = crate::naming::snake_to_camel(vname);
                                     if vname_camel == arg_trimmed {
@@ -1972,31 +2304,12 @@ fn process_procedure_call(
                                         break;
                                     }
                                 }
-                                // AtomicReference<T> generics are invariant: a
-                                // caller OUT var typed AtomicReference<Long>
-                                // cannot feed a callee OUT param typed
-                                // AtomicReference<String> (and vice versa).
-                                // Rewrap with the coerced .get() value.
-                                if let Some(ci) = caller_inner_pre {
-                                    // local_vars may store the full
-                                    // `AtomicReference<T>` form — compare the
-                                    // INNER type against the callee's inner
-                                    // `target_type`.
-                                    let ci_inner = ci
-                                        .strip_prefix("AtomicReference<")
-                                        .or_else(|| ci.strip_prefix("atomicreference<"))
-                                        .and_then(|s| s.strip_suffix('>'))
-                                        .unwrap_or(&ci)
-                                        .to_string();
-                                    if !ci_inner.is_empty() && ci_inner != *target_type {
-                                        let inner = crate::expr::coerce_arg_to_type(
-                                            &format!("{}.get()", arg_trimmed),
-                                            target_type,
-                                            proc,
-                                        );
-                                        arg = format!("new AtomicReference<>({})", inner);
-                                    }
-                                }
+                                // Issue #144 batch4b: the carrier inner type
+                                // is only final after ALL calls are
+                                // processed ("last promotion wins"), so the
+                                // AR<T> mismatch fix runs as a post-pass
+                                // (`analyze::fix_call_arg_carriers`) over the
+                                // emitted lines — not here.
                             }
                         } else {
                             let arg_trimmed = arg.trim();
@@ -2059,7 +2372,9 @@ fn process_procedure_call(
                         // Pad a missing trailing param (DEFAULT semantics).
                         let param = &tp.parameters[pos];
                         if param.is_out() {
-                            args.push("new AtomicReference<>(null)".to_string());
+                            // Explicit type arg: diamond inference fails when
+                            // the ARG position gives no target type (#144).
+                            args.push(format!("new AtomicReference<{}>(null)", param.java_type));
                         } else if param.java_type == "long" {
                             args.push("0L".into());
                         } else if param.java_type == "int" {
@@ -2475,7 +2790,7 @@ fn process_forall_stmt(
             // If this is an array ref var, use .get() access
             let is_array_param = array_names.iter().any(|an| an.to_lowercase() == lower);
             if is_array_param {
-                call_args.push(format!("{}.get({} - 1)", jn, crate::expr::coll_idx_java(index_var)));
+                call_args.push(format!("{}.get({} - 1)", jn, crate::expr::coll_idx_java(index_var, proc)));
             } else {
                 call_args.push(jn);
             }
@@ -2496,7 +2811,7 @@ fn process_forall_stmt(
         // Check if this param is an array ref in the FORALL
         let is_array_param = array_names.iter().any(|an| an.to_lowercase() == p.name.to_lowercase());
         if is_array_param {
-            call_args.push(format!("{}.get({} - 1)", pj, crate::expr::coll_idx_java(index_var)));
+            call_args.push(format!("{}.get({} - 1)", pj, crate::expr::coll_idx_java(index_var, proc)));
         } else {
             call_args.push(pj);
         }
@@ -2631,6 +2946,29 @@ pub fn process_statement(
     match stmt {
         PlStatement::Assignment { target, expression } => {
             if let Some(var_name) = extract_assignment_target_name(target) {
+                // Issue #144 batch4d (Python `sql_expr_vars` 对偶): 字面量赋值
+                // 记录 SQL 片段供 concat 内联；非字面量赋值清除（最新赋值生效）。
+                use ogsql_parser::ast::{Expr as _AExpr, Literal as _ALit};
+                match expression {
+                    _AExpr::Literal(_ALit::String(s)) => {
+                        // 空串字面量不内联 —— Python 侧 `''` 赋值后 concat 仍发
+                        // `${var}` 参数（`issue_144_mapper_arg_fields` golden 口径）。
+                        if s.is_empty() {
+                            proc.sql_expr_vars.remove(&var_name.to_lowercase());
+                        } else {
+                            proc.sql_expr_vars.insert(var_name.to_lowercase(), format!("'{}'", s.replace('\'', "''")));
+                        }
+                    }
+                    _AExpr::Literal(_ALit::Integer(n)) => {
+                        proc.sql_expr_vars.insert(var_name.to_lowercase(), n.to_string());
+                    }
+                    _AExpr::Literal(_ALit::Float(f)) => {
+                        proc.sql_expr_vars.insert(var_name.to_lowercase(), f.clone());
+                    }
+                    _ => {
+                        proc.sql_expr_vars.remove(&var_name.to_lowercase());
+                    }
+                }
                 // Track package variable writes for de-facto constant detection
                 let var_base = var_name.split('.').next().unwrap_or(&var_name);
                 if proc.package_vars.contains_key(var_base) {
@@ -2658,10 +2996,13 @@ pub fn process_statement(
                 if let Some((target_name, sql_fragment, clause_type)) =
                     detect_sql_concat_append(&var_name, expression, proc)
                 {
-                    let chain = proc.sql_concat_chain.entry(target_name).or_default();
-                    let already_exists = chain.iter().any(|(_, f, _)| f == &sql_fragment);
-                    if !already_exists {
-                        chain.push(("true".to_string(), sql_fragment, clause_type));
+                    // Issue #144 batch2b: 循环记录字段片段不外拖（值占位符已覆盖）
+                    if !frag_refs_loop_record(&sql_fragment, proc) {
+                        let chain = proc.sql_concat_chain.entry(target_name).or_default();
+                        let already_exists = chain.iter().any(|(_, f, _)| f == &sql_fragment);
+                        if !already_exists {
+                            chain.push(("true".to_string(), sql_fragment, clause_type));
+                        }
                     }
                 }
             }
@@ -2829,10 +3170,13 @@ pub fn process_statement(
                             if let Some((target_name, sql_fragment, clause_type)) =
                                 detect_sql_concat_append(&var_name, expression, proc)
                             {
-                                let chain = proc.sql_concat_chain.entry(target_name).or_default();
-                                let already_exists = chain.iter().any(|(_, f, _)| f == &sql_fragment);
-                                if !already_exists {
-                                    chain.push((cond.clone(), sql_fragment, clause_type));
+                                // Issue #144 batch2b: 同上 —— 循环记录字段片段不外拖
+                                if !frag_refs_loop_record(&sql_fragment, proc) {
+                                    let chain = proc.sql_concat_chain.entry(target_name).or_default();
+                                    let already_exists = chain.iter().any(|(_, f, _)| f == &sql_fragment);
+                                    if !already_exists {
+                                        chain.push((cond.clone(), sql_fragment, clause_type));
+                                    }
                                 }
                             } else {
                                 all_concat = false;
@@ -2996,7 +3340,22 @@ pub fn process_statement(
             Ok(())
         }
         PlStatement::While(while_stmt) => {
-            let cond = crate::expr::bool_expr_to_java(&while_stmt.node.condition, proc);
+            let cond_raw = crate::expr::bool_expr_to_java(&while_stmt.node.condition, proc);
+            // `while (false)` 的循环体在 JLS 下不可达（`if (false)` 有豁免，
+            // `while` 没有）——TOBEFIX 降级条件发成字面 false 时 javac 报
+            // "无法访问的语句"。`java.lang.Boolean.FALSE` 不是编译期常量，
+            // 运行时同样永不进入，语义等价。
+            let cond = {
+                let no_comments = regex::Regex::new(r"/\*.*?\*/").unwrap().replace_all(&cond_raw, "");
+                if no_comments.trim() == "false" {
+                    match cond_raw.rfind("false") {
+                        Some(i) => format!("{}java.lang.Boolean.FALSE{}", &cond_raw[..i], &cond_raw[i + 5..]),
+                        None => "java.lang.Boolean.FALSE".to_string(),
+                    }
+                } else {
+                    cond_raw
+                }
+            };
             if let Some(label) = &while_stmt.node.label {
                 push_logic_line(proc, format!("{}: while ({}) {{", label, cond));
             } else {
@@ -3041,6 +3400,10 @@ pub fn process_statement(
                     if !proc.local_vars.contains_key(&var_lower) {
                         proc.local_vars.insert(var_lower.clone(), "int".into());
                         proc.range_loop_counters.insert(var_lower.clone());
+                        // Issue #144 batch4d (Python `_for_range_vars` 对偶):
+                        // 该计数器是循环临时变量 —— `':' || n` 产出位置绑定
+                        // 文本而非 mapper 参数。
+                        proc.for_range_vars.insert(var_lower.clone());
                     }
                     // Issue #136-E: bounds must be numeric for `counter <= bound`
                     // and the counter assignment — record/Map reads yield Object
@@ -3110,6 +3473,10 @@ pub fn process_statement(
                     push_logic_line(proc, format!("// for {} in query: {}", var, clean_sql));
                     proc.local_vars.insert(for_stmt.node.variable.to_lowercase(), "Map<String, Object>".into());
                     proc.local_var_defaults.remove(&for_stmt.node.variable);
+                    // Issue #144 batch3/batch1b: 循环记录变量注册为 Map 并登记
+                    // loop_vars，循环体内 r_date.xxx / s.diff_column 才能走
+                    // 记录字段分支（Python `_loop_vars` 对偶）。
+                    proc.loop_vars.insert(for_stmt.node.variable.to_lowercase());
                     proc.imports.insert("import java.util.List;".to_string());
                     proc.imports.insert("import java.util.Map;".to_string());
                     proc.imports.insert("import java.util.ArrayList;".to_string());
@@ -3150,6 +3517,7 @@ pub fn process_statement(
                     push_logic_line(proc, format!("// for {} in cursor {}", var, cursor_java));
                     proc.local_vars.insert(for_stmt.node.variable.to_lowercase(), "Map<String, Object>".into());
                     proc.local_var_defaults.remove(&for_stmt.node.variable);
+                    proc.loop_vars.insert(for_stmt.node.variable.to_lowercase());
                     proc.imports.insert("import java.util.List;".to_string());
                     proc.imports.insert("import java.util.Map;".to_string());
                     proc.imports.insert("import java.util.ArrayList;".to_string());
@@ -3204,8 +3572,23 @@ pub fn process_statement(
             if let Some(v) = &active_range_push {
                 proc.active_range_fors.push(v.clone());
             }
+            let dml_len_before_body = proc.dml_statements.len();
             for s in &for_stmt.node.body {
                 process_statement(s, proc, ctx)?;
+            }
+            // Issue #144 batch5g (Python `_process_for` 记录循环变量 DML 展开
+            // 对偶): FOR r IN query/cursor（%ROWTYPE，循环体内注册为
+            // Map<String,Object>）的循环体 DML 若引用 `r.field`，改写为
+            // `#{r_field}` 占位符并登记 `(r_field, "Object")` extra_param；
+            // 裸 `r` 引用兜底登记 `(rJava, "Object")`。
+            let var_lower_f = for_stmt.node.variable.to_lowercase();
+            // 注意 Python 仅 Cursor 分支落到该后处理（Query/Range 分支提前
+            // return）—— Query-FOR 的 `r.field` 保持 `#{rJava.fieldCamel}`
+            // 点号方言 + 整记录 Map 实参，这里必须同样只覆盖 Cursor。
+            let is_record_loop_var = matches!(for_stmt.node.kind, ogsql_parser::ast::plpgsql::PlForKind::Cursor { .. })
+                && proc.local_vars.get(&var_lower_f).is_some_and(|t| t.starts_with("Map<"));
+            if is_record_loop_var {
+                expand_record_loop_var_dmls(proc, &for_stmt.node.variable, &var, dml_len_before_body);
             }
             push_logic_line(proc, "}".into());
             if let Some(restore) = range_restore {
@@ -3630,7 +4013,7 @@ pub fn process_statement(
                                 format!(
                                     "((java.util.Map<String, Object>) {}.get({} - 1)).put(\"{}\", {});",
                                     base,
-                                    crate::expr::coll_idx_java(&idx),
+                                    crate::expr::coll_idx_java(&idx, proc),
                                     field_camel,
                                     v
                                 ),
@@ -3675,7 +4058,7 @@ pub fn process_statement(
                             // Auto-extend before set (review #129): Oracle
                             // requires a prior EXTEND and raises otherwise;
                             // padding with nulls keeps generated code total.
-                            let idx_java = crate::expr::coll_idx_java(&idx);
+                            let idx_java = crate::expr::coll_idx_java(&idx, proc);
                             // Review #129 R4: a non-trivial index (function
                             // call, NEXT/ternary, arithmetic) would be
                             // evaluated twice (while + set) — bind it once.
@@ -3968,6 +4351,59 @@ mod tests {
         assert_eq!(text.matches("for (int i = ").count(), 1, "only the outer loop may declare int i:\n{}", text);
         assert!(text.contains("for (i = 1; i <= 3; i++)"), "inner loop reuses outer counter:\n{}", text);
         assert!(text.contains("__forSave"), "save/restore temporaries expected:\n{}", text);
+    }
+
+    #[test]
+    fn test_expand_record_loop_var_dmls_rewrites_field_refs() {
+        // Issue #144 batch5g: 记录型 cursor-FOR 循环体内 DML 的 `r.field`
+        // 引用改写为 `#{r_field}` 占位符 + `(r_field, "Object")` extra_param，
+        // sql_text 与 base_sql 同步改写；dml_start 之前的 DML 不受影响。
+        let mut proc = empty_proc();
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Select,
+            method_id: "selectY".into(),
+            sql_text: "SELECT r_date.x FROM t".into(),
+            ..Default::default()
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Update,
+            method_id: "updateX".into(),
+            sql_text: "UPDATE t SET a = #{other} WHERE d = r_date.withdrawal_date AND e = r_date.cap_date".into(),
+            base_sql: "UPDATE t SET a = ? WHERE d = r_date.withdrawal_date".into(),
+            extra_params: vec![("other".into(), "String".into())],
+            ..Default::default()
+        });
+        expand_record_loop_var_dmls(&mut proc, "r_date", "rDate", 1);
+        let d = &proc.dml_statements[1];
+        assert!(d.sql_text.contains("#{r_date_withdrawal_date}"), "sql_text: {}", d.sql_text);
+        assert!(d.sql_text.contains("#{r_date_cap_date}"), "sql_text: {}", d.sql_text);
+        assert!(d.base_sql.contains("#{r_date_withdrawal_date}"), "base_sql: {}", d.base_sql);
+        assert!(d.extra_params.contains(&("r_date_withdrawal_date".to_string(), "Object".to_string())));
+        assert!(d.extra_params.contains(&("r_date_cap_date".to_string(), "Object".to_string())));
+        assert_eq!(
+            proc.dot_access_exprs.get("r_date_withdrawal_date").map(|s| s.as_str()),
+            Some("rDate.get(\"withdrawal_date\")")
+        );
+        // dml_start 之前的 DML 不得改写。
+        assert!(proc.dml_statements[0].sql_text.contains("r_date.x"));
+        assert!(proc.dml_statements[0].extra_params.is_empty());
+    }
+
+    #[test]
+    fn test_expand_record_loop_var_dmls_bare_record_fallback() {
+        // 整记录裸引用（SQL 文本中的裸 `r_date`，非 `r_date.field`）兜底登记
+        // `(rDate, "Object")`；注意 `#{rDate}` 占位符形态在 Python 侧同样不
+        // 触发兜底（bare 检查针对 snake 变量名）。
+        let mut proc = empty_proc();
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "insertX".into(),
+            sql_text: "INSERT INTO t (a) VALUES (r_date)".into(),
+            ..Default::default()
+        });
+        expand_record_loop_var_dmls(&mut proc, "r_date", "rDate", 0);
+        let d = &proc.dml_statements[0];
+        assert!(d.extra_params.contains(&("rDate".to_string(), "Object".to_string())), "{:?}", d.extra_params);
     }
 
     #[test]

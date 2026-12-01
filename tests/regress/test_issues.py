@@ -1020,7 +1020,8 @@ class TestIssue48_LongCompareToString:
 
         # proc_check_count should have Long or == comparisons, not string
         has_long_compare = bool(re.search(
-            r'compareTo\s*\(\s*Long\.valueOf|compareTo\s*\(\s*\d+L?\s*\)|==\s*\d+L?\b',
+            r'compareTo\s*\(\s*Long\.valueOf|compareTo\s*\(\s*\d+L?\s*\)|==\s*\d+L?\b'
+            r'|Objects\.equals\([^,]+,\s*(?:Long\.parseLong|\d+L?\b)',
             svc
         ))
         assert has_long_compare, (
@@ -1380,7 +1381,7 @@ class TestIssue62_SubstrHelper:
 
     def test_helper_method_emitted(self, cached_ast, tmp_path):
         svc = self._gen_svc(cached_ast, tmp_path)
-        assert "private String _substr(String str, Object pos, Object len)" in svc, (
+        assert "private static String _substr(String str, Object pos, Object len)" in svc, (
             "Issue #62: _substr helper method not generated"
         )
 
@@ -1480,6 +1481,515 @@ class TestStringTargetHelperCoercion:
         assert re.search(r'vRec\.get\("amount"\)\s*!=\s*null', svc)
 
 
+class TestIssue144R1_InOutCarrier:
+    """R1-P2 (gh_comment 4731279898): parser reports `IN OUT` params with mode
+    "IN OUT"; `Parameter.is_out` only accepted OUT/INOUT so the param stayed a
+    plain local — callee writes never reached the caller. Mode is normalized
+    to INOUT; the carrier path must then apply end-to-end: callee signature
+    takes AtomicReference, the caller's locals are promoted, the call passes
+    the carrier itself, and post-call reads use .get() so the caller observes
+    the written-back value."""
+
+    SQL_FILE = "issue_144_inout_caller.sql"
+
+    def test_in_out_params_become_carriers(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
+        assert "prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum)" in svc, (
+            f"IN OUT params must be AtomicReference carriers, got:\n{svc[:1500]}"
+        )
+
+    def test_caller_passes_carrier_and_reads_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
+        assert "this.prcSet(((Number) (pX)).longValue(), vMsg, vNum);" in svc, (
+            f"IN OUT call must pass the AtomicReference itself, got:\n{svc[:1500]}"
+        )
+        assert "vAfter = vMsg.get();" in svc, (
+            f"post-call read must observe the write-back via .get(), got:\n{svc[:1500]}"
+        )
+        assert "vNum.get() > 5" in svc, (
+            f"IN OUT numeric local must be read through the carrier, got:\n{svc[:1500]}"
+        )
+
+
+class TestIssue144R1_ExprOutCall:
+    """R1-P3 (gh_comment 4731279902): OUT calls buried in expressions — IF
+    conditions, RETURN expressions, nested call arguments — must still
+    promote their OUT-position locals to AtomicReference, otherwise the
+    generated call passes a plain value where the callee requires a carrier
+    (mvn compile failure)."""
+
+    SQL_FILE = "issue_144_expr_out_call.sql"
+
+    def test_condition_call_promotes_out_local(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
+        assert "AtomicReference<Long> vOut" in svc, (
+            f"OUT local used in IF-condition call must be a carrier, got:\n{svc[:1500]}"
+        )
+        assert "this.bump(vOut) > 0" in svc, (
+            f"condition call must pass the carrier itself, got:\n{svc[:1500]}"
+        )
+
+    def test_return_and_nested_arg_calls_promote_out_local(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
+        assert "return _toLong(_dAdd(_toDouble(this.bump(vOut)), _toDouble(pN)));" in svc, (
+            f"RETURN-expression call must pass the carrier, got:\n{svc[:1500]}"
+        )
+        assert "this.wrap(((Number) (pN)).longValue(), vOut)" in svc, (
+            f"nested-arg call must pass the carrier, got:\n{svc[:1500]}"
+        )
+
+
+class TestIssue144R1_ExprOutWriteback:
+    """R1-P4 (gh_comment 4731279909): an OUT/INOUT argument inside an
+    expression-position call must still get temp-carrier pre/post write-back —
+    previously `_plan_out_arg_expr` dropped them, so the callee's OUT value
+    never reached the caller's variable (runtime OUT_AFTER stayed NULL)."""
+
+    SQL_FILE = "issue_144_expr_out_writeback.sql"
+
+    def test_in_param_out_arg_gets_writeback(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
+        call_idx = svc.find("this.bump(")
+        wb_idx = svc.find("pSeed = ", call_idx)
+        assert call_idx != -1 and wb_idx != -1 and wb_idx > call_idx, (
+            f"write-back must follow the expression call, got:\n{svc[:1500]}"
+        )
+        assert "AtomicReference<Long> __out_arg" in svc, (
+            f"temp carrier declaration must be emitted, got:\n{svc[:1500]}"
+        )
+        # The write-back must land BEFORE p_after reads p_seed, so the OUT
+        # param observes the callee's value (PL/pgSQL semantics).
+        assert svc.find("pAfter.set", wb_idx) > wb_idx, (
+            f"p_after assignment must come after the write-back, got:\n{svc[:1500]}"
+        )
+
+    def test_return_position_evaluates_then_writebacks(self, tmp_path):
+        # R2-P3 (gh_comment 4733650514): the return-position write-back was
+        # dropped as "unreachable", losing the SQL side effect — the caller's
+        # variable kept its pre-call value. The return expression is now
+        # evaluated into a temp, the write-back runs, then the temp returns.
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
+        fnc_idx = svc.find("public Long fnc")
+        assert fnc_idx != -1
+        fnc_body = svc[fnc_idx:]
+        eval_idx = fnc_body.find("= this.bump(")
+        wb_idx = fnc_body.find("pSeed = ", eval_idx)
+        ret_idx = fnc_body.find("return _exprOutRet", wb_idx)
+        assert eval_idx != -1, f"return expr must be evaluated into a temp, got:\n{fnc_body[:800]}"
+        assert wb_idx != -1 and wb_idx > eval_idx, (
+            f"write-back must follow the call evaluation, got:\n{fnc_body[:800]}"
+        )
+        assert ret_idx != -1 and ret_idx > wb_idx, (
+            f"return of the temp must come after the write-back, got:\n{fnc_body[:800]}"
+        )
+
+
+class TestIssue144R1_BoxedNumCompare:
+    """R1-P5 (gh_comment 4731279911): boxed Long/Integer operands must use
+    value comparison, not Java reference `==`/`!=`; SQL NULL three-valued
+    logic must be preserved (`NULL <> 1` → false, not true); `_toLong`/
+    `_toInteger`/`_toDouble` must return null on NULL input, not 0."""
+
+    SQL_FILE = "issue_144_boxed_num_compare.sql"
+
+    def test_boxed_equality_is_value_compare_with_null_guards(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # Long = Long must be Objects.equals-based, never `vA == vB`.
+        assert "java.util.Objects.equals(vA, vB)" in svc, (
+            f"boxed Long equality must be value comparison, got:\n{svc[:1500]}"
+        )
+        assert not re.search(r'\bvA\s*==\s*vB\b', svc), (
+            f"reference == on boxed Longs must not be emitted, got:\n{svc[:1500]}"
+        )
+        # 1000 literal case: type-matched suffix (1000L for Long).
+        assert "java.util.Objects.equals(vA, 1000L)" in svc, (
+            f"Long vs int literal must be type-matched, got:\n{svc[:1500]}"
+        )
+
+    def test_null_three_valued_logic_preserved(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # `v_a <> 1` with v_a possibly NULL must be guarded: isNull check
+        # before the negated equals, so UNKNOWN stays false.
+        assert re.search(
+            r'Objects\.isNull\(vA\).*Objects\.isNull\(1L\).*!java\.util\.Objects\.equals\(vA, 1L\)',
+            svc,
+        ), f"NULL <> literal must keep three-valued false path, got:\n{svc[:1500]}"
+        # CASE operand form: no bare `==` between boxed vars.
+        assert "vA == vB" not in svc and "vA == 1000" not in svc, (
+            f"CASE comparisons must not use reference ==, got:\n{svc[:1500]}"
+        )
+
+    def test_to_x_helpers_return_null_not_zero(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
+        # R2-P6: String×numeric compares now route through `_sqlNum*` helpers,
+        # so `_toInteger`/`_toDouble` are no longer emitted here; `_toLong`
+        # still backs the String→NUMBER assignment. Every `_toX` helper that
+        # IS emitted must keep the R1-P5 null (not 0) contract.
+        emitted = []
+        for helper in ("_toLong", "_toInteger", "_toDouble"):
+            m = re.search(rf'private static [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
+            if m:
+                emitted.append((helper, m.group(1)))
+        assert emitted, "expected at least one _toX helper in generated service"
+        for helper, body in emitted:
+            assert "return 0" not in body and "return 0L" not in body and "return 0.0d" not in body, (
+                f"{helper} must return null on NULL input (SQL UNKNOWN), got:\n{body}"
+            )
+            assert "return null" in body
+
+
+class TestIssue144R2_PromotedCollRead:
+    """R2-P1: promoted collection carriers (AtomicReference<Map<..>>) keep
+    indexed element reads `v_arr(key)` — `AR.get(arg)` has no such overload.
+    Reads inside call argument lists hit `_patch_promoted_var_reads` skip
+    patterns and previously escaped the `var.get(key)` → `var.get().get(key)`
+    rewrite (BigfundService vBicArray, sortjavac 0→3 regression)."""
+
+    SQL_FILE = "issue_144_promoted_coll_read.sql"
+
+    def test_collection_local_promoted_to_carrier(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert "AtomicReference<Map<String, Object>> vArr" in svc, (
+            f"IN OUT collection local must be promoted, got:\n{svc[:1500]}"
+        )
+
+    def test_indexed_read_inside_call_args_is_unwrapped(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert "vArr.get().get(String.valueOf(1))" in svc, (
+            f"element read must unwrap carrier first, got:\n{svc[:1500]}"
+        )
+        # No surviving `vArr.get(<arg>)` — AR.get() takes no arguments.
+        assert not re.search(r'\bvArr\.get\([^)\s]', svc), (
+            f"bare vArr.get(arg) on the carrier must not remain, got:\n{svc[:1500]}"
+        )
+
+    def test_collection_local_carrier_starts_empty_not_null(self, tmp_path):
+        # R2-P4 (gh_comment 4733650518): `new AtomicReference<>(null)` made
+        # every `vArr.get().get(key)` read NPE; PL/SQL collection locals
+        # auto-vivify, so the carrier must wrap an empty collection.
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CollRead"))
+        assert re.search(
+            r'AtomicReference<Map<String, Object>> vArr = new AtomicReference<>\(new java\.util\.HashMap<>\(\)\);',
+            svc,
+        ), f"collection carrier must init to an empty map, got:\n{svc[:1500]}"
+
+
+class TestIssue144R2_StubCastDiamond:
+    """R2-P2: TODO-stubs rendered under a cast inside `new AtomicReference<>()`
+    cannot rely on diamond inference — `(Map<String, Object>) new HashMap<>()`
+    infers HashMap<Object,Object> which is not convertible (InstXmlInterface
+    sortjavac regression). Stubs must emit explicit type arguments."""
+
+    SQL_FILE = "issue_144_stub_typed.sql"
+
+    def test_cast_position_stub_has_explicit_type_args(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue144StubTyped"))
+        assert "(Map<String, Object>) /* TODO: implement map_object()" in svc, (
+            f"cast-position TODO stub scenario missing, got:\n{svc[:1500]}"
+        )
+        assert "new java.util.HashMap<String, Object>()" in svc, (
+            f"stub must carry explicit type arguments, got:\n{svc[:1500]}"
+        )
+        stub_lines = [l for l in svc.splitlines() if "TODO: implement map_object" in l]
+        assert stub_lines and all("new java.util.HashMap<>()" not in l for l in stub_lines), (
+            f"diamond HashMap stub must not remain (Object,Object inference), "
+            f"got:\n{svc[:1500]}"
+        )
+
+
+class TestIssue144R3_ToxUnboxConsumer:
+    """R3 (devin-issue144-025): `_toLong`/`_toInteger`/`_toDouble` return null
+    on NULL input (R1-P5). Unboxing consumers must classify: boxed targets
+    keep null propagation (`.set(_toLong(x))`), arithmetic/Number-unboxing
+    contexts get an explicit null decision (`requireNonNullElse(..., 0)`),
+    and String→numeric assignment must not double-wrap the helper."""
+
+    SQL_FILE = "issue_144_tox_unbox_consumer.sql"
+
+    def test_round_propagates_null(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        # R2-P5 (gh_comment 4733650526): ROUND(NULL, n) must be NULL, not 0 —
+        # `_dRound` evaluates the operand once and propagates null; the OUT
+        # write-back routes the nullable result through `_toLong`.
+        assert re.search(
+            r'pOPrice\.set\(_toLong\(_dRound\(_toDouble\(pOPrice\.get\(\)\), _toDouble\(2\)\)\)\)',
+            svc,
+        ), f"ROUND must propagate null via _dRound, got:\n{svc[:2000]}"
+        assert "Math.round(requireNonNullElse" not in svc and "Math.round(_toDouble(" not in svc, (
+            f"unguarded Math.round on a nullable operand must not remain, got:\n{svc[:2000]}"
+        )
+
+    def test_out_set_propagates_boxed_null(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        # String→OUT-NUMBER assign: `_toLong` result is boxed Long; null must
+        # propagate into the AtomicReference instead of unboxing NPE.
+        assert "pOOut.set(_toLong(pS))" in svc, (
+            f"OUT .set() must accept the boxed-nullable helper result, got:\n{svc[:2000]}"
+        )
+        assert not re.search(r'pOOut\.set\(\(\(Number\)\s*_toLong', svc), (
+            f".set() must not unbox _toLong via ((Number) ...).longValue(), "
+            f"got:\n{svc[:2000]}"
+        )
+
+    def test_string_numeric_assign_not_double_wrapped(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        assert "pN = _toLong(pS)" in svc, (
+            f"String→Long assign must route through the helper once, got:\n{svc[:2000]}"
+        )
+        assert "_toLong(_toLong(" not in svc, (
+            f"helper must not be double-wrapped, got:\n{svc[:2000]}"
+        )
+
+    def test_arithmetic_operand_propagates_null(self, tmp_path):
+        # R2-P5 (gh_comment 4733650526): the old `requireNonNullElse(..., 0)`
+        # folded NULL back to 0 (NULL+1 evaluated to 1; ground truth NULL).
+        # `_dAdd` evaluates each operand once and propagates null instead.
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
+        assert re.search(
+            r'_dAdd\(_toDouble\(pS\), _toDouble\(1\)\)',
+            svc,
+        ), f"arithmetic must propagate null via _dAdd, got:\n{svc[:2000]}"
+        assert "requireNonNullElse(_toDouble(pS), 0.0d)" not in svc, (
+            f"null→0 folding must not remain on the arithmetic operand, "
+            f"got:\n{svc[:2000]}"
+        )
+
+    def test_tox_canonical_folds_redundant_unbox(self):
+        # `((Number)(_toX(...))).Y()` / `_toX(...).Y()` / `(_toX(...)).Y()`
+        # unbox wrappers are redundant and NPE on the helper's null result —
+        # collapse to the boxed helper call (accessor kind must match).
+        assert fg._tox_canonical("((Number) (_toLong(x))).longValue()") == "(_toLong(x))"
+        assert fg._tox_canonical("((Number) _toLong(x)).longValue()") == "_toLong(x)"
+        assert fg._tox_canonical("_toLong(x).longValue()") == "_toLong(x)"
+        assert fg._tox_canonical("(_toDouble(p)).doubleValue()") == "(_toDouble(p))"
+        # kind mismatch (Long helper via .doubleValue()) must NOT fold
+        assert fg._tox_canonical("((Number) (_toLong(x))).doubleValue()") == \
+            "((Number) (_toLong(x))).doubleValue()"
+        # non-helper exprs untouched
+        assert fg._tox_canonical("((Number) (foo(bar))).longValue()") == \
+            "((Number) (foo(bar))).longValue()"
+
+    def test_collapse_tox_unbox_line(self):
+        # promoted-carrier `.set()` line shape from the corpus NPEs
+        assert fg._collapse_tox_unbox_line(
+            "            pO.set(((Number) _toLong(vX.get())).longValue());"
+        ) == "            pO.set(_toLong(vX.get()));"
+        assert fg._collapse_tox_unbox_line(
+            "        return _toLong(vPrice.get()).longValue();"
+        ) == "        return _toLong(vPrice.get());"
+        # unbox nested inside the (Number) cast: fold inner, keep null-safe cast
+        assert fg._collapse_tox_unbox_line(
+            "return ((Number) (_toDouble(p)).doubleValue()) + 1;"
+        ) == "return ((Number) (_toDouble(p))) + 1;"
+        # unrelated ((Number) ...) lines untouched
+        assert fg._collapse_tox_unbox_line(
+            "Long v = ((Number) (foo(bar))).longValue();"
+        ) == "Long v = ((Number) (foo(bar))).longValue();"
+
+
+class TestIssue144R2_InOutModes:
+    """R2-P1 (gh_comment 4733650510): IN OUT params are promoted to
+    AtomicReference carriers, but the service-method prologue emitted an
+    unconditional `pX.set(null)` for every is_out param — wiping the input
+    the callee must read (PL/SQL INOUT inherits the caller's value; only
+    pure OUT starts undefined). `p_x := p_x + 1` on input 41 must yield 42,
+    not 1."""
+
+    SQL_FILE = "issue_144_inout_modes.sql"
+
+    def test_inout_entry_does_not_clear_carrier(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutModes"))
+        assert ".set(null)" not in svc, (
+            f"INOUT carriers must keep the caller's value at entry, got:\n{svc[:2000]}"
+        )
+
+    def test_inout_body_reads_input_before_write(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "InoutModes"))
+        # both `IN OUT` and `INOUT` spellings normalize to INOUT and must
+        # read pX.get() for the `p_x + 1` RHS before the write-back .set()
+        assert svc.count("pX.get()") >= 4, (
+            f"INOUT body must read the incoming carrier value, got:\n{svc[:2000]}"
+        )
+        assert "return pX.get();" in svc, (
+            f"INOUT read-before-write must return the updated carrier, got:\n{svc[:2000]}"
+        )
+
+
+class TestIssue144R2_CrossTypeOut:
+    """R2-P2 (gh_comment 4733650511): a cross-type OUT/INOUT actual argument
+    (caller carrier inner != callee target inner) got an EMPTY temp
+    AtomicReference — the caller's current value never reached the callee
+    (INOUT 5 arrived as null). INOUT must seed the temp from arg.get()
+    coerced to the target inner; pure OUT stays empty (PL/SQL)."""
+
+    SQL_FILE = "issue_144_cross_type_out.sql"
+
+    def test_inout_actual_seeds_temp_carrier(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
+        assert re.search(
+            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(_toLong\(pSrc\.get\(\)\)\);',
+            svc,
+        ), f"INOUT cross-type temp carrier must be seeded from pSrc.get(), got:\n{svc[:2500]}"
+
+    def test_pure_out_actual_stays_empty(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
+        assert re.search(
+            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(\);',
+            svc,
+        ), f"pure OUT cross-type temp carrier must stay empty, got:\n{svc[:2500]}"
+
+    def test_writeback_uses_nullsafe_coercion(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
+        assert "pSrc.set(_toInteger(__out_arg" in svc, (
+            f"INOUT write-back must coerce via null-safe _toInteger, got:\n{svc[:2500]}"
+        )
+        assert "pDst.set(_toInteger(__out_arg" in svc, (
+            f"OUT write-back must coerce via null-safe _toInteger, got:\n{svc[:2500]}"
+        )
+
+
+class TestIssue144R2_ReturnOutWriteback:
+    """R2-P3 (gh_comment 4733650514): OUT/INOUT arguments inside a
+    return/throw-position call had their post-call write-back skipped as
+    "unreachable", so the caller's carrier kept its pre-call value. The
+    return expression is now evaluated into a temp carrier, the write-back
+    runs, and only then is the temp returned/thrown."""
+
+    SQL_FILE = "issue_144_return_out_writeback.sql"
+
+    def test_return_expr_evaluates_into_temp(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
+        assert re.search(
+            r'Long _exprOutRet\d+ = this\.fncSet\(__out_arg\d+\);',
+            svc,
+        ), f"return expression must be captured into a temp, got:\n{svc[:2500]}"
+
+    def test_writeback_runs_before_return(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
+        m = re.search(
+            r'pSrc\.set\(_toInteger\(__out_arg\d+\.get\(\)\)\);\s*\n\s*return _exprOutRet\d+;',
+            svc,
+        )
+        assert m, f"write-back must precede the return of the temp, got:\n{svc[:2500]}"
+
+    def test_bare_return_keeps_unreachable_skip(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
+        assert not re.search(r'return;\s*\n\s*p\w+\.set\(', svc), (
+            f"bare return must not be followed by write-back, got:\n{svc[:2500]}"
+        )
+
+
+class TestIssue144R2_ArithNullProp:
+    """R2-P5 (gh_comment 4733650526): arithmetic/ROUND folded SQL NULL to 0
+    via `requireNonNullElse(..., 0)` inside `_toDouble` coercions, so
+    `NULL + 1` returned 1 instead of NULL. Numeric ops now route through
+    `_d*`/`_bd*` helpers that propagate null, each argument evaluated once."""
+
+    SQL_FILE = "issue_144_arith_null_prop.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "NullArith"))
+
+    def test_add_propagates_null(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dAdd(_toDouble(pS), _toDouble(1)));" in svc, (
+            f"String+int must route through null-propagating _dAdd, got:\n{svc[:2500]}"
+        )
+        assert "requireNonNullElse(_toDouble(pS), 0.0" not in svc, (
+            f"NULL must not be folded to 0, got:\n{svc[:2500]}"
+        )
+
+    def test_numeric_add_and_chain(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dAdd(_toDouble(pX), _toDouble(1)));" in svc
+        assert "return _toLong(_dAdd(_dAdd(_toDouble(pA), _toDouble(pB)), _toDouble(1)));" in svc
+
+    def test_round_and_mod_helpers(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dRound(_toDouble(pS), _toDouble(2)));" in svc
+        assert "return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));" in svc
+        assert "private static Double _dRound(Double v, Double s)" in svc
+        assert "private static Double _dMod(Double a, Double b)" in svc
+
+    def test_abs_uses_dunary(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));" in svc
+        assert "private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f)" in svc
+
+
+class TestIssue144R2_Cmp3vl:
+    """R2-P6 (gh_comment 4733650528): SQL `=`/`<>` is three-valued. Value
+    contexts (BOOLEAN assignment / OUT param / return) must preserve
+    UNKNOWN as Java null (`_sql*3v` helpers); condition contexts use the
+    `_sql*3` boolean forms where UNKNOWN is false. Numeric compares route
+    through BigDecimal compareTo (scale-insensitive, no `==` on boxed
+    Double) and operands are evaluated exactly once via Suppliers."""
+
+    SQL_FILE = "issue_144_cmp_3vl.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "Cmp3vl"))
+
+    def test_value_context_preserves_unknown(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # `p_out := (p_x = 1)` — BOOLEAN OUT carrier gets `_sqlEq3v` → null on UNKNOWN
+        assert "_sqlEq3v(" in svc, (
+            f"BOOLEAN value context must use null-preserving _sqlEq3v, got:\n{svc[:2500]}"
+        )
+        assert "private static Boolean _sqlEq3v" in svc
+        assert "private static boolean _sqlNullish" in svc
+
+    def test_condition_context_uses_boolean_form(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # `IF NULL <> 1` / `IF p_x <> p_x` — UNKNOWN must skip THEN
+        assert "_sqlNe3(" in svc or "_sqlNumNe3(" in svc, (
+            f"condition context must use boolean _sql*3 helpers, got:\n{svc[:2500]}"
+        )
+
+    def test_numeric_compare_uses_bigdecimal(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # `'1.5' = 1.5` / `p_d <> 1.5` — no boxed ==/!= on Double
+        assert "_sqlNumEq3(" in svc, (
+            f"String/Double compare must route through _sqlNumEq3, got:\n{svc[:2500]}"
+        )
+        assert "_sqlNumNe3(" in svc
+        assert "_ba.compareTo(_bb)" in svc
+        assert " pA == pB" not in svc and "!= pB" not in svc
+
+    def test_single_eval_via_object_args(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # impure operands are plain Object args — Java evaluates each exactly once
+        assert "_sqlNe3(this." in svc or "_sqlNumNe3(" in svc
+        assert "Supplier" not in svc
+
+
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
 
 class TestIssue83_OutCrossPkgCall:
@@ -1493,12 +2003,13 @@ class TestIssue83_OutCrossPkgCall:
 
     def test_cross_pkg_out_args_pass_reference_not_get(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
-        # 同文件同 schema 包合并为 1 个 Service（#70 行为），caller 过程落入 CalleeService
+        # 同文件同 schema 包合并为 1 个 Service（#70 行为），caller 过程落入 CalleeService；
+        # 合并后同服务内调用渲染为 this.f(...)（#144 batch6b，同 rust 009 merge_file_packages）
         svc = _read_generated(out_dir, "src/main/java/com/example/demo/service/CalleeService.java")
-        assert "calleeService.buildIncremental(pRunId, vRows, vMonths);" in svc, (
+        assert "this.buildIncremental(pRunId, vRows, vMonths);" in svc, (
             f"OUT args must pass the AtomicReference itself, got:\n{svc[:1500]}"
         )
-        assert "calleeService.planIncrement(\"x\", vRows, vMonths);" in svc, (
+        assert "this.planIncrement(\"x\", vRows, vMonths);" in svc, (
             f"OUT args must pass the AtomicReference itself, got:\n{svc[:1500]}"
         )
 
@@ -1513,8 +2024,9 @@ class TestIssue103_HandlerCallArgs:
     def test_handler_cross_pkg_calls_keep_all_args(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, "src/main/java/com/example/demo/service/CalleeService.java")
-        assert "calleeService.simpleLog(pX);" in svc, f"handler 1-arg call missing:\n{svc[:1500]}"
-        assert "calleeService.simpleLog(pX, \"detail\");" in svc, (
+        # 同源文件多包合并进同一 Service → this.f(...)（#144 batch6b）
+        assert "this.simpleLog(pX);" in svc, f"handler 1-arg call missing:\n{svc[:1500]}"
+        assert "this.simpleLog(pX, \"detail\");" in svc, (
             f"handler 2-arg call must keep both args:\n{svc[:1500]}"
         )
 

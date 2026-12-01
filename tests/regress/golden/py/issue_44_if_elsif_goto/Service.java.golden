@@ -17,6 +17,25 @@ public class Issue44IfElsifGotoService {
     public Issue44IfElsifGotoService(Issue44IfElsifGotoMapper issue44IfElsifGotoMapper) {
         this.issue44IfElsifGotoMapper = issue44IfElsifGotoMapper;
     }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
+
+    private static Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Integer.parseInt(_s);
+    }
     // Source: pkg_issue44_bugs.proc_dynamic_sql_if_else (PROCEDURE) — issue_44_if_elsif_goto.sql:56-95
     public void procDynamicSqlIfElse(String pStatus, String pDate, AtomicReference<String> pResult) {
         String vSql = null;
@@ -30,7 +49,7 @@ public class Issue44IfElsifGotoService {
         if (pDate != null) {
             vSql = vSql + " AND created_at >= TO_DATE('" + pDate + "', 'YYYYMMDD')";
         }
-        vCount = issue44IfElsifGotoMapper.selectTIssue44OrdersCount(pStatus, pDate);
+        vCount = _toInteger(issue44IfElsifGotoMapper.selectTIssue44OrdersCount(pStatus, pDate));
         if (vCount == null) vCount = 0;
         if (vCount > 0) {
             vName = String.valueOf(issue44IfElsifGotoMapper.selectTIssue44Orders(pStatus, pDate));
@@ -52,11 +71,11 @@ public class Issue44IfElsifGotoService {
         Integer vCount = 0;
         pResult.set(null);
         vSql = "SELECT COUNT(*) FROM t_issue44_orders WHERE 1=1";
-        if (java.util.Objects.equals(pMode, 1)) {
+        if ((!java.util.Objects.isNull(pMode) && !java.util.Objects.isNull(1) && java.util.Objects.equals(pMode, 1))) {
             vSql = vSql + " AND status = 'ACTIVE'";
-        } else if (java.util.Objects.equals(pMode, 2)) {
+        } else if ((!java.util.Objects.isNull(pMode) && !java.util.Objects.isNull(2) && java.util.Objects.equals(pMode, 2))) {
             vSql = vSql + " AND status = 'PENDING'";
-        } else if (java.util.Objects.equals(pMode, 3)) {
+        } else if ((!java.util.Objects.isNull(pMode) && !java.util.Objects.isNull(3) && java.util.Objects.equals(pMode, 3))) {
             if (pFilter != null) {
                 vSql = vSql + " AND order_name LIKE '%" + pFilter + "%'";
             }
@@ -86,7 +105,7 @@ public class Issue44IfElsifGotoService {
                 vSql = vSql + " AND order_name LIKE '%" + pSubType + "%'";
             }
         }
-        vAmount = new java.math.BigDecimal(String.valueOf(issue44IfElsifGotoMapper.selectTIssue44OrdersSumAmount(pType, pSubType)));
+        vAmount = _toBigDecimal(issue44IfElsifGotoMapper.selectTIssue44OrdersSumAmount(pType, pSubType));
         if (vAmount == null) vAmount = java.math.BigDecimal.ZERO;
         if (vAmount.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
             pResult.set("AMOUNT: " + vAmount);

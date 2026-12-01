@@ -28,22 +28,25 @@ class Issue39ConfigServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procSetSession_success() {
-        String pUser = "test_p_user";
-        String pSession = "test_p_session";
+        String pUser = "test_pUser";
+        String pSession = "test_pSession";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procSetSession(pUser, pSession);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procEnableDebug_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procEnableDebug();
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procRunBatch_success() {
-        String pBatchName = "test_p_batch_name";
-        AtomicReference<String> pStatusRef = new AtomicReference<>(null);
-        service.procRunBatch(pBatchName, pStatusRef);
+        String pBatchName = "test_pBatchName";
+        AtomicReference<String> pStatus = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.procRunBatch(pBatchName, pStatus);
     }
 }

@@ -160,16 +160,21 @@ class TestCoerceTypeString:
         assert fg._coerce_type("rateVar", "Double", "String") == "String.valueOf(rateVar)"
 
     def test_string_to_integer(self):
-        assert fg._coerce_type("sVar", "String", "Integer") == "Integer.parseInt(sVar)"
+        # Non-literal exprs route through the null/"null"-safe helper (#144).
+        assert fg._coerce_type("sVar", "String", "Integer") == "_toInteger(sVar)"
+        assert fg._coerce_type('"100"', "String", "Integer") == 'Integer.parseInt("100")'
 
     def test_string_to_long(self):
-        assert fg._coerce_type("sVar", "String", "Long") == "Long.parseLong(sVar)"
+        assert fg._coerce_type("sVar", "String", "Long") == "_toLong(sVar)"
+        assert fg._coerce_type('"100"', "String", "Long") == 'Long.parseLong("100")'
 
     def test_string_to_bigdecimal(self):
-        assert fg._coerce_type("sVar", "String", "java.math.BigDecimal") == "new java.math.BigDecimal(sVar)"
+        assert fg._coerce_type("sVar", "String", "java.math.BigDecimal") == "_toBigDecimal(sVar)"
+        assert fg._coerce_type('"1.5"', "String", "java.math.BigDecimal") == 'new java.math.BigDecimal("1.5")'
 
     def test_string_to_double(self):
-        assert fg._coerce_type("sVar", "String", "Double") == "Double.parseDouble(sVar)"
+        assert fg._coerce_type("sVar", "String", "Double") == "_toDouble(sVar)"
+        assert fg._coerce_type('"1.5"', "String", "Double") == 'Double.parseDouble("1.5")'
 
 
 class TestCoerceTypeBoolean:
@@ -195,7 +200,9 @@ class TestCoerceTypeIdentity:
         assert fg._coerce_type("x", "Integer", "Integer") == "x"
 
     def test_object_source_returns_expr(self):
-        assert fg._coerce_type("x", "Object", "Integer") == "x"
+        # #144 batch5f: Object→Integer 裸透传是编译错误，改走 _toInteger
+        # helper（Object 形参收原始值装箱，helper 内 Number/parse 分派）。
+        assert fg._coerce_type("x", "Object", "Integer") == "_toInteger(x)"
 
     def test_object_target_returns_expr(self):
         assert fg._coerce_type("x", "Integer", "Object") == "x"
@@ -255,15 +262,15 @@ class TestAssignmentTypeCoercion:
             f"Expected String.valueOf() coercion, got: {proc.java_logic_lines}"
 
     def test_assign_string_to_integer_var(self):
-        """v_int := v_str -> v_int = Integer.parseInt(vStr)"""
+        """v_int := v_str -> v_int = _toInteger(vStr) (null-safe helper, #144)"""
         proc = self._make_proc(local_vars={"v_str": "String", "v_int": "Integer"})
         assign_data = {
             "target": {"PlVariable": ["v_int"]},
             "expression": {"PlVariable": ["v_str"]},
         }
         fg._process_assignment(assign_data, proc, {})
-        assert any("Integer.parseInt(" in line for line in proc.java_logic_lines), \
-            f"Expected Integer.parseInt() coercion, got: {proc.java_logic_lines}"
+        assert any("_toInteger(" in line for line in proc.java_logic_lines), \
+            f"Expected _toInteger() coercion, got: {proc.java_logic_lines}"
 
     def test_assign_long_to_integer_var(self):
         """v_int := v_long -> v_int = vLong.intValue()"""
@@ -315,11 +322,11 @@ class TestComparisonTypeCoercion:
             f"Expected type coercion in comparison, got: {result}"
 
     def test_compare_long_vs_bigdecimal(self):
-        """v_long = v_bd -> coerce to BigDecimal compareTo"""
+        """v_long = v_bd -> R2-P6 `_sqlNumEq3` (BigDecimal compareTo inside)"""
         proc = self._make_proc(local_vars={"v_long": "Long", "v_bd": "java.math.BigDecimal"})
         expr = {"BinaryOp": {"left": {"PlVariable": ["v_long"]}, "op": "=", "right": {"PlVariable": ["v_bd"]}}}
         result = fg._expr_to_java(expr, proc)
-        assert "compareTo" in result, f"Expected compareTo for BigDecimal comparison, got: {result}"
+        assert result == "_sqlNumEq3(vLong, vBd)", f"Expected _sqlNumEq3 for mixed numeric comparison, got: {result}"
 
     def test_compare_same_type_no_extra_coercion(self):
         """v_a = v_b (both Integer) -> Objects.equals, no coercion.
@@ -330,8 +337,9 @@ class TestComparisonTypeCoercion:
         proc = self._make_proc(local_vars={"v_a": "Integer", "v_b": "Integer"})
         expr = {"BinaryOp": {"left": {"PlVariable": ["v_a"]}, "op": "=", "right": {"PlVariable": ["v_b"]}}}
         result = fg._expr_to_java(expr, proc)
-        assert result == "java.util.Objects.equals(vA, vB)", \
-            f"Expected Objects.equals for same-kind boxed vars, got: {result}"
+        assert result == ("(!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB)"
+                          " && java.util.Objects.equals(vA, vB))"), \
+            f"Expected strict 3VL Objects.equals for same-kind boxed vars, got: {result}"
 
     def test_compare_integer_vs_double(self):
         """v_int > v_dbl -> coerce to Double comparison"""

@@ -1,0 +1,128 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ComparetoNumMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144ComparetoNumService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ComparetoNumService.class);
+
+    private final Issue144ComparetoNumMapper issue144ComparetoNumMapper;
+
+    public Issue144ComparetoNumService(Issue144ComparetoNumMapper issue144ComparetoNumMapper) {
+        this.issue144ComparetoNumMapper = issue144ComparetoNumMapper;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
+    }
+    // Source: issue_144_compareto_num.prc_compareto_num (PROCEDURE) — issue_144_compareto_num.sql:12-58
+    public void prcComparetoNum() {
+        java.math.BigDecimal vBd = java.math.BigDecimal.ZERO;
+        Long vNum = 0L;
+        String vTxt = null;
+        Boolean vFlag = false;
+        vBd = java.math.BigDecimal.valueOf(1.5d);
+        vNum = Long.valueOf(2);
+        vTxt = "10";
+        if (vBd.compareTo(new java.math.BigDecimal("2.5")) > 0) {
+            vFlag = true;
+        }
+        if (new java.math.BigDecimal("0.5").compareTo(vBd) < 0) {
+            vFlag = true;
+        }
+        if (vBd.compareTo(_toBigDecimal(vTxt)) >= 0) {
+            vFlag = true;
+        }
+        if (_toLong(vTxt) > vNum) {
+            vFlag = true;
+        }
+        if (vNum < _toLong(vTxt)) {
+            vFlag = true;
+        }
+        if (_sqlNumEq3(vTxt, vNum)) {
+            vFlag = true;
+        }
+        if (_sqlNumNe3(vNum, vTxt)) {
+            vFlag = true;
+        }
+        if (new java.math.BigDecimal(vTxt).compareTo(new java.math.BigDecimal("3")) >= 0) {
+            vFlag = true;
+        }
+        if (new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(String.valueOf(vNum))) < 0) {
+            vFlag = true;
+        }
+    }
+}

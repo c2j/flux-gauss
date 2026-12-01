@@ -28,6 +28,7 @@ class Issue108cBdReturnArithCalleeServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fnAvgAmount_success() {
         Integer pId = 1;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fnAvgAmount(pId);
     }
 }

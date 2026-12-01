@@ -1,0 +1,12 @@
+package com.example.demo.mapper;
+
+import java.util.Map;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue144TestgenDomainMapper {
+
+        // issue_144_testgen_domain.sql:80 — pkg_issue144tg_caller.fnc_row_flow
+Map<String, Object> selectTIssue144tg(@Param("pId") String pId);
+}

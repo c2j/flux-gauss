@@ -75,8 +75,6 @@ public class Issue56ReturnHandlerService {
         } catch (Exception e) { // EXCEPTION handlers — src: pkg_issue56_return_handler.sql:64
             pResult.set("too_many");
             return;
-            pResult.set("error");
-            return;
         }
     }
 }

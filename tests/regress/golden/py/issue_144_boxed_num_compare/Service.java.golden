@@ -1,0 +1,126 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144BoxedNumCompareMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144BoxedNumCompareService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144BoxedNumCompareService.class);
+
+    private final Issue144BoxedNumCompareMapper issue144BoxedNumCompareMapper;
+
+    public Issue144BoxedNumCompareService(Issue144BoxedNumCompareMapper issue144BoxedNumCompareMapper) {
+        this.issue144BoxedNumCompareMapper = issue144BoxedNumCompareMapper;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
+    }
+    // Source: pkg_boxed.prc (PROCEDURE) — issue_144_boxed_num_compare.sql:19-58
+    public void prc(Long pN, String pS) {
+        Long vA = 0L;
+        Long vB = 0L;
+        Integer vI = 0;
+        Integer vJ = 0;
+        Long vR = 0L;
+        Long vFlag = 0L;
+        Long vN2 = 0L;
+        Double vD = 0.0d;
+        vA = Long.valueOf(1000);
+        vB = Long.valueOf(1000);
+        vI = 7;
+        vJ = 7;
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && java.util.Objects.equals(vA, vB))) {
+            vFlag = Long.valueOf(1);
+        }
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && !java.util.Objects.equals(vA, vB))) {
+            vFlag = Long.valueOf(2);
+        }
+        if ((!java.util.Objects.isNull(vI) && !java.util.Objects.isNull(vJ) && java.util.Objects.equals(vI, vJ))) {
+            vFlag = Long.valueOf(3);
+        }
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1000L) && java.util.Objects.equals(vA, 1000L))) {
+            vFlag = Long.valueOf(4);
+        }
+        vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && java.util.Objects.equals(vA, vB)) ? 1: 0))).longValue();
+        vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(Long.valueOf(1000)) && java.util.Objects.equals(vA, Long.valueOf(1000))) ? 1: 0))).longValue();
+        vR = (long) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull((vI == null ? null : ((Number) (vI)).longValue())) && java.util.Objects.equals(vA, (vI == null ? null : ((Number) (vI)).longValue()))) ? 1: 0));
+        if (_sqlNumEq3(pS, 5)) {
+            vFlag = Long.valueOf(5);
+        }
+        vD = 1.5d;
+        if (_sqlNumEq3(pS, vD)) {
+            vFlag = Long.valueOf(8);
+        }
+        vN2 = _toLong(pS);
+        vA = null;
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1L) && java.util.Objects.equals(vA, 1L))) {
+            vFlag = Long.valueOf(6);
+        }
+        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1L) && !java.util.Objects.equals(vA, 1L))) {
+            vFlag = Long.valueOf(7);
+        }
+    }
+}

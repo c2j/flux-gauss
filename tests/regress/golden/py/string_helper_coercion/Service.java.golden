@@ -20,6 +20,29 @@ public class StringHelperCoercionService {
         this.stringHelperCoercionMapper = stringHelperCoercionMapper;
     }
 
+    private static Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Integer.parseInt(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+
     // TODO: Auto-generated stub — parser missed this overload
     public java.math.BigDecimal jsonObject(Long pa, String pb, String pc, java.math.BigDecimal pd, Integer pe) {
         // TODO: implement jsonObject(Long pa, String pb, String pc, java.math.BigDecimal pd, Integer pe)
@@ -31,6 +54,15 @@ public class StringHelperCoercionService {
         // TODO: implement jsonAppend(String pa, String pb)
         return null;
     }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
     // Source: string_helper_coercion.func_for_dynamic_to_json (FUNCTION) — pkg_string_helper_coercion.sql:12-41
     public String funcForDynamicToJson(String pTableName, String pWhereClause) {
         String vSql = null;
@@ -39,9 +71,9 @@ public class StringHelperCoercionService {
         Integer vIdx = Integer.valueOf(0);
         List<Map<String, Object>> vRecList = stringHelperCoercionMapper.selectFuncForDynamicToJson(pTableName, pWhereClause);
         for (Map<String, Object> vRec : vRecList) {
-            vIdx = vIdx + 1;
+            vIdx = _toInteger(_dAdd(_toDouble(vIdx), _toDouble(1)));
             vItem = "{}";
-            vItem = String.valueOf(this.jsonObject((vRec.get("id") == null ? null : Long.parseLong(String.valueOf(vRec.get("id")))), String.valueOf(vRec.get("name")), String.valueOf(vRec.get("status")), (vRec.get("amount") != null ? (vRec.get("amount") instanceof java.math.BigDecimal ? (java.math.BigDecimal) vRec.get("amount") : new java.math.BigDecimal(String.valueOf(vRec.get("amount")))) : java.math.BigDecimal.ZERO), vIdx));
+            vItem = String.valueOf(this.jsonObject((vRec.get("id") == null ? null : java.util.Objects.requireNonNullElse(_toLong(vRec.get("id")), 0L)), String.valueOf(vRec.get("name")), String.valueOf(vRec.get("status")), (vRec.get("amount") != null ? (vRec.get("amount") instanceof java.math.BigDecimal ? (java.math.BigDecimal) vRec.get("amount") : new java.math.BigDecimal(String.valueOf(vRec.get("amount")))) : java.math.BigDecimal.ZERO), vIdx));
             vJson = String.valueOf(this.jsonAppend(vJson, vItem));
         }
         return vJson;

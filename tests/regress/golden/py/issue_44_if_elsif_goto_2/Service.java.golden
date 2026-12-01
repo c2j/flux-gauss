@@ -16,6 +16,15 @@ public class Issue44IfElsifGoto2Service {
     public Issue44IfElsifGoto2Service(Issue44IfElsifGoto2Mapper issue44IfElsifGoto2Mapper) {
         this.issue44IfElsifGoto2Mapper = issue44IfElsifGoto2Mapper;
     }
+
+    private static Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Integer.parseInt(_s);
+    }
     // Source: pkg_issue44_nested_exc.proc_nested_exception_blocks (PROCEDURE) — issue_44_if_elsif_goto_2.sql:30-87
     public void procNestedExceptionBlocks() {
         Integer vCount = 0;
@@ -27,7 +36,7 @@ public class Issue44IfElsifGoto2Service {
         try {
             vFlag = "0";
             vMsg = "success";
-            vCount = issue44IfElsifGoto2Mapper.selectTIssue44ConfigCount1();
+            vCount = _toInteger(issue44IfElsifGoto2Mapper.selectTIssue44ConfigCount1());
             if (vCount == null) vCount = 0;
             if (vCount > 0) {
                 try {

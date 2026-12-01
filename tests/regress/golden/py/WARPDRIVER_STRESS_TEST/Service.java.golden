@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,6 +25,112 @@ public class WarpdriverStressTestService {
 
     public WarpdriverStressTestService(WarpdriverStressTestMapper warpdriverStressTestMapper) {
         this.warpdriverStressTestMapper = warpdriverStressTestMapper;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return new java.math.BigDecimal(_s);
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Integer.parseInt(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+
+    private static String _dChr(Double v) { return v == null ? null : String.valueOf((char) v.intValue()); }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+
+    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
+    private static java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
+    private static java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
     }
 
     public Long nextval(String seqName) {
@@ -83,12 +190,12 @@ public class WarpdriverStressTestService {
         int _smGuard = 0;
         int vCurOrdersIdx = 0;
         List<Map<String, Object>> vCurOrdersResult = null;
+        Map<String, Object> vItemTab = new HashMap<>();
+        Map<String, Object> vRec = new HashMap<>();
+        Boolean vHasError = false;
         try {
             java.sql.Date vDate = java.sql.Date.valueOf(String.valueOf(pBizDate));
-            Map<String, Object> vItemTab = new HashMap<>();
             Map<String, Object> vCurOrders = new HashMap<>();
-            Map<String, Object> vRec = new HashMap<>();
-            Boolean vHasError = false;
             pTotalAmt.set(null);
             pLogId.set(null);
             java.util.Map<String, Object> _row = null;
@@ -100,8 +207,8 @@ public class WarpdriverStressTestService {
             while (running && _smGuard++ < 10000) {
                 switch (currentState) {
                     case FetchLoop:
-                    /* TODO: gSessionCounter() */ null = /* TODO: gSessionCounter() */ null + 1;
-                    pLogId.set(((Number) (this.nextval("seq_log_master") != null ? (this.nextval("seq_log_master") instanceof Number ? ((Number) (this.nextval("seq_log_master"))).longValue() : Long.parseLong(String.valueOf(this.nextval("seq_log_master")))) : 0L)).longValue());
+                    /* TODO: gSessionCounter() */ null = _dAdd(_toDouble(/* TODO: gSessionCounter() */ null), _toDouble(1));
+                    pLogId.set(_toLong(this.nextval("seq_log_master")));
                     // CALL sp_autonomous_audit(...)
                     if (java.util.Objects.equals(pMode, "FAST")) {
                         vCurOrdersResult = warpdriverStressTestMapper.selectSpMainOrchestrator_2(pBizDate, pMode, vDate);
@@ -135,11 +242,11 @@ public class WarpdriverStressTestService {
                             _sqlRowCount = warpdriverStressTestMapper.insertOrderItemSnapshot_1(pBizDate, pMode, vItemTab, i);
                         }
                     }
-                    pTotalAmt.set(new java.math.BigDecimal(String.valueOf(vSum)));
+                    pTotalAmt.set(_toBigDecimal(vSum));
                     if (!vHasError) {
                         // COMMIT — auto-committed by Spring @Transactional boundary
                     } else {
-                        try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (NoTransactionException e) { /* no active transaction */ }
+                        try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (NoTransactionException e4) { /* no active transaction */ }
                     }
                     // CALL sp_autonomous_audit(...)
                     running = false;
@@ -149,12 +256,12 @@ public class WarpdriverStressTestService {
                     break;
                 }
             }
-        } catch (Exception e3) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:138
+        } catch (Exception e5) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:138
             // Rollback
             pTotalAmt.set(java.math.BigDecimal.valueOf(-1));
-            /* TODO: gLastErrorCode() */ null = e3.getMessage();
+            /* TODO: gLastErrorCode() */ null = e5.getMessage();
             // CALL sp_autonomous_audit(...)
-            throw new BusinessException(e3.getMessage());
+            throw new BusinessException(e5.getMessage());
         }
     }
 
@@ -195,7 +302,7 @@ public class WarpdriverStressTestService {
             List<Map<String, Object>> blackRecList_6 = warpdriverStressTestMapper.selectSpGotoDeepEscape_10(pBatchId, mainRec);
             if (blackRecList_6 == null) blackRecList_6 = new ArrayList<>();
             for (Map<String, Object> blackRec : blackRecList_6) {
-                vInvalid = vInvalid + 1;
+                vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                 _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_4(pBatchId, mainRec);
                 continue;
             }
@@ -203,10 +310,10 @@ public class WarpdriverStressTestService {
             if (riskRecList_7 == null) riskRecList_7 = new ArrayList<>();
             for (Map<String, Object> riskRec : riskRecList_7) {
                 try {
-                    vScore = warpdriverStressTestMapper.selectCustomerRisk_1(pBatchId, mainRec, riskRec);
+                    vScore = _toInteger(warpdriverStressTestMapper.selectCustomerRisk_1(pBatchId, mainRec, riskRec));
                     if (vScore == null) vScore = 0;
                     if (vScore > ((Number) (riskRec.get("threshold") != null ? riskRec.get("threshold") : 0)).intValue()) {
-                        vInvalid = vInvalid + 1;
+                        vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                         _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_5(pBatchId, mainRec, riskRec);
                         continue;
                     }
@@ -217,10 +324,10 @@ public class WarpdriverStressTestService {
             List<Map<String, Object>> stockRecList_8 = warpdriverStressTestMapper.selectSpGotoDeepEscape_12(pBatchId, mainRec);
             if (stockRecList_8 == null) stockRecList_8 = new ArrayList<>();
             for (Map<String, Object> stockRec : stockRecList_8) {
-                vStock = warpdriverStressTestMapper.selectInventory_1(pBatchId, stockRec);
+                vStock = _toInteger(warpdriverStressTestMapper.selectInventory_1(pBatchId, stockRec));
                 if (vStock == null) vStock = 0;
                 if (java.math.BigDecimal.valueOf(vStock).compareTo(java.math.BigDecimal.valueOf(((Number) (stockRec.get("required_qty") != null ? stockRec.get("required_qty") : 0L)).longValue())) < 0) {
-                    vInvalid = vInvalid + 1;
+                    vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                     _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_6(pBatchId, mainRec, stockRec);
                     continue;
                 }
@@ -270,7 +377,7 @@ public class WarpdriverStressTestService {
                     break;
                 } else if (java.util.Objects.equals(pEvent, "TIMEOUT")) {
                     if (vRetry < vMaxRetry) {
-                        vRetry = vRetry + 1;
+                        vRetry = _toInteger(_dAdd(_toDouble(vRetry), _toDouble(1)));
                         _sqlRowCount = warpdriverStressTestMapper.updateOrders_18(pOrderId, pEvent, vRetry);
                         currentState = SpGotoStateMachineState.StatePending;
                         break;
@@ -363,9 +470,9 @@ public class WarpdriverStressTestService {
         int _sqlRowCount = 0;
         try {
             java.util.List<String> vTasks = new java.util.ArrayList<>();
-            vTasks = this.stringToArray(pTaskList, ",");
+            vTasks = (java.util.List<String>) this.stringToArray(pTaskList, ",");
             for (int i = 1; i <= (vTasks).size(); i++) {
-                vTaskId = Long.valueOf(String.valueOf(((java.util.List)(vTasks)).get((int)(i) - 1)));
+                vTaskId = java.util.Objects.requireNonNullElse(_toLong(Long.valueOf(String.valueOf(((java.util.List)(vTasks)).get((int)(i) - 1)))), 0L);
                 vJobName = String.valueOf(pJobPrefix + vTaskId + "_" + new java.text.SimpleDateFormat("HHmSSSs").format(new java.sql.Timestamp(System.currentTimeMillis())));
                 // Originally: DBE_SCHEDULER job for spGotoCleanupMaster
                 this.spGotoCleanupMaster(vTaskId, new java.util.concurrent.atomic.AtomicReference<>());
@@ -401,13 +508,13 @@ public class WarpdriverStressTestService {
             if (found) {
                 _row = vCurResult.get(vCurIdx);
                 vCurIdx++;
-                vChildId = (_row.get("v_child_id") != null ? (_row.get("v_child_id") instanceof Number ? ((Number) (_row.get("v_child_id"))).longValue() : Long.parseLong(String.valueOf(_row.get("v_child_id")))) : 0L);
+                vChildId = (_row.get("v_child_id") != null ? (_row.get("v_child_id") instanceof Number ? ((Number) (_row.get("v_child_id"))).longValue() : java.util.Objects.requireNonNullElse(_toLong(_row.get("v_child_id")), 0L)) : 0L);
             }
             if (!found) { break; }
-            vCount = vCount + this.fnRecursiveTreeCleanup(((Number) (vChildId)).longValue(), pDepth + 1);
+            vCount = _toInteger(_dAdd(_toDouble(vCount), _toDouble(this.fnRecursiveTreeCleanup(((Number) (vChildId)).longValue(), _toInteger(_dAdd(_toDouble(pDepth), _toDouble(1)))))));
             _sqlRowCount = warpdriverStressTestMapper.deleteTreeAttributes(pParentId, pDepth, vChildId);
             _sqlRowCount = warpdriverStressTestMapper.deleteTreeNodes(pParentId, pDepth, vChildId);
-            vCount = vCount + 1;
+            vCount = _toInteger(_dAdd(_toDouble(vCount), _toDouble(1)));
         }
         // cursor v_cur closed
         return vCount;
@@ -419,13 +526,13 @@ public class WarpdriverStressTestService {
         String vResult = "[]";
         String vItem = null;
         java.math.BigDecimal vNewPrice = java.math.BigDecimal.ZERO;
-        if (java.util.Objects.equals(this.jsonbArrayLength(vArr), 0)) {
+        if (_sqlEq3(this.jsonbArrayLength(vArr), 0)) {
             return "{\"error\":\"empty_array\"}";
         }
-        for (int vIdx = 0; vIdx <= this.jsonbArrayLength(vArr) - 1; vIdx++) {
+        for (int vIdx = 0; vIdx <= java.util.Objects.requireNonNullElse(_dSub(_toDouble(this.jsonbArrayLength(vArr)), _toDouble(1)), 0.0d).intValue(); vIdx++) {
             vItem = vArr;
-            vNewPrice = java.math.BigDecimal.valueOf((0)).multiply((java.math.BigDecimal.valueOf(1).subtract(pDiscount)));
-            vResult = String.valueOf(vResult + this.jsonbBuildObject("product_id", String.valueOf(0), "original_price", String.valueOf((0)), "discount_rate", String.valueOf(pDiscount), "final_price", String.valueOf((vNewPrice).setScale((int)(2), java.math.RoundingMode.HALF_UP)), "processed_at", String.valueOf(new java.sql.Timestamp(System.currentTimeMillis()))));
+            vNewPrice = _bdMul(_toBigDecimal((0)), (_bdSub(java.math.BigDecimal.valueOf(1), pDiscount)));
+            vResult = String.valueOf(vResult + this.jsonbBuildObject("product_id", String.valueOf(0), "original_price", String.valueOf((0)), "discount_rate", String.valueOf(pDiscount), "final_price", String.valueOf(_bdRound(_toBigDecimal(vNewPrice), 2)), "processed_at", String.valueOf(new java.sql.Timestamp(System.currentTimeMillis()))));
         }
         return this.jsonbBuildObject("items", String.valueOf(vResult), "total_count", String.valueOf(this.jsonbArrayLength(vArr)), "summary_discount", String.valueOf(pDiscount));
     }
@@ -446,11 +553,11 @@ public class WarpdriverStressTestService {
         pCurPaymentsResult = warpdriverStressTestMapper.selectFnMultiCursorReturn_15(pCustomerId);
         pCurPaymentsIdx = 0;
         if (pCurPaymentsResult == null) pCurPaymentsResult = new java.util.ArrayList<>();
-        vOrderCnt = warpdriverStressTestMapper.selectOrdersCount(pCustomerId);
+        vOrderCnt = _toInteger(warpdriverStressTestMapper.selectOrdersCount(pCustomerId));
         if (vOrderCnt == null) vOrderCnt = 0;
-        vPayCnt = warpdriverStressTestMapper.selectPaymentsCount(pCustomerId);
+        vPayCnt = _toInteger(warpdriverStressTestMapper.selectPaymentsCount(pCustomerId));
         if (vPayCnt == null) vPayCnt = 0;
-        return vOrderCnt + vPayCnt;
+        return _toInteger(_dAdd(_toDouble(vOrderCnt), _toDouble(vPayCnt)));
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:801-863
@@ -464,7 +571,7 @@ public class WarpdriverStressTestService {
         int _sqlRowCount = 0;
         try {
             pFinalBal.set(null);
-            vBalance = new java.math.BigDecimal(String.valueOf(warpdriverStressTestMapper.selectAccounts(pAccountId, pAmount)));
+            vBalance = _toBigDecimal(warpdriverStressTestMapper.selectAccounts(pAccountId, pAmount));
             if (vBalance == null) vBalance = java.math.BigDecimal.ZERO;
             vSp1 = "sp_pre_" + pAccountId;
             // SAVEPOINT vSp1 — use TransactionAspectSupport.currentTransactionStatus().createSavepoint() if needed
@@ -476,7 +583,7 @@ public class WarpdriverStressTestService {
                 // ROLLBACK TO SAVEPOINT vSp1 — use TransactionAspectSupport.currentTransactionStatus().rollbackToSavepoint() if needed
                 _sqlRowCount = warpdriverStressTestMapper.updateAccounts_2(pAccountId, pAmount);
                 _sqlRowCount = warpdriverStressTestMapper.insertRiskEvents(pAccountId, pAmount);
-                pFinalBal.set(new java.math.BigDecimal(String.valueOf(vBalance)));
+                pFinalBal.set(_toBigDecimal(vBalance));
                 // COMMIT — auto-committed by Spring @Transactional boundary
                 return;
             }
@@ -497,7 +604,7 @@ public class WarpdriverStressTestService {
                 // Example: jdbcTemplate.update(vSp3);
             }
             // COMMIT — auto-committed by Spring @Transactional boundary
-            pFinalBal.set(((java.math.BigDecimal) warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
+            pFinalBal.set(_toBigDecimal(warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
         } catch (Exception e2) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:801
             // Rollback
             throw new BusinessException(e2.getMessage());

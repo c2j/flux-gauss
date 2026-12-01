@@ -17,7 +17,7 @@ public class Issue79UnqualifiedFnCalleeService {
         this.issue79UnqualifiedFnCalleeMapper = issue79UnqualifiedFnCalleeMapper;
     }
 
-    private java.sql.Date _parseDate(String fmt, String str) {
+    private static java.sql.Date _parseDate(String fmt, String str) {
         try {
             return new java.sql.Date(new java.text.SimpleDateFormat(fmt).parse(str).getTime());
         } catch (java.text.ParseException e) {

@@ -18,11 +18,11 @@ public class Issue60InstrCaseWhenService {
         this.issue60InstrCaseWhenMapper = issue60InstrCaseWhenMapper;
     }
 
-    private String _substr(String str, Object pos) {
+    private static String _substr(String str, Object pos) {
         return _substr(str, pos, str.length());
     }
 
-    private String _substr(String str, Object pos, Object len) {
+    private static String _substr(String str, Object pos, Object len) {
         if (str == null) str = "";
         int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));
         int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));
@@ -31,15 +31,29 @@ public class Issue60InstrCaseWhenService {
         if (start > end) start = end;
         return str.substring(start, end);
     }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: pkg_issue60_instr.proc_case_instr_when_zero (PROCEDURE) — issue_60_instr_case_when.sql:20-45
     public void procCaseInstrWhenZero(String pFileName, AtomicReference<String> pResult) {
         String vFileName = null;
         Integer vLen = 0;
         pResult.set(null);
         vFileName = pFileName;
-        vFileName = _substr(String.valueOf(vFileName), (3), ((((String.valueOf(vFileName).indexOf("_") + 1)) == 0 ? (String.valueOf(vFileName).indexOf(".dbf") + 1) - 3: (String.valueOf(vFileName).indexOf("_") + 1) - 3)));
+        vFileName = _substr(String.valueOf(vFileName), (3), (((!java.util.Objects.isNull((String.valueOf(vFileName).indexOf("_") + 1)) && !java.util.Objects.isNull(0) && java.util.Objects.equals((String.valueOf(vFileName).indexOf("_") + 1), 0)) ? _dSub(_toDouble((String.valueOf(vFileName).indexOf(".dbf") + 1)), _toDouble(3)): _dSub(_toDouble((String.valueOf(vFileName).indexOf("_") + 1)), _toDouble(3)))));
         pResult.set(String.valueOf(vFileName));
-        vLen = (((String.valueOf(vFileName).indexOf(".") + 1)) == 0 ? 0: (String.valueOf(vFileName).indexOf(".") + 1));
+        vLen = ((!java.util.Objects.isNull((String.valueOf(vFileName).indexOf(".") + 1)) && !java.util.Objects.isNull(0) && java.util.Objects.equals((String.valueOf(vFileName).indexOf(".") + 1), 0)) ? 0: (String.valueOf(vFileName).indexOf(".") + 1));
         if (vLen > 0) {
             pResult.set(String.valueOf(String.valueOf(pResult.get()).concat(String.valueOf("_ok"))));
         }
@@ -48,7 +62,7 @@ public class Issue60InstrCaseWhenService {
     // Source: pkg_issue60_instr.proc_instr_eq_zero (PROCEDURE) — issue_60_instr_case_when.sql:47-60
     public void procInstrEqZero(String pSrc, AtomicReference<String> pFound) {
         pFound.set(null);
-        if (java.util.Objects.equals((String.valueOf(String.valueOf(pSrc).toLowerCase()).indexOf("ipogh") + 1), 0)) {
+        if ((!java.util.Objects.isNull((String.valueOf(String.valueOf(pSrc).toLowerCase()).indexOf("ipogh") + 1)) && !java.util.Objects.isNull(0) && java.util.Objects.equals((String.valueOf(String.valueOf(pSrc).toLowerCase()).indexOf("ipogh") + 1), 0))) {
             pFound.set("N");
         } else {
             pFound.set("Y");

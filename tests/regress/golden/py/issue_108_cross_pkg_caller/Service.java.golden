@@ -16,6 +16,29 @@ public class Issue108CrossPkgCallerService {
     public Issue108CrossPkgCallerService(Issue108CrossPkgCallerMapper issue108CrossPkgCallerMapper) {
         this.issue108CrossPkgCallerMapper = issue108CrossPkgCallerMapper;
     }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: prc_call_cross_pkg (PROCEDURE) — issue_108_cross_pkg_caller.sql:1-17
     public void prcCallCrossPkg(String pIDate) {
         Long vDeclBonus = /* TODO: implement fn_calc_bonus(12000, 0.10d, 2) — pkg=?, ret=?, args=[Integer, Double, Integer], caller=issue_108_cross_pkg_caller.sql:prc_call_cross_pkg */ null;
@@ -25,10 +48,10 @@ public class Issue108CrossPkgCallerService {
         vBonus = (long) (0L);
         // CALL prc_get_emp_name(...)
         for (int i = 1; i <= 10; i++) {
-            vSum = vSum + i;
+            vSum = _toLong(_dAdd(_toDouble(vSum), _toDouble(i)));
         }
         for (int i = 1; i <= 20; i++) {
-            vSum = vSum + i;
+            vSum = _toLong(_dAdd(_toDouble(vSum), _toDouble(i)));
         }
     }
 }

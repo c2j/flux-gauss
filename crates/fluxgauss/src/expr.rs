@@ -36,7 +36,12 @@ fn null_comparison_result(l: &str, r: &str) -> String {
 /// `expr == null` would not compile (primitive `double`/`int`/`long`).
 fn expr_never_null_java(expr: &str, proc: &ProcedureInfo) -> bool {
     let t = expr.trim();
-    if t.is_empty() || t == "null" || t.contains('?') {
+    if t.is_empty() || t == "null" {
+        return false;
+    }
+    // A parenthesised top-level ternary (`(x == null ? null : new BigDecimal(x))`)
+    // can still yield null — strip the wrapping parens before probing for `?`.
+    if has_top_level_question(strip_outer_parens(t)) {
         return false;
     }
     if t == "true" || t == "false" || t.starts_with('"') || t.starts_with('\'') {
@@ -87,6 +92,44 @@ fn expr_never_null_java(expr: &str, proc: &ProcedureInfo) -> bool {
     false
 }
 
+/// True when `?` appears at bracket depth 0 outside string/char literals —
+/// i.e. the expression IS a top-level ternary whose `!= null` guard would
+/// bind incorrectly. Nested `cond ? a : b` inside parens is safe.
+fn has_top_level_question(t: &str) -> bool {
+    let bytes = t.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                i += 1;
+            }
+            b'?' if depth == 0 => return true,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 /// Strip one layer of wrapping parentheses when they enclose the whole
 /// expression (`(null)` -> `null`), ignoring parens inside literals is not
 /// attempted — callers pass generated code where this is rare.
@@ -121,10 +164,18 @@ fn strip_outer_parens(t: &str) -> &str {
 /// false` for the same reason). The other operand is still evaluated, so
 /// side effects are preserved.
 fn boolean_operand_java(expr: &str) -> String {
-    if is_nullish_java_expr(strip_outer_parens(expr)) {
-        "false".to_string()
+    // Issue #144 batch5 (Python `&&`/`||` 分支对偶): `_unsupportedScalarSublink`
+    // 是泛型 `<T> T`，在布尔上下文推断为 Object 不合法 —— cast Boolean 定型
+    // （反正必抛 UnsupportedOperationException）。
+    let e = if expr.contains("_unsupportedScalarSublink(") && !expr.trim_start().starts_with("(Boolean)") {
+        format!("(Boolean) {}", expr)
     } else {
         expr.to_string()
+    };
+    if is_nullish_java_expr(strip_outer_parens(&e)) {
+        "false".to_string()
+    } else {
+        e
     }
 }
 
@@ -261,6 +312,10 @@ pub fn assignment_to_java(
                     format!("Long.valueOf({})", val)
                 } else if ptype == "Long" && val.chars().all(|c| c.is_ascii_digit()) {
                     format!("Long.valueOf({})", java_int_lit(&val))
+                } else if ptype == "Long" && produces_double_top(&val) {
+                    // Top-level double producer (Math.round/Math.pow chains)
+                    // cannot dereference `.longValue()` — narrow with (long).
+                    format!("(long)({})", val)
                 } else if ptype == "Long" && (val.contains("BigDecimal") || val.contains("java.math.BigDecimal")) {
                     format!("({}).longValue()", val)
                 } else if ptype == "Long" {
@@ -461,12 +516,71 @@ pub(crate) fn resolve_var_java_type(expr: &str, proc: &ProcedureInfo) -> Option<
     None
 }
 
+/// Issue #144 batch4c (Python `_inner_type_is_string` 对偶): carrier/声明
+/// 内层类型是否 String-ish。裸子串 "String" 会误中 `Map<String, Object>`。
+pub(crate) fn inner_type_is_string(inner_type: &str) -> bool {
+    let t = inner_type.trim();
+    t.contains("String") && !t.contains('<')
+}
+
+/// Issue #144 batch4c (Python `_todo_stub_typed` 对偶): 未解析函数 stub
+/// （`/* TOBEFIX/TODO: implement … */ null`）按目标内层类型换类型保真空值，
+/// 保留注释本体 —— 裸 null 在 `AtomicReference<>` 菱形推断下无法定型。
+pub(crate) fn todo_stub_typed(expr: &str, inner_type: &str) -> String {
+    let t = inner_type.trim();
+    if t.is_empty() {
+        return expr.to_string();
+    }
+    if inner_type_is_string(t) {
+        let e = expr.trim_start();
+        return if e.starts_with("String.valueOf(") { expr.to_string() } else { format!("String.valueOf({})", expr) };
+    }
+    let stub = if t.starts_with("Map<") || t.starts_with("java.util.Map") {
+        "new java.util.HashMap<>()".to_string()
+    } else if t.starts_with("List<") || t.starts_with("java.util.List") || t.starts_with("java.util.ArrayList") {
+        "new java.util.ArrayList<>()".to_string()
+    } else if t.starts_with("Set<") || t.starts_with("java.util.Set") {
+        "new java.util.HashSet<>()".to_string()
+    } else if t == "Object" || matches!(t, "long" | "int" | "double" | "float" | "boolean" | "char" | "byte" | "short")
+    {
+        return expr.to_string();
+    } else {
+        format!("({}) null", t)
+    };
+    let trimmed = expr.trim_end();
+    if trimmed.ends_with("null") {
+        if let Some(idx) = trimmed.rfind("null") {
+            return format!("{}{}", &trimmed[..idx], stub);
+        }
+    }
+    format!("{} {}", expr, stub)
+}
+
 /// True when the expression is a single unqualified variable reference, i.e. the
 /// only shape for which `resolve_var_java_type` describes the EXPRESSION rather
 /// than merely its receiver.
 fn looks_like_string_expr(expr: &str) -> bool {
     let t = expr.trim();
-    t.starts_with('"') || t.starts_with("String.valueOf(")
+    if t.starts_with('"') || t.starts_with("String.valueOf(") {
+        return true;
+    }
+    // Issue #144 batch5f (Python `_looks_string_java` 对偶): String.format/
+    // join/copyValueOf、.replace(/.concat(/_substr(/.toString()/.getMessage(
+    // 均产出 String；已含数值安全形态的表达式不再视作 String 拼接。
+    if t.contains("instanceof Number")
+        || t.contains(".longValue()")
+        || t.contains(".intValue()")
+        || t.contains("_toLong(")
+        || t.contains("_toInteger(")
+        || t.contains("_toDouble(")
+    {
+        return false;
+    }
+    regex::Regex::new(
+        r#"String\.(format|valueOf|join|copyValueOf)\(|\.replace\(|\.concat\(|_substr\(|\.toString\(\)|\.getMessage\("#,
+    )
+    .unwrap()
+    .is_match(t)
 }
 
 fn looks_like_timestamp_expr(expr: &str, proc: &ProcedureInfo) -> bool {
@@ -555,6 +669,88 @@ fn produces_double(expr: &str) -> bool {
         || expr.contains("Math.sqrt")
         || expr.contains(" / ")
         || has_decimal_literal(expr)
+}
+
+/// Depth-0-aware variant of `produces_double`: markers nested inside call
+/// arguments (`BigDecimal.valueOf(a / b)`, `String.valueOf(x.doubleValue())`)
+/// do not make the OUTER expression a double — a `v.multiply(..).divide(..)`
+/// chain stays BigDecimal even when an argument contains ` / `.
+fn produces_double_top(expr: &str) -> bool {
+    let t = strip_outer_parens(expr.trim());
+    let b = t.as_bytes();
+    // Pass 1: a `/` or `.`+digit at bracket depth 0 is a top-level numeric
+    // division / decimal literal — the expression yields double.
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    let mut prev_digit = false;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'"' | b'\'' => {
+                let q = c;
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                    } else if b[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                prev_digit = false;
+                continue;
+            }
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b'/' if depth == 0
+                && (i == 0 || (b[i - 1] != b'/' && b[i - 1] != b'*'))
+                && (i + 1 >= b.len() || (b[i + 1] != b'/' && b[i + 1] != b'*')) =>
+            {
+                return true;
+            }
+            b'.' if depth == 0 && prev_digit && i + 1 < b.len() && b[i + 1].is_ascii_digit() => return true,
+            _ => {}
+        }
+        prev_digit = c.is_ascii_digit();
+        i += 1;
+    }
+    // Pass 2: double-yielding call markers that start at bracket depth 0.
+    // Any depth-0 `Math.*` call is treated as double-producing: the consumers
+    // only use this to pick `(long)` narrowing, which is a harmless identity
+    // cast on the long/int-returning Math fns (round/floorDiv/*Exact) and
+    // avoids the inconvertible `(Number)(primitive)` fallback.
+    const MARKERS: [&str; 4] = [".doubleValue()", "Math.pow", "Math.sqrt", "Double.parseDouble"];
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                    } else if b[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            _ => {
+                if depth == 0 && (MARKERS.iter().any(|m| t[i..].starts_with(m)) || t[i..].starts_with("Math.")) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// True if the expression yields a PRIMITIVE int. Java will not convert `int` to
@@ -935,7 +1131,24 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
         Some(t) if (t == "Long" || t == "long") && trimmed.contains(".indexOf(") && !trimmed.contains("(long)") => {
             format!("(long)({})", trimmed)
         }
+        Some(t) if (t == "Long" || t == "long") && produces_double_top(trimmed) => {
+            // `Math.round(...)/Math.pow(...)` and friends yield a primitive
+            // double even when the expression text mentions BigDecimal —
+            // `.longValue()` cannot dereference a primitive. Narrow with a
+            // `(long)` cast; it autoboxes for boxed-Long targets.
+            format!("(long)({})", trimmed)
+        }
         Some(t) if (t == "Long" || t == "long") && trimmed.contains("BigDecimal") => {
+            format!("({}).longValue()", trimmed)
+        }
+        // #verify16: RHS is a BigDecimal-TYPED variable whose NAME doesn't
+        // mention "BigDecimal" (e.g. `v_last_price`) — the contains() rule
+        // above misses it and the raw BigDecimal leaks into a Long slot.
+        Some(t)
+            if (t == "Long" || t == "long")
+                && !trimmed.contains('(')
+                && resolve_var_java_type(trimmed, proc).is_some_and(|s| s.contains("BigDecimal")) =>
+        {
             format!("({}).longValue()", trimmed)
         }
         Some(t)
@@ -1025,6 +1238,19 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
         {
             format!("((Map<String, Object>) {})", trimmed)
         }
+        // Issue #144 batch5f (Python `_coerce_type` Object→List/Map 对偶):
+        // Object 源（三元 lub、.get() 返回 Object）→ List 目标 —— 显式 cast
+        // （unchecked 但可编译）。
+        Some(t)
+            if (t.contains("List<") || t.contains("java.util.List"))
+                && !trimmed.contains("List<")
+                && !trimmed.starts_with("((")
+                && trimmed != "null"
+                && (resolve_var_java_type(trimmed, proc).as_deref() == Some("Object")
+                    || call_expr_return_type(trimmed, proc).as_deref() == Some("Object")) =>
+        {
+            format!("({}) {}", t, trimmed)
+        }
         // Issue #136 batch-4 F4 / batch-5 R2: Map<->List assignments have no
         // sound Java coercion, but `null` silently dropped the value and a
         // bare assignment did not compile. Emit a compile-safe cast through
@@ -1096,6 +1322,52 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
     }
 }
 
+/// Issue #144 batch5g (Python `_java_primitive_kind` 对偶): 文本级原始值类型
+/// 探测 —— xxxValue() 解包、显式原始值强转、原始值后缀字面量。不做类型推断，
+/// 保守返回 None。
+fn java_primitive_kind(expr: &str) -> Option<&'static str> {
+    let s = expr.trim();
+    for (suf, kind) in [
+        (".longValue()", "long"),
+        (".intValue()", "int"),
+        (".doubleValue()", "double"),
+        (".floatValue()", "float"),
+        (".booleanValue()", "boolean"),
+        (".shortValue()", "int"),
+    ] {
+        if s.ends_with(suf) {
+            return Some(kind);
+        }
+    }
+    if let Some(rest) = s.strip_prefix('(') {
+        for k in ["long", "int", "double", "float", "boolean", "short", "byte", "char"] {
+            if let Some(after) = rest.strip_prefix(k) {
+                if after.starts_with(')') || after.starts_with(' ') {
+                    return Some(match k {
+                        "short" | "byte" | "char" => "int",
+                        "long" => "long",
+                        "int" => "int",
+                        "double" => "double",
+                        "float" => "float",
+                        "boolean" => "boolean",
+                        _ => return None,
+                    });
+                }
+            }
+        }
+    }
+    if regex::Regex::new(r"^-?\d+[lL]?$").unwrap().is_match(s) {
+        return Some(if s.ends_with(['l', 'L']) { "long" } else { "int" });
+    }
+    if regex::Regex::new(r"^-?\d+\.\d+[dDfF]?$").unwrap().is_match(s) {
+        return Some("double");
+    }
+    if s == "true" || s == "false" {
+        return Some("boolean");
+    }
+    None
+}
+
 pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureInfo) -> String {
     let trimmed = arg.trim();
     let target_is_bigdecimal = target_type.contains("BigDecimal");
@@ -1112,7 +1384,19 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
         return "null".to_string();
     }
 
-    // Unwrap AtomicReference OUT params when passed as regular-type args
+    // Unwrap AtomicReference OUT params when passed as regular-type args.
+    // #verify16: when the TARGET param is itself AtomicReference<X>, the caller
+    // must pass the CARRIER through untouched (both sides are OUT slots) —
+    // unwrapping it to `.get()` yields a String into an AtomicReference slot.
+    if target_type.starts_with("AtomicReference<")
+        && (is_out_param(trimmed, proc)
+            || proc
+                .out_local_vars
+                .iter()
+                .any(|(k, _)| k.to_lowercase().replace("_", "") == trimmed.to_lowercase().replace("_", "")))
+    {
+        return trimmed.to_string();
+    }
     if is_out_param(trimmed, proc)
         || proc
             .out_local_vars
@@ -1121,6 +1405,31 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
     {
         // OUT param / promoted local — pass .get() value, then coerce further
         return coerce_arg_to_type(&format!("{}.get()", trimmed), target_type, proc);
+    }
+
+    // #verify16: plain value passed to an AtomicReference<X> arg — wrap a
+    // temporary carrier so the call compiles (write-back to the caller's
+    // variable is intentionally dropped; flagged for review).
+    if target_type.starts_with("AtomicReference<") && !trimmed.contains("AtomicReference") {
+        let inner = target_type.trim_start_matches("AtomicReference<").trim_end_matches('>').trim().to_string();
+        let wrapped = if inner == "String" && !trimmed.starts_with('"') && trimmed != "null" {
+            format!("String.valueOf({})", trimmed)
+        } else if inner.contains("Long") && produces_double_top(trimmed) {
+            format!("(long)({})", trimmed)
+        } else if inner.contains("Long") && trimmed.contains("BigDecimal") {
+            format!("({}).longValue()", trimmed)
+        } else {
+            trimmed.to_string()
+        };
+        // Issue #144 batch4c (Python `_plan_out_arg` fallback 对偶): 显式类型
+        // 参数 `new AtomicReference<T>(…)` 替代菱形推断；TODO-stub 结尾 null
+        // 按内层类型保真（`_todo_stub_typed`）。
+        let wrapped = if (wrapped.contains("TOBEFIX") || wrapped.contains("TODO: implement")) && !inner.is_empty() {
+            todo_stub_typed(&wrapped, &inner)
+        } else {
+            wrapped
+        };
+        return format!("new java.util.concurrent.atomic.AtomicReference<{}>({})", inner, wrapped);
     }
 
     // Optional<Integer>-or-null producers (array_position/array_length):
@@ -1166,6 +1475,58 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
         }
     }
 
+    // Issue #144 batch5g (Python `_java_primitive_kind`/`_boxed_for` 对偶):
+    // 原始值 → 装箱类型无隐式转换，需 Xxx.valueOf(...)。
+    if let Some(kind) = java_primitive_kind(trimmed) {
+        let boxed = match kind {
+            "long" => "Long",
+            "int" => "Integer",
+            "double" => "Double",
+            "float" => "Float",
+            "boolean" => "Boolean",
+            _ => "",
+        };
+        if !boxed.is_empty() && target_type == boxed {
+            return format!("{}.valueOf({})", target_type, trimmed);
+        }
+    }
+
+    // Issue #144 batch5f/5g (Python `_coerce_java_arg` 对偶): String 表达式
+    // 传给 Map 形参 —— Java 无 String→Map 转换，装进单键 Map 保持可编译、
+    // 数据可流转。
+    if target_type.contains("Map<String, Object>")
+        && (trimmed.starts_with("String.valueOf(") || (trimmed.starts_with('"') && trimmed.ends_with('"')))
+    {
+        return format!(
+            "new java.util.HashMap<String, Object>(java.util.Collections.singletonMap(\"_msg\", {}))",
+            trimmed
+        );
+    }
+
+    // Issue #144 batch5f/5g (Python `_coerce_java_arg` Map 形参对偶): Map 形参
+    // 接收 .get()/Object 实参 —— 显式 cast；diamond 泛型实参补全为
+    // <String, Object>（`new HashMap<>(...)` 推断为 HashMap<String,String>
+    // 等具体参数化类型，与 Map<String,Object> 形参不兼容）。
+    if target_type.contains("Map<")
+        && trimmed != "null"
+        && (trimmed.contains(".get(") || infer_arg_type_from_expr(trimmed, proc) == "Object")
+    {
+        let mut a = trimmed.to_string();
+        if let Some(rest) = a.strip_prefix("new java.util.HashMap<>(") {
+            a = format!("new java.util.HashMap<String, Object>({}", rest);
+        } else if let Some(rest) = a.strip_prefix("new HashMap<>(") {
+            a = format!("new java.util.HashMap<String, Object>({}", rest);
+        }
+        let already_map = a.starts_with("(Map")
+            || a.starts_with("(java.util.Map")
+            || a.starts_with("new java.util.HashMap")
+            || a.starts_with("new HashMap");
+        if already_map {
+            return a;
+        }
+        return format!("({}) {}", target_type, a);
+    }
+
     let target_is_int = target_type == "int" || target_type == "Integer";
 
     // java.util.Optional producers (ARRAY_POSITION/ARRAY_LENGTH) already
@@ -1196,9 +1557,11 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
     // Issue #136-D: numeric args into a String parameter — a bare `1` does not
     // widen to String; `String.valueOf` preserves the implicit conversion.
     // `infer_arg_type_from_expr` reports bare digit literals as "long".
+    // batch5f/5g: Map/List 源实参传 String 形参 —— String.valueOf 兜底
+    // （BULK 收集变量误型）。
     if target_type == "String"
         && (trimmed.contains(".get(")
-            || matches!(infer_arg_type_from_expr(trimmed, proc), "Object" | "long" | "BigDecimal"))
+            || matches!(infer_arg_type_from_expr(trimmed, proc), "Object" | "long" | "BigDecimal" | "Map" | "List"))
     {
         return format!("String.valueOf({})", trimmed);
     }
@@ -1215,8 +1578,29 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
 
 fn infer_arg_type_from_expr(expr: &str, proc: &ProcedureInfo) -> &'static str {
     let trimmed = expr.trim();
-    if let Some(ty) = proc.local_vars.get(&trimmed.to_lowercase()) {
-        return match ty.as_str() {
+    // Issue #144 batch5 (Python `_lookup_var_type` parameters fallback 对偶):
+    // SELECT INTO / mapper targets are often IN/OUT params, not locals —
+    // without this fallback an Object→String/Long coercion decision is missed.
+    let name_l = trimmed.to_lowercase();
+    // Python `_lookup_var_type` 对偶：声明键保留 SQL 原始大小写，
+    // 引用可能是另一种大小写 —— 逐一比较而非精确 get；形参查
+    // name 与 snake_to_camel(name) 两种形态（Python 的 java_name）。
+    let ty = proc
+        .local_vars
+        .iter()
+        .find(|(vn, _)| vn.to_lowercase() == name_l || crate::naming::snake_to_camel(vn).eq_ignore_ascii_case(trimmed))
+        .map(|(_, vt)| vt.as_str())
+        .or_else(|| {
+            proc.parameters
+                .iter()
+                .find(|p| {
+                    p.name.eq_ignore_ascii_case(trimmed)
+                        || crate::naming::snake_to_camel(&p.name).eq_ignore_ascii_case(trimmed)
+                })
+                .map(|p| p.java_type.as_str())
+        });
+    if let Some(ty) = ty {
+        return match ty {
             "int" | "long" | "Integer" | "Long" => "long",
             "String" => "String",
             t if t.contains("BigDecimal") => "BigDecimal",
@@ -1287,7 +1671,8 @@ pub fn take_pending_out_promotions() -> Vec<(String, String)> {
 /// `DEFAULT ''` → `""` on `String`). Issue #136-A/G.
 fn default_padding_for_param(param: &crate::types::Parameter) -> String {
     if param.is_out() {
-        return "new java.util.concurrent.atomic.AtomicReference<>(null)".into();
+        // Explicit type arg: diamond inference fails in arg position (#144).
+        return format!("new java.util.concurrent.atomic.AtomicReference<{}>(null)", param.java_type);
     }
     let null_default = param.default_value.as_ref().is_some_and(|d| d.trim().eq_ignore_ascii_case("null"));
     let eff = if null_default {
@@ -1384,7 +1769,16 @@ fn promote_or_pass_through_arg(a: &str, java_type: &str, proc: &ProcedureInfo) -
     if let Some(inner) = caller_inner {
         if inner != java_type {
             let coerced = coerce_arg_to_type(&format!("{}.get()", a), java_type, proc);
-            return format!("new java.util.concurrent.atomic.AtomicReference<>({})", coerced);
+            // Issue #144 batch4c: 显式类型参数 + TODO-stub 类型保真
+            // (Python `_plan_out_arg` fallback 对偶)。
+            let slot_inner = java_type.trim_start_matches("AtomicReference<").trim_end_matches('>').trim().to_string();
+            let coerced =
+                if (coerced.contains("TOBEFIX") || coerced.contains("TODO: implement")) && !slot_inner.is_empty() {
+                    todo_stub_typed(&coerced, &slot_inner)
+                } else {
+                    coerced
+                };
+            return format!("new java.util.concurrent.atomic.AtomicReference<{}>({})", slot_inner, coerced);
         }
         return a.to_string();
     }
@@ -1446,11 +1840,130 @@ fn emit_cross_pkg_call(
     format!("{}.{}({})", cross_pkg_svc, method, x_args.join(", "))
 }
 
+/// Issue #144 batch5f (Python `_is_primitive_producing` 对偶): 文本级原始
+/// 类型产出判定 —— `.size()/.length()/.indexOf(...)` 等方法调用、算术
+/// 表达式、parseXxx、((Number) 强转、Math.* 均产出 primitive。用于
+/// compareTo/unary/assign 处决定是否需要 BigDecimal.valueOf/Number 解箱。
+fn is_primitive_producing(expr: &str) -> bool {
+    let s = expr.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let num_lit = regex::Regex::new(r"^-?\d+(\.\d+)?[dDfFlL]?$").unwrap();
+    if num_lit.is_match(s) {
+        return true;
+    }
+    if regex::Regex::new(r"^\(?(double|int|long|float)\b").unwrap().is_match(s) {
+        return true;
+    }
+    let core = s.trim_end_matches(')').trim_end_matches('(');
+    if regex::Regex::new(r"\.(intValue|longValue|doubleValue|floatValue)$").unwrap().is_match(core) {
+        return true;
+    }
+    // _PRIMITIVE_METHOD_RE 对偶：方法名 + 无嵌套括号实参。
+    let prim_method = regex::Regex::new(
+        r"\.(length|size|indexOf|lastIndexOf|compareTo|compareToIgnoreCase|hashCode|charAt|codePointAt|ordinal|getTime|getId|getIndex|getCount|getLength|currentTimeMillis|nanoTime)\s*\([^()]*\)",
+    )
+    .unwrap();
+    if prim_method.is_match(s) {
+        return true;
+    }
+    if regex::Regex::new(r"(Double|Float|Long|Integer)\.parse(Double|Float|Long|Int)\s*\(").unwrap().is_match(s) {
+        return true;
+    }
+    if s.contains("((Number)") {
+        return true;
+    }
+    if regex::Regex::new(r"Math\.\w+\s*\(").unwrap().is_match(s) {
+        return true;
+    }
+    // 字符串字面量掩码后再做算术/方法判定（"a+b" 不算数值运算）。
+    let s_no_strings = regex::Regex::new(r#""[^"]*""#).unwrap().replace_all(s, "\"\"").to_string();
+    if regex::Regex::new(r"\s[*\/]\s").unwrap().is_match(&s_no_strings) {
+        return true;
+    }
+    if regex::Regex::new(r"\s[+\-]\s").unwrap().is_match(&s_no_strings)
+        && (regex::Regex::new(r"\.(doubleValue|longValue|intValue|floatValue|getTime)\(\)")
+            .unwrap()
+            .is_match(&s_no_strings)
+            || regex::Regex::new(r"parse(Double|Long|Int|Float)\(").unwrap().is_match(&s_no_strings)
+            || s_no_strings.contains("((Number)")
+            || s_no_strings.contains("Math.")
+            || prim_method.is_match(&s_no_strings))
+    {
+        return true;
+    }
+    // batch5f: 方法名级宽松判定 —— 嵌套实参（indexOf(String.valueOf(x.get(..)))）
+    // 匹配不到 `\([^()]*\)` 形态。
+    regex::Regex::new(
+        r"\.(indexOf|lastIndexOf|size|length|intValue|longValue|doubleValue|floatValue|compareTo|compareToIgnoreCase|hashCode|charAt|codePointAt|ordinal|getTime|getId|getIndex|getCount|getLength|currentTimeMillis|nanoTime)\s*\(",
+    )
+    .unwrap()
+    .is_match(&s_no_strings)
+}
+
+/// Issue #144 batch5f (Python `_bare_var_decl_type` 对偶): 裸标识符表达式的
+/// 声明 Java 类型（local_vars/parameters，camel 对齐）。
+fn bare_var_decl_type(expr: &str, proc: &ProcedureInfo) -> String {
+    let m = regex::Regex::new(r"^(\w+)$").unwrap();
+    let Some(caps) = m.captures(expr.trim()) else { return String::new() };
+    let vn = &caps[1];
+    let vn_lower = vn.to_lowercase();
+    if let Some(t) = proc.local_vars.get(&vn_lower) {
+        return t.clone();
+    }
+    for (vn2, vt) in &proc.local_vars {
+        if crate::naming::snake_to_camel(vn2) == vn {
+            return vt.clone();
+        }
+    }
+    for p in &proc.parameters {
+        if crate::naming::snake_to_camel(&p.name) == vn || p.name == vn {
+            return p.java_type.clone();
+        }
+    }
+    String::new()
+}
+
+/// Issue #144 batch5f (Python `_to_int_cast` 对偶): int 上下文的安全强转 —
+/// 裸装箱变量走 `.intValue()`（Number 公有方法），原始类型/复合表达式维持
+/// `(int)(...)`（`(int)(Long)` 对装箱类型不合法）。
+fn to_int_cast(expr: &str, proc: &ProcedureInfo) -> String {
+    let s = expr.trim();
+    const BOXED_NUM: [&str; 9] = [
+        "Long",
+        "Integer",
+        "java.math.BigDecimal",
+        "Double",
+        "Float",
+        "java.lang.Long",
+        "java.lang.Integer",
+        "java.lang.Double",
+        "java.lang.Float",
+    ];
+    let decl = bare_var_decl_type(s, proc);
+    if !decl.is_empty() {
+        if matches!(decl.as_str(), "long" | "int" | "double" | "float" | "short" | "byte") {
+            return format!("(int)({})", expr);
+        }
+        if BOXED_NUM.contains(&decl.as_str()) {
+            return format!("{}.intValue()", s);
+        }
+        if decl == "Object" || decl.contains("Number") {
+            return format!("((Number) ({})).intValue()", s);
+        }
+        return format!("(int)({})", expr);
+    }
+    format!("(int)({})", expr)
+}
+
 fn might_be_long(expr: &str, proc: &ProcedureInfo) -> bool {
     let stripped = expr.trim();
+    // Issue #144 batch5f: Python `_might_be_long` 亦将 BigDecimal 变量视作
+    // 可能 long（substr/instr 的 int 上下文强转需要 `.intValue()` 安全形态）。
     for (var_name, var_type) in &proc.local_vars {
         if crate::naming::snake_to_camel(var_name) == stripped {
-            return var_type == "Long" || var_type == "long";
+            return var_type == "Long" || var_type == "long" || var_type.contains("BigDecimal");
         }
     }
     if stripped.contains(" + ") || stripped.contains(" - ") || stripped.contains(" * ") || stripped.contains(" / ") {
@@ -1533,6 +2046,14 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
         }
         Expr::Exists(_) => "/* EXISTS */ true".into(),
         Expr::Subquery(_) => "null".into(),
+        // PR #143 review (Python parity): subquery predicates must fail
+        // loudly at runtime instead of degrading to a legal-but-wrong
+        // literal. Emits a call to the service's _unsupportedScalarSublink
+        // helper, which throws UnsupportedOperationException.
+        Expr::ScalarSublink { .. } | Expr::InSubquery { .. } => {
+            let proc_id = format!("{}.{}", proc.package, proc.proc_name);
+            format!("_unsupportedScalarSublink({})", java_string_literal(&proc_id))
+        }
         Expr::QualifiedStar(_) => "null".into(),
         Expr::Parameter(_n) => "null".to_string(),
         Expr::MyBatisParam(p) => format!("#{{{}}}", p),
@@ -1602,19 +2123,22 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
             } else {
                 format!("{}.get(\"{}\")", object_java, camel)
             };
-            // composite_type_shims: array-typed record fields hold a
-            // java.util.List inside the map — cast so indexOf/subscript/
-            // size compile against the typed list.
+            // composite_type_shims / %ROWTYPE / record params: the map slot
+            // holds Object — route through typed_rowtype_field so scalar
+            // fields (Long/Integer/BigDecimal/Timestamp/Boolean/String/...)
+            // get their declared-type cast/null-safe unbox, not just List<>.
+            // Issue #144 R1-R1 (PR #145 review, gh_comment 4731279915):
+            // previously only List<> fields were cast, leaving scalar reads
+            // as raw Object (Object.compareTo / Object→Boolean assignment
+            // javac errors).
             let base_var = match object.as_ref() {
                 Expr::PlVariable(n) | Expr::ColumnRef(n) => Some(n.join(".")),
                 _ => None,
             };
-            if let Some(list_ty) =
-                base_var.as_deref().and_then(|b| record_field_java_type(proc, b, field)).filter(|t| t.contains("List<"))
-            {
-                return format!("(({}) {})", list_ty, raw);
+            match base_var.as_deref() {
+                Some(b) => typed_rowtype_field(raw, b, field, proc),
+                None => raw,
             }
-            raw
         }
         Expr::CursorAttribute { cursor, attribute } => {
             let cursor_name_raw = match cursor.as_ref() {
@@ -1667,6 +2191,37 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
                 "java.sql.Timestamp.valueOf({}.toInstant().atZone(java.time.ZoneId.of({})).toLocalDateTime())",
                 inner_ts, zone_java
             )
+        }
+        // XML expressions — dedicated ogsql AST variants (not FunctionCall).
+        // Java side: GETSTRINGVAL semantics, i.e. the XML value as text.
+        // (#verify16) previously these fell into `_ => "null"` and silently
+        // dropped the expression.
+        Expr::XmlConcat(exprs) => {
+            if exprs.is_empty() {
+                return "null".into();
+            }
+            let jargs: Vec<String> = exprs.iter().map(|e| expr_to_java(e, proc)).collect();
+            format!("_xmlConcat({})", jargs.join(", "))
+        }
+        Expr::XmlParse { expr, .. } => format!("String.valueOf({})", expr_to_java(expr, proc)),
+        Expr::XmlForest(items) => {
+            if items.is_empty() {
+                return "null".into();
+            }
+            // PR #143 review: XmlContent carries {expr, alias}; the alias
+            // becomes the element name (<foo>abc</foo> per openGauss 5
+            // ground truth). Items without an alias degrade to the raw
+            // value (previous behaviour).
+            let parts: Vec<String> = items
+                .iter()
+                .map(|c| match &c.alias {
+                    Some(alias) => {
+                        format!("_xmlElement({}, {})", java_string_literal(alias.as_str()), expr_to_java(&c.expr, proc))
+                    }
+                    None => expr_to_java(&c.expr, proc),
+                })
+                .collect();
+            format!("_xmlConcat({})", parts.join(", "))
         }
         _ => "null".into(),
     }
@@ -2093,6 +2648,10 @@ fn wrap_bigdecimal(expr: &str, already_bd: bool, proc: &ProcedureInfo) -> String
     } else {
         if trimmed.contains("BigDecimal") {
             trimmed.to_string()
+        } else if resolve_var_java_type(trimmed, proc).is_some_and(|t| t.contains("String")) {
+            // Declared-String operand: BigDecimal.valueOf has no String
+            // overload — the String constructor is the numeric-text parse.
+            format!("new java.math.BigDecimal(String.valueOf({}))", trimmed)
         } else {
             format!("java.math.BigDecimal.valueOf({})", java_int_lit(trimmed))
         }
@@ -2283,7 +2842,29 @@ fn cross_pkg_var_info<'a>(
         .iter()
         .find(|(k, _)| norm_name_key(k) == field_key)
         .or_else(|| vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(field)))?;
-    Some((format!("{}.{}", svc_var, snake_to_camel(var_name)), var_info))
+    Some((pkg_var_access(proc, svc_var, var_name), var_info))
+}
+
+/// `<svc>.<var>` 包变量访问；svc 即本过程所属服务时降级为 `this.<var>`
+/// （合并模型下自包限定名 `pkg.var` 不应发出不存在的服务字段——
+/// `rptAddedFunctionService.outErrMsg` 在 RptAddedFunctionService 内部
+/// 无此实例字段，javac 报类型错误）。
+fn pkg_var_access(proc: &ProcedureInfo, svc_var: &str, var_name: &str) -> String {
+    let own_svc = {
+        let cn = crate::naming::package_to_classname(&proc.package);
+        let mut c = cn.chars();
+        let base = match c.next() {
+            Some(f) => f.to_ascii_lowercase().to_string() + c.as_str(),
+            None => String::new(),
+        };
+        format!("{}Service", base)
+    };
+    let field = snake_to_camel(var_name);
+    if svc_var == own_svc {
+        format!("this.{}", field)
+    } else {
+        format!("{}.{}", svc_var, field)
+    }
 }
 
 /// Bare-name variant: identifier IS a known package name and that package
@@ -2294,7 +2875,7 @@ fn cross_pkg_self_var_access(proc: &ProcedureInfo, name: &str) -> Option<String>
     let (svc_var, vars) = proc.cross_pkg_vars.iter().find(|(k, _)| norm_name_key(k) == key).map(|(_, v)| v)?;
     let var_name =
         vars.keys().find(|k| norm_name_key(k) == key).or_else(|| vars.keys().find(|k| k.eq_ignore_ascii_case(name)))?;
-    Some(format!("{}.{}", svc_var, snake_to_camel(var_name)))
+    Some(pkg_var_access(proc, svc_var, var_name))
 }
 
 /// Java type of `base_var.field` for record-typed variables/parameters
@@ -2465,8 +3046,20 @@ pub(crate) fn typed_rowtype_field(raw_get: String, base_var: &str, field: &str, 
         format!("({} == null ? null : ((Number) {}).longValue())", raw_get, raw_get)
     } else if field_type == "Integer" || field_type == "int" {
         format!("({} == null ? null : ((Number) {}).intValue())", raw_get, raw_get)
+    } else if field_type == "Double" || field_type == "double" {
+        format!("({} == null ? null : ((Number) {}).doubleValue())", raw_get, raw_get)
+    } else if field_type == "Float" || field_type == "float" {
+        format!("({} == null ? null : ((Number) {}).floatValue())", raw_get, raw_get)
     } else if field_type.contains("BigDecimal") {
         format!("({} == null ? null : new java.math.BigDecimal(String.valueOf({})))", raw_get, raw_get)
+    } else if field_type == "Boolean" || field_type == "boolean" {
+        format!("((Boolean) {})", raw_get)
+    } else if field_type == "String" {
+        format!("((String) {})", raw_get)
+    } else if field_type.contains("java.sql.Date") || field_type == "Date" {
+        format!("((java.sql.Date) {})", raw_get)
+    } else if field_type.contains("Map<") || field_type.contains("java.util.Map") {
+        format!("((java.util.Map<String, Object>) {})", raw_get)
     } else {
         raw_get
     }
@@ -2578,7 +3171,7 @@ fn safe_long_value(expr: &str) -> String {
     // String-producing operands (`SimpleDateFormat.format`, concat chains)
     // cannot cast to Number — parse the text inside the same null-safe
     // Optional wrapper so SQL NULL still degrades to 0L.
-    if expr.contains(".format(") || expr.contains(".concat(") {
+    if expr.contains(".format(") || expr.contains(".concat(") || expr.contains("(String)") {
         return format!(
             "java.util.Optional.ofNullable({}).map(__o -> Long.parseLong(String.valueOf(__o))).orElse(0L)",
             expr
@@ -2942,6 +3535,16 @@ fn binary_op_to_java(
             if is_nullish_java_expr(strip_outer_parens(&l)) || is_nullish_java_expr(strip_outer_parens(&r)) {
                 return null_comparison_result(&l, &r);
             }
+            // Issue #144 batch4d: String×数值 / BigDecimal compareTo 适配
+            // (Python `_str_expr_num_compare` + is_bd 对偶)，先于 batch4a/级联。
+            if let Some(c) = batch4d_compare_fix(&l, &r, left, right, proc, "=") {
+                return c;
+            }
+            // Issue #144 batch4a: numeric-vs-String `=` → numeric comparison
+            // (Python `_num_str_equality_fix` 对偶).
+            if let Some((nl, nr)) = num_str_equality_fix(&l, &r, left, right, proc) {
+                return format!("{} == {}", nl, nr);
+            }
             let l_kind = boxed_num_kind(&l, proc);
             let r_kind = boxed_num_kind(&r, proc);
             // Boxed numeric vs numeric literal: Objects.equals compares Java
@@ -2983,6 +3586,14 @@ fn binary_op_to_java(
             // `IF p != NULL` run unconditionally; wrong).
             if is_nullish_java_expr(strip_outer_parens(&l)) || is_nullish_java_expr(strip_outer_parens(&r)) {
                 return null_comparison_result(&l, &r);
+            }
+            // Issue #144 batch4d: String×数值 / BigDecimal compareTo 适配。
+            if let Some(c) = batch4d_compare_fix(&l, &r, left, right, proc, op) {
+                return c;
+            }
+            // Issue #144 batch4a: numeric-vs-String `<>` → numeric comparison.
+            if let Some((nl, nr)) = num_str_equality_fix(&l, &r, left, right, proc) {
+                return format!("{} != {}", nl, nr);
             }
             let l_kind = boxed_num_kind(&l, proc);
             let r_kind = boxed_num_kind(&r, proc);
@@ -3036,6 +3647,11 @@ fn binary_op_to_java(
             if l_null || r_null {
                 // Ordering vs SQL NULL is UNKNOWN — never true (F5).
                 return null_comparison_result(&l, &r);
+            }
+            // Issue #144 batch4d: String×数值直比 / BigDecimal compareTo /
+            // 数字字符串字面量 BigDecimal（Python batch4d 三分支对偶）。
+            if let Some(c) = batch4d_compare_fix(&l, &r, left, right, proc, op) {
+                return c;
             }
             let l_is_str = looks_string_expr(&l, proc);
             let r_is_str = looks_string_expr(&r, proc);
@@ -3282,8 +3898,20 @@ fn unary_op_to_java(op: &str, operand: &ogsql_parser::ast::Expr, proc: &Procedur
     }
     match op {
         // P1-4 (review #129): BigDecimal has no Java unary minus — use negate().
-        "-" if is_bigdecimal_var(&inner, proc) || inner.contains("BigDecimal") => {
+        // batch5f: `looks_bd_expr` 覆盖链式方法（`.setScale(`/`.add(` 等）上的 BD
+        // 顶层表达式，对偶 Python `_expr_top_is_bd`。
+        "-" if is_bigdecimal_var(&inner, proc) || inner.contains("BigDecimal") || looks_bd_expr(&inner) => {
             format!("({}).negate()", inner)
+        }
+        // batch5f (Python UnaryOp 对偶): 一元 +/- 作用于 Object（Map.get()）
+        // 实参时裸 `-x` 不合法 —— Number 解箱取 doubleValue。
+        "-" | "+" if inner.contains(".get(") && !is_primitive_producing(&inner) => {
+            let num = format!("((Number) ({} != null ? {} : 0)).doubleValue()", inner, inner);
+            if op == "-" {
+                format!("-{}", num)
+            } else {
+                num
+            }
         }
         "-" => format!("(-{})", inner),
         "NOT" => format!("!{}", inner),
@@ -3360,7 +3988,28 @@ fn localdate_operand_to_ts(s: &str) -> String {
 /// boxed or `long` arithmetic — a bare `(int)(expr)` cast fails javac on
 /// boxed types (`Long`↛`int` in one cast). `(int)(long)(expr)` is legal for
 /// every integral shape: primitives widen/narrow, boxed types unbox first.
-pub(crate) fn coll_idx_java(idx: &str) -> String {
+/// String-typed indices (e.g. `vParamName` used as `pIParamList(vParamName)`)
+/// additionally route through `Long.parseLong` — `(long)(String)` does not
+/// compile (issue #144 batch5 carrier, AutoSendMailService).
+pub(crate) fn coll_idx_java(idx: &str, proc: &ProcedureInfo) -> String {
+    let t = idx.trim();
+    let numeric_method = t.ends_with(".length()")
+        || t.ends_with(".size()")
+        || t.contains(".longValue()")
+        || t.contains(".intValue()")
+        || t.contains(".doubleValue()")
+        || t.contains("parseLong(")
+        || t.contains("parseInt(")
+        || t.contains("parseDouble(");
+    let string_idx = !numeric_method
+        && (t.starts_with('"')
+            || t.starts_with('\'')
+            || t.contains("String.valueOf(")
+            || looks_like_string_expr(t)
+            || resolve_var_java_type(t, proc).map(|ty| ty.contains("String")).unwrap_or(false));
+    if string_idx {
+        return format!("(int) Long.parseLong(String.valueOf({}))", t);
+    }
     format!("(int)(long)({})", idx)
 }
 
@@ -3412,7 +4061,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 // downstream `(String)`/`(Number)` cast rules still match the
                 // `.get(` shape (review #129 R2).
                 if type_str.is_empty() || type_str == "Object" {
-                    return format!("((java.util.List<?>) {}).get({} - 1)", var_java, coll_idx_java(&idx));
+                    return format!("((java.util.List<?>) {}).get({} - 1)", var_java, coll_idx_java(&idx, proc));
                 }
                 let base =
                     if is_out_param(snake_name, proc) || proc.out_local_vars.contains_key(&snake_name.to_lowercase()) {
@@ -3431,7 +4080,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                     idx,
                     base,
                     base,
-                    coll_idx_java(&idx)
+                    coll_idx_java(&idx, proc)
                 );
             }
         }
@@ -3453,7 +4102,14 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
     let jargs: Vec<String> = args.iter().map(|a| expr_to_java(a, proc)).collect();
     match upper.as_str() {
         "NVL" | "COALESCE" if jargs.len() >= 2 => {
-            let else_val = if is_bigdecimal_var(&jargs[0], proc) && jargs[1].trim().chars().all(|c| c.is_ascii_digit()) {
+            // The rendered arg0 may be a null-safe BigDecimal ternary that
+            // is_bigdecimal_var cannot resolve textually — looks_bd_expr
+            // catches the `new BigDecimal(`/`.setScale(` markers so the int
+            // literal else-arm is promoted to BigDecimal.valueOf instead of
+            // producing an `int`/`BigDecimal` ternary type error.
+            let else_val = if (is_bigdecimal_var(&jargs[0], proc) || (looks_bd_expr(&jargs[0]) && !produces_double(&jargs[0])))
+                && jargs[1].trim().chars().all(|c| c.is_ascii_digit())
+            {
                 format!("java.math.BigDecimal.valueOf({})", java_int_lit(&jargs[1]))
             } else {
                 jargs[1].clone()
@@ -3527,6 +4183,19 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             format!("({} != null ? {} : {})", arg0, true_val, else_val)
         }
         "UPPER" => format!("String.valueOf({}).toUpperCase()", jargs.first().map(|s| s.as_str()).unwrap_or("\"\"")),
+        // XML functions in FunctionCall form (#verify16): GETSTRINGVAL semantics —
+        // value as text; XMLCONCAT routes through the service's _xmlConcat helper.
+        "GETSTRINGVAL" => format!("String.valueOf({})", jargs.first().map(|s| s.as_str()).unwrap_or("null")),
+        "XMLPARSE" => format!("String.valueOf({})", jargs.first().map(|s| s.as_str()).unwrap_or("null")),
+        // PR #143 review: EXTRACTVALUE(xml, xpath) must evaluate the XPath
+        // against the XML argument — previously it returned the XPath string
+        // itself (jargs[1]). Routes through the service's _extractValue helper.
+        "EXTRACTVALUE" => format!(
+            "_extractValue({}, {})",
+            jargs.first().map(|s| s.as_str()).unwrap_or("null"),
+            jargs.get(1).map(|s| s.as_str()).unwrap_or("null")
+        ),
+        "XMLCONCAT" if !jargs.is_empty() => format!("_xmlConcat({})", jargs.join(", ")),
         // #112: `quote_literal(x)` must not degrade to a TOBEFIX null placeholder
         // (callers concat it into SQL strings — a null NPEs at runtime).
         "QUOTE_LITERAL" => format!(
@@ -3582,7 +4251,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                     };
                     format!("{}.setScale({}, java.math.RoundingMode.HALF_UP)", arg, scale_int)
                 } else {
-                    let scale_dbl = if is_bigdecimal_var(&jargs[1], proc) {
+                    let scale_dbl = if is_bigdecimal_var(&jargs[1], proc) && !produces_double(&jargs[1]) {
                         format!("{}.doubleValue()", jargs[1])
                     } else {
                         parse_string_math_arg(&jargs[1], proc)
@@ -3631,6 +4300,24 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             // latter dominates the delivery corpus). Guard both.
             let is_nullable_read = |a: &str| a.contains(".get(") || a.contains("getOrDefault(");
             let has_get = is_nullable_read(a1) || is_nullable_read(a2);
+            // batch5f (Python `replace` args wrap 对偶): String.replace(
+            // CharSequence,CharSequence) — `.get()`/Object 实参需
+            // String.valueOf（replace(Object,..) 只匹配 char 重载）。只在实参
+            // 本身未被 String.valueOf 包裹时加包（内层索引实参可含
+            // String.valueOf(i)，不能用子串判断防重复包装）。
+            let wrap_replace_arg = |a: &str| -> String {
+                let ta = a.trim();
+                if (ta.contains(".get(") || infer_arg_type_from_expr(ta, proc) != "String")
+                    && !ta.starts_with("String.valueOf(")
+                    && !ta.starts_with('"')
+                {
+                    format!("String.valueOf({})", a)
+                } else {
+                    a.to_string()
+                }
+            };
+            let w1 = wrap_replace_arg(&jargs[1]);
+            let w2 = wrap_replace_arg(&jargs[2]);
             // Issue #136 batch-4 F4: an Object-typed receiver has no
             // `.replace` — wrap in String.valueOf (S2 pattern) unless the
             // receiver is already known-String.
@@ -3648,14 +4335,12 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 // the literal "null" text. Emit an explicit NULL short-circuit
                 // and only String.valueOf the untyped `.get` args
                 // (capture-of-? is not a CharSequence).
-                let r1 = if is_nullable_read(a1) { format!("String.valueOf({})", a1) } else { a1.to_string() };
-                let r2 = if is_nullable_read(a2) { format!("String.valueOf({})", a2) } else { a2.to_string() };
                 format!(
                     "(({}) == null || ({}) == null || ({}) == null ? null : ({}).replace({}, {}))",
-                    s, a1, a2, recv, r1, r2
+                    s, a1, a2, recv, w1, w2
                 )
             } else {
-                format!("{}.replace({}, {})", recv, a1, a2)
+                format!("{}.replace({}, {})", recv, w1, w2)
             }
         }
         "SUBSTRING" | "SUBSTR" => {
@@ -3675,13 +4360,13 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
                 let len = &jargs[2];
-                let start_cast = if might_be_long(start, proc) { format!("(int)(long)({})", start) } else { format!("({})", start) };
-                let len_cast = if might_be_long(len, proc) { format!("(int)(long)({})", len) } else { format!("({})", len) };
+                let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
+                let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
                 format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {}))", s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
-                let start_cast = if might_be_long(start, proc) { format!("(int)(long)({})", start) } else { format!("({})", start) };
+                let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast)
             } else {
                 "null".into()
@@ -3979,7 +4664,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             let s = if jargs[0].starts_with('"') || jargs[0].starts_with('\'') { jargs[0].clone() } else { format!("String.valueOf({})", jargs[0]) };
             let sub = if jargs[1].starts_with('"') || jargs[1].starts_with('\'') { jargs[1].clone() } else { format!("String.valueOf({})", jargs[1]) };
             let start = &jargs[2];
-            let start_cast = if might_be_long(start, proc) { format!("(int)(long)({})", start) } else { format!("({})", start) };
+            let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
             format!("{}.indexOf({}, Math.max(0, {} - 1)) + 1", s, sub, start_cast)
         }
         "INSTR" if jargs.len() >= 2 => {
@@ -4310,15 +4995,14 @@ fn special_function_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: 
                 let start = &jargs[1];
                 let len = &jargs[2];
                 let start_cast =
-                    if might_be_long(start, proc) { format!("(int)(long)({})", start) } else { format!("({})", start) };
-                let len_cast =
-                    if might_be_long(len, proc) { format!("(int)(long)({})", len) } else { format!("({})", len) };
+                    if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
+                let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
                 format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {}))", s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
                 let start_cast =
-                    if might_be_long(start, proc) { format!("(int)(long)({})", start) } else { format!("({})", start) };
+                    if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast)
             } else {
                 jargs.first().cloned().unwrap_or_else(|| "null".into())
@@ -4637,6 +5321,553 @@ fn boxed_literal(lit: &str, kind: BoxedNum) -> Option<String> {
             }
         }
     }
+}
+
+// ── Issue #144 batch4a: numeric-vs-String equality ──
+// Python `_num_str_equality_fix`/`_num_str_literal_java` parity: when one
+// side of `=`/`<>` renders as a numeric value (`.longValue()/.intValue()/
+// .doubleValue()` tail, or a record-field read whose name heuristic resolves
+// numeric — `_java_type_from_field_name` 对偶) and the other side is a String
+// literal or String-typed expression, the String side is re-rendered
+// numerically (literal → numeric literal / `Xxx.parseXxx`, ≈ ORA-01722 on
+// non-numeric). Without this, `Objects.equals(mapField, "4801040001")`
+// compares Long vs String and is always false — diverging from Oracle's
+// implicit numeric conversion.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NumStrKind {
+    Long,
+    Int,
+    Double,
+}
+
+impl NumStrKind {
+    fn parse_fn(self) -> &'static str {
+        match self {
+            NumStrKind::Long => "Long.parseLong",
+            NumStrKind::Int => "Integer.parseInt",
+            NumStrKind::Double => "Double.parseDouble",
+        }
+    }
+    fn null_default(self) -> &'static str {
+        match self {
+            NumStrKind::Long => "0L",
+            NumStrKind::Int => "0",
+            NumStrKind::Double => "0.0d",
+        }
+    }
+    fn value_fn(self) -> &'static str {
+        match self {
+            NumStrKind::Long => "longValue",
+            NumStrKind::Int => "intValue",
+            NumStrKind::Double => "doubleValue",
+        }
+    }
+}
+
+/// Detect a rendered expr ending in `.longValue()/.intValue()/.doubleValue()`,
+/// tolerating the `typed_rowtype_field` ternary's extra closing parens.
+fn num_str_kind_tail(expr: &str) -> Option<NumStrKind> {
+    let t = expr.trim();
+    for (suffix, kind) in
+        [(".longValue()", NumStrKind::Long), (".intValue()", NumStrKind::Int), (".doubleValue()", NumStrKind::Double)]
+    {
+        let mut rest = t;
+        loop {
+            if rest.ends_with(suffix) {
+                return Some(kind);
+            }
+            match rest.strip_suffix(')') {
+                Some(s) => rest = s.trim_end(),
+                None => break,
+            }
+        }
+    }
+    None
+}
+
+/// `(base, field)` for `base.field` / `a.b.c` operand ASTs (Python
+/// `_infer_expr_type` multi-part ColumnRef 对偶).
+fn num_str_field_parts(expr: &ogsql_parser::ast::Expr) -> Option<(String, String)> {
+    match expr {
+        ogsql_parser::ast::Expr::FieldAccess { object, field } => match object.as_ref() {
+            ogsql_parser::ast::Expr::PlVariable(n) | ogsql_parser::ast::Expr::ColumnRef(n) => {
+                Some((n.join("."), field.clone()))
+            }
+            _ => None,
+        },
+        ogsql_parser::ast::Expr::PlVariable(n) | ogsql_parser::ast::Expr::ColumnRef(n) if n.len() >= 2 => {
+            Some((n[0].as_str().to_string(), n[n.len() - 1].as_str().to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// The record/map base must be Map/Object-typed, a cursor/loop record var, or
+/// undeclared (Python applies the name heuristic to undeclared bases too).
+fn num_str_map_like_base(base: &str, proc: &ProcedureInfo) -> bool {
+    let bl = base.to_lowercase();
+    if proc.loop_vars.contains(&bl) {
+        return true;
+    }
+    let map_or_object = |t: &str| t.contains("Map") || t == "Object" || t.is_empty();
+    if let Some(t) = proc.local_vars.get(&bl) {
+        return map_or_object(t);
+    }
+    let bl_norm = bl.replace('_', "");
+    for (vn, vt) in &proc.local_vars {
+        if vn.to_lowercase().replace('_', "") == bl_norm {
+            return map_or_object(vt);
+        }
+    }
+    for p in &proc.parameters {
+        if p.name.eq_ignore_ascii_case(base) {
+            return map_or_object(&p.java_type);
+        }
+    }
+    true
+}
+
+/// Python `_java_type_from_field_name` 对偶 — name heuristics only; BigDecimal
+/// / Timestamp / unmatched fields return None (Python routes those through
+/// compareTo / string semantics, out of this fix's scope).
+fn num_str_field_kind(field: &str) -> Option<NumStrKind> {
+    let col = field.to_lowercase();
+    const STR_SUBS: [&str; 13] =
+        ["name", "txt", "text", "info", "desc", "msg", "remark", "comment", "label", "status", "code", "type", "flag"];
+    if STR_SUBS.iter().any(|s| col.contains(s)) {
+        return None;
+    }
+    let is_long = col == "id"
+        || col.ends_with("_id")
+        || col.ends_with("_ids")
+        || col == "no"
+        || col.ends_with("_no")
+        || col.contains("_seq");
+    if is_long {
+        return Some(NumStrKind::Long);
+    }
+    const BD_SUBS: [&str; 7] = ["amount", "balance", "price", "qty", "quantity", "total", "salary"];
+    if BD_SUBS.iter().any(|s| col.contains(s)) {
+        return None;
+    }
+    if ["count", "cnt", "num"].iter().any(|s| col.contains(s)) {
+        return Some(NumStrKind::Int);
+    }
+    if ["date", "time", "stamp"].iter().any(|s| col.contains(s)) {
+        return None;
+    }
+    None
+}
+
+/// Null-safe primitive numeric render: `((Number) (e != null ? e : 0L)).longValue()`.
+/// Used both for raw `.get/.getOrDefault` Object reads and for the nullable
+/// `(x == null ? null : ((Number) x).longValue())` ternary form (which yields
+/// `Long` — `== lit` on it would unbox-NPE, so it is normalized here).
+fn num_str_nullable_wrap(expr: &str, kind: NumStrKind) -> String {
+    format!("((Number) ({} != null ? {} : {})).{}()", expr, expr, kind.null_default(), kind.value_fn())
+}
+
+/// Resolve one comparison operand to `(kind, java_expr)` when it is numeric in
+/// the batch4a sense: a `.longValue()/.intValue()/.doubleValue()` tail, or a
+/// record/map field read whose name heuristic is numeric.
+fn num_str_numeric_operand(
+    rendered: &str,
+    ast: &ogsql_parser::ast::Expr,
+    proc: &ProcedureInfo,
+) -> Option<(NumStrKind, String)> {
+    let t = rendered.trim();
+    if t.is_empty() || t == "null" || t.contains("/* TOBEFIX") {
+        return None;
+    }
+    // Optional/map-unwrap forms and parse calls already produce primitives or
+    // non-Number types — leave them to the existing comparison paths.
+    if t.contains("Optional.ofNullable") || t.contains(".orElse(") {
+        return None;
+    }
+    if let Some(kind) = num_str_kind_tail(t) {
+        if !t.contains("? null :") {
+            // Already primitive-producing (`((Number) x).longValue()` etc.).
+            return Some((kind, t.to_string()));
+        }
+        // Nullable ternary yields a boxed Long/Integer — normalize to a
+        // primitive so `== literal` cannot unbox-NPE.
+        return Some((kind, num_str_nullable_wrap(t, kind)));
+    }
+    let (base, field) = num_str_field_parts(ast)?;
+    if !num_str_map_like_base(&base, proc) {
+        return None;
+    }
+    let kind = num_str_field_kind(&field)?;
+    if !(t.contains(".get(") || t.contains("getOrDefault(")) {
+        return None;
+    }
+    Some((kind, num_str_nullable_wrap(t, kind)))
+}
+
+/// Python `_num_str_literal_java` 对偶 — render a SQL string-literal payload
+/// as a Java numeric literal for `kind`; None when not numeric (caller falls
+/// back to `Xxx.parseXxx`, ≈ ORA-01722 at runtime).
+fn num_str_literal_java(text: &str, kind: NumStrKind) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return Some(match kind {
+            NumStrKind::Long => format!("{}L", n),
+            NumStrKind::Int => {
+                if (i32::MIN as i64..=i32::MAX as i64).contains(&n) {
+                    n.to_string()
+                } else {
+                    format!("{}L", n)
+                }
+            }
+            NumStrKind::Double => format!("{}.0d", n),
+        });
+    }
+    if let Ok(f) = t.parse::<f64>() {
+        if !f.is_finite() {
+            return None;
+        }
+        let mut s = t.to_string();
+        if s.starts_with('.') {
+            s = format!("0{}", s);
+        }
+        if s.ends_with('.') {
+            s.push('0');
+        }
+        return Some(format!("{}d", s));
+    }
+    None
+}
+
+/// Adapt the String side of a numeric-vs-String `=`/`<>`: literal → numeric
+/// literal (or parseXxx fallback), String-typed expr → `Xxx.parseXxx(expr)`.
+fn num_str_adapt_side(rendered: &str, kind: NumStrKind, proc: &ProcedureInfo) -> Option<String> {
+    let t = rendered.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        let payload = &t[1..t.len() - 1];
+        return Some(num_str_literal_java(payload, kind).unwrap_or_else(|| format!("{}({})", kind.parse_fn(), t)));
+    }
+    if t != "null" && !t.contains("parse") && looks_string_expr(t, proc) {
+        return Some(format!("{}({})", kind.parse_fn(), t));
+    }
+    None
+}
+
+/// Python `_num_str_equality_fix` 对偶. Returns adapted `(left, right)` when
+/// exactly one side is numeric-kind and the other is a String literal/expr.
+fn num_str_equality_fix(
+    l: &str,
+    r: &str,
+    left: &ogsql_parser::ast::Expr,
+    right: &ogsql_parser::ast::Expr,
+    proc: &ProcedureInfo,
+) -> Option<(String, String)> {
+    if let Some((kind, num)) = num_str_numeric_operand(r, right, proc) {
+        if let Some(ad) = num_str_adapt_side(l, kind, proc) {
+            return Some((ad, num));
+        }
+    }
+    if let Some((kind, num)) = num_str_numeric_operand(l, left, proc) {
+        if let Some(ad) = num_str_adapt_side(r, kind, proc) {
+            return Some((num, ad));
+        }
+    }
+    None
+}
+
+// ── Issue #144 batch4d: compareTo/比较 数值适配（Python `_str_expr_num_compare`
+// + is_bd String→BigDecimal + Issue#40 数字字符串字面量 BigDecimal 对偶）──
+
+/// 操作数的声明 Java 类型：字符串字面量 → "String"；其余经
+/// `resolve_var_java_type`（局部/参数/包变量）；不可解析 → ""。
+fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &ProcedureInfo) -> String {
+    use ogsql_parser::ast::{Expr, Literal};
+    if matches!(ast, Expr::Literal(Literal::String(_))) {
+        return "String".to_string();
+    }
+    // Issue #144 batch5 carrier: AST 感知返回类型（Python `_infer_expr_type`
+    // 的 _NUMERIC/_STRING_FUNC_RETURN 子集）。`iStr.length` 渲染成
+    // `iStr.length()`，resolve_var_java_type 按首段变量 `iStr`（String）误判，
+    // 产生 `Integer.parseInt(iStr.length())` —— int 实参传 String 形参。
+    match ast {
+        Expr::FunctionCall { name, .. } => {
+            let f = name.last().map(|s| s.to_lowercase()).unwrap_or_default();
+            if matches!(f.as_str(), "length" | "instr" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length") {
+                return "Integer".to_string();
+            }
+            if matches!(
+                f.as_str(),
+                "abs"
+                    | "ceil"
+                    | "floor"
+                    | "power"
+                    | "sqrt"
+                    | "log"
+                    | "exp"
+                    | "sin"
+                    | "cos"
+                    | "tan"
+                    | "asin"
+                    | "acos"
+                    | "atan"
+                    | "atan2"
+                    | "radians"
+                    | "degrees"
+                    | "round"
+            ) {
+                return "Double".to_string();
+            }
+            if f == "to_number" {
+                return "Long".to_string();
+            }
+            if matches!(
+                f.as_str(),
+                "upper"
+                    | "lower"
+                    | "trim"
+                    | "replace"
+                    | "concat"
+                    | "lpad"
+                    | "rpad"
+                    | "rtrim"
+                    | "ltrim"
+                    | "chr"
+                    | "substr"
+                    | "substring"
+                    | "to_char"
+                    | "to_clob"
+                    | "reverse"
+                    | "repeat"
+                    | "initcap"
+                    | "regexp_replace"
+                    | "regexp_like"
+                    | "left"
+                    | "right"
+                    | "split_part"
+                    | "translate"
+                    | "overlay"
+            ) {
+                return "String".to_string();
+            }
+        }
+        Expr::SpecialFunction { name, .. } => {
+            let f = name.to_lowercase();
+            if matches!(
+                f.as_str(),
+                "substr" | "substring" | "overlay" | "trim" | "convert" | "replace" | "to_char" | "group_concat"
+            ) {
+                return "String".to_string();
+            }
+            if matches!(f.as_str(), "position" | "extract") {
+                return "Integer".to_string();
+            }
+        }
+        _ => {}
+    }
+    // RECORD/rowtype 字段读：声明字段类型优先（Python `_infer_expr_type`
+    // 对偶）。`v_summary.total_salary`(NUMERIC) 渲染为 Map.getOrDefault，
+    // 渲染侧兜底只能推出 ""/Object，compareTo 落在 raw Object 上编译失败。
+    if let ogsql_parser::ast::Expr::FieldAccess { object, field } = ast {
+        let base = match object.as_ref() {
+            ogsql_parser::ast::Expr::PlVariable(n) | ogsql_parser::ast::Expr::ColumnRef(n) => n.join("."),
+            _ => String::new(),
+        };
+        if !base.is_empty() {
+            if let Some(t) = record_field_java_type(proc, &base, field) {
+                return t;
+            }
+        }
+    }
+    // 渲染侧兜底：方法返回类型先于变量名前缀推断。
+    let j = java.trim();
+    if j.ends_with(".longValue()")
+        || j.ends_with(".intValue()")
+        || j.ends_with(".shortValue()")
+        || j.ends_with(".byteValue()")
+    {
+        return "long".to_string();
+    }
+    if j.ends_with(".doubleValue()") || j.ends_with(".floatValue()") {
+        return "double".to_string();
+    }
+    if j.ends_with(".length()")
+        || j.ends_with(".size()")
+        || j.contains(".compareTo(")
+        || j.contains(".indexOf(")
+        || j.contains(".lastIndexOf(")
+    {
+        return "int".to_string();
+    }
+    if j.starts_with("Integer.parseInt(") {
+        return "Integer".to_string();
+    }
+    if j.starts_with("Long.parseLong(") {
+        return "Long".to_string();
+    }
+    if j.starts_with("Double.parseDouble(") {
+        return "Double".to_string();
+    }
+    if j.starts_with("Float.parseFloat(") {
+        return "Float".to_string();
+    }
+    if j.starts_with("String.valueOf(") {
+        return "String".to_string();
+    }
+    if j.starts_with("java.math.BigDecimal.valueOf(") || j.starts_with("new java.math.BigDecimal(") {
+        return "java.math.BigDecimal".to_string();
+    }
+    resolve_var_java_type(java, proc).unwrap_or_default()
+}
+
+fn batch4d_ast_is_numeric_literal(e: &ogsql_parser::ast::Expr) -> bool {
+    use ogsql_parser::ast::{Expr, Literal};
+    matches!(e, Expr::Literal(Literal::Integer(_) | Literal::Float(_)))
+}
+
+fn batch4d_ast_is_numeric_string_literal(e: &ogsql_parser::ast::Expr) -> bool {
+    use ogsql_parser::ast::{Expr, Literal};
+    matches!(e, Expr::Literal(Literal::String(s)) if s.trim().parse::<f64>().is_ok())
+}
+
+fn batch4d_ast_is_func_or_colref(e: &ogsql_parser::ast::Expr) -> bool {
+    use ogsql_parser::ast::Expr;
+    matches!(e, Expr::FunctionCall { .. } | Expr::ColumnRef(_) | Expr::ColumnRefOuterJoin(_))
+}
+
+/// String →  boxed 数值类型（`_coerce_type` String→numeric 对偶；
+/// `""`/`''` → null，避免 parseXxx("") 运行时 NumberFormatException）。
+fn batch4d_coerce_string_to_num(expr: &str, boxed: &str) -> String {
+    let e = expr.trim();
+    if e == "\"\"" || e == "''" {
+        return "null".to_string();
+    }
+    match boxed {
+        "Integer" => format!("Integer.parseInt({})", expr),
+        "Long" => format!("Long.parseLong({})", expr),
+        "Double" => format!("Double.parseDouble({})", expr),
+        "Float" => format!("Float.parseFloat({})", expr),
+        "java.math.BigDecimal" => format!("new java.math.BigDecimal({})", expr),
+        _ => expr.to_string(),
+    }
+}
+
+/// is_bd 分支的单侧操作数（Python 11471-11486 对偶）：数值/Integer 字面量
+/// 与 Integer/int 类型 → `BigDecimal.valueOf`；String 类型 → `new BigDecimal`。
+fn batch4d_bd_operand(java: &str, ast: &ogsql_parser::ast::Expr, ty: &str) -> String {
+    // Python 仅覆盖 Integer/int → valueOf；Long/Double/Float 裸传会产生
+    // compareTo(Long) 编译错误，这里一并走 valueOf（编译安全，语义等价）。
+    let numeric_ty = matches!(ty, "Integer" | "int" | "Long" | "long" | "Double" | "double" | "Float" | "float");
+    if (batch4d_ast_is_numeric_literal(ast) || numeric_ty) && !java.contains("BigDecimal") {
+        return format!("java.math.BigDecimal.valueOf({})", java);
+    }
+    if ty == "String" {
+        let e = if java.contains(".get(") { format!("String.valueOf({})", java) } else { java.to_string() };
+        return format!("new java.math.BigDecimal({})", e);
+    }
+    // batch5f (Python `_is_primitive_producing` 回退): 类型未识别但表达式本身
+    // 产出 primitive（`.size()`/`.compareTo(`/算术/parseXxx 等）时按 valueOf 包。
+    if is_primitive_producing(java) && !java.contains("BigDecimal") {
+        return format!("java.math.BigDecimal.valueOf({})", java);
+    }
+    java.to_string()
+}
+
+/// 比较运算前置修正：返回 Some(完整比较表达式) 时调用方直接返回。
+/// 覆盖 Python batch4d 三类形态，均先于既有 is_str/is_bd/Objects.equals 级联。
+fn batch4d_compare_fix(
+    l: &str,
+    r: &str,
+    left: &ogsql_parser::ast::Expr,
+    right: &ogsql_parser::ast::Expr,
+    proc: &ProcedureInfo,
+    op: &str,
+) -> Option<String> {
+    if !matches!(op, ">" | "<" | ">=" | "<=" | "=" | "<>" | "!=") {
+        return None;
+    }
+    let lt = batch4d_operand_type(left, l, proc);
+    let rt = batch4d_operand_type(right, r, proc);
+    let is_bd = lt.contains("BigDecimal") || rt.contains("BigDecimal");
+    let cmp_map = match op {
+        "<" => "<",
+        ">" => ">",
+        "<=" => "<=",
+        ">=" => ">=",
+        "=" | "==" => "==",
+        "<>" | "!=" => "!=",
+        _ => return None,
+    };
+
+    // 1) `_str_expr_num_compare`: String × 非 BigDecimal 数值类型 →
+    //    String 侧 parseXxx 后按操作符直比（= / <> 同样覆盖）。
+    if lt != rt && !is_bd {
+        let cand = if lt == "String" {
+            Some((true, rt.as_str()))
+        } else if rt == "String" {
+            Some((false, lt.as_str()))
+        } else {
+            None
+        };
+        if let Some((str_left, num_type)) = cand {
+            if matches!(num_type, "Integer" | "int" | "Long" | "long" | "Double" | "double" | "Float" | "float") {
+                let str_ast = if str_left { left } else { right };
+                let num_ast = if str_left { right } else { left };
+                let str_is_num_lit = batch4d_ast_is_numeric_string_literal(str_ast);
+                if !str_is_num_lit && !batch4d_ast_is_numeric_literal(num_ast) {
+                    let mut str_expr = if str_left { l.to_string() } else { r.to_string() };
+                    if str_expr.contains(".get(") {
+                        str_expr = format!("String.valueOf({})", str_expr);
+                    }
+                    let num_expr = if str_left { r.to_string() } else { l.to_string() };
+                    let boxed = match num_type {
+                        "int" => "Integer",
+                        "long" => "Long",
+                        "double" => "Double",
+                        "float" => "Float",
+                        t => t,
+                    };
+                    let str_num = batch4d_coerce_string_to_num(&str_expr, boxed);
+                    let (l2, r2) = if str_left { (str_num, num_expr) } else { (num_expr, str_num) };
+                    return Some(format!("{} {} {}", l2, cmp_map, r2));
+                }
+            }
+        }
+    }
+
+    // 2) is_bd：任一侧声明类型含 BigDecimal → compareTo；String 侧
+    //    `new BigDecimal(x)`，数值/Integer 侧 `BigDecimal.valueOf`。
+    if is_bd {
+        let l2 = batch4d_bd_operand(l, left, &lt);
+        let r2 = batch4d_bd_operand(r, right, &rt);
+        return Some(format!("{}.compareTo({}) {} 0", l2, r2, cmp_map));
+    }
+
+    // 3) is_str + 任一侧数字字符串字面量（Issue #40 扩展）：非函数/列引用
+    //    另一侧 → 双侧 `new BigDecimal` compareTo（仅序比较）。
+    if matches!(op, ">" | "<" | ">=" | "<=")
+        && (lt == "String" || rt == "String")
+        && (batch4d_ast_is_numeric_string_literal(left) || batch4d_ast_is_numeric_string_literal(right))
+    {
+        let other_is_func = [left, right].iter().any(|e| batch4d_ast_is_func_or_colref(e));
+        if !other_is_func {
+            let mut lj = l.to_string();
+            let mut rj = r.to_string();
+            if lt != "String" && lj.contains(".get(") {
+                lj = format!("String.valueOf({})", lj);
+            }
+            if rt != "String" && rj.contains(".get(") {
+                rj = format!("String.valueOf({})", rj);
+            }
+            return Some(format!(
+                "new java.math.BigDecimal({}).compareTo(new java.math.BigDecimal({})) {} 0",
+                lj, rj, op
+            ));
+        }
+    }
+    None
 }
 
 fn type_cast_to_java(expr: &ogsql_parser::ast::Expr, type_name: &str, proc: &ProcedureInfo) -> String {
@@ -5105,9 +6336,11 @@ mod tests {
         );
 
         let st = resolve_column_ref("v_wm.src_table", &proc);
+        // Issue #144 R1-R1: scalar String fields cast to declared type too —
+        // raw Object reads fail String-typed assignments/method calls.
         assert_eq!(
-            st, "vWm.getOrDefault(\"srcTable\", vWm.get(\"src_table\"))",
-            "String field stays raw for null checks: {}",
+            st, "((String) vWm.getOrDefault(\"srcTable\", vWm.get(\"src_table\")))",
+            "String field gets declared-type cast: {}",
             st
         );
     }
@@ -6505,8 +7738,11 @@ mod tests {
         proc.parameters.push(out_param("p_code", "Long", "number"));
         let callee_params = vec![out_param("p_code", "String", "varchar2")];
         let out = emit_cross_pkg_call("otherService", "fnF", vec!["pCode".into()], Some(&callee_params), &proc);
+        // Issue #144 batch4c: rewrap emits explicit type arg
+        // `new AtomicReference<String>(…)` (Python `_plan_out_arg` 对偶),
+        // replacing the diamond form.
         assert!(
-            out.contains("new java.util.concurrent.atomic.AtomicReference<>(String.valueOf(pCode.get()))"),
+            out.contains("new java.util.concurrent.atomic.AtomicReference<String>(String.valueOf(pCode.get()))"),
             "got: {}",
             out
         );
@@ -6763,5 +7999,38 @@ mod tests {
         let expr = fc_expr(&["replace"], vec![plvar(&["p_obj"]), lit("a"), lit("b")]);
         let out = expr_to_java(&expr, &proc);
         assert!(out.contains("String.valueOf(pObj).replace(\"a\", \"b\")"), "got: {}", out);
+    }
+
+    #[test]
+    fn test_issue144_batch5f_coerce_arg_map_target_arms() {
+        // batch5f/5g (Python `_coerce_java_arg` 对偶):
+        // - `.get(` 实参 → Map 形参：显式 cast
+        // - String 字面量/表达式 → Map<String,Object> 形参：singletonMap "_msg"
+        // - 裸 Object 变量 → Map 形参：显式 cast
+        let mut proc = empty_proc();
+        proc.local_vars.insert("v_obj".into(), "Object".into());
+        assert_eq!(
+            coerce_arg_to_type("vRec.get(\"k\")", "Map<String, Object>", &proc),
+            "(Map<String, Object>) vRec.get(\"k\")"
+        );
+        assert_eq!(
+            coerce_arg_to_type("\"payload\"", "Map<String, Object>", &proc),
+            "new java.util.HashMap<String, Object>(java.util.Collections.singletonMap(\"_msg\", \"payload\"))"
+        );
+        assert_eq!(coerce_arg_to_type("vObj", "Map<String, Object>", &proc), "(Map<String, Object>) vObj");
+    }
+
+    #[test]
+    fn test_issue144_batch5g_coerce_arg_primitive_kind_boxing() {
+        // batch5g (`_java_primitive_kind`/`_boxed_for` 对偶): 原始值 → 装箱
+        // 类型需 Xxx.valueOf(...)（`fn(60)` int→Integer、`x.longValue()`→Long）。
+        let proc = empty_proc();
+        assert_eq!(coerce_arg_to_type("60", "Integer", &proc), "Integer.valueOf(60)");
+        assert_eq!(coerce_arg_to_type("vX.longValue()", "Long", &proc), "Long.valueOf(vX.longValue())");
+        assert_eq!(coerce_arg_to_type("true", "Boolean", &proc), "Boolean.valueOf(true)");
+        // String 目标 + Map/List 源 → String.valueOf 兜底。
+        let mut proc2 = empty_proc();
+        proc2.local_vars.insert("v_map".into(), "Map<String, Object>".into());
+        assert_eq!(coerce_arg_to_type("vMap", "String", &proc2), "String.valueOf(vMap)");
     }
 }

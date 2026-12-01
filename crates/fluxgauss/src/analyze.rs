@@ -198,6 +198,26 @@ pub fn analyze_procedure(
             proc.param_rowtype_fields.insert(pname.to_lowercase(), fields);
         }
     }
+    // Issue #144 R1-R1 (PR #145 review, gh_comment 4731279915): params declared
+    // with a custom RECORD type (e.g. `p_rec IN rec_param`) also need field
+    // types — they lower to Map<String,Object> but scalar field reads must
+    // cast back to the declared Java type.
+    let record_params: Vec<(String, String)> =
+        proc.parameters.iter().map(|p| (p.name.clone(), p.sql_type.clone())).collect();
+    for (pname, sql_type) in record_params {
+        if proc.param_rowtype_fields.contains_key(&pname.to_lowercase()) {
+            continue;
+        }
+        if let Some(ct) = crate::extract::find_custom_type(&proc.custom_types, &sql_type)
+            .or_else(|| crate::extract::find_custom_type(&proc.custom_types, &sql_type.to_lowercase()))
+        {
+            if ct.is_record && !ct.fields.is_empty() {
+                let fields: std::collections::HashMap<String, String> =
+                    ct.fields.iter().map(|(n, t)| (n.to_lowercase(), t.clone())).collect();
+                proc.param_rowtype_fields.insert(pname.to_lowercase(), fields);
+            }
+        }
+    }
     // Issue #136 batch-4 F5: snapshot which IN params participate in NULL
     // semantics BEFORE `body` is detached for statement lowering — the
     // boxed-signature decision must be identical during expr lowering and
@@ -439,6 +459,13 @@ pub fn process_declaration(
                             // text[]) lower to typed parallel Lists.
                             if let Some(fields) = composite_shim_fields(proc, &sql_type, ctx.as_deref()) {
                                 proc.rowtype_field_types.insert(var.name.to_lowercase(), fields);
+                            } else if !ct.fields.is_empty() {
+                                // Issue #144 R1-R1: plain custom RECORD locals
+                                // (non-shim) also expose declared field types
+                                // so `v.f` scalar reads cast correctly.
+                                let fields: std::collections::HashMap<String, String> =
+                                    ct.fields.iter().map(|(n, t)| (n.to_lowercase(), t.clone())).collect();
+                                proc.rowtype_field_types.insert(var.name.to_lowercase(), fields);
                             }
                             "Map<String, Object>".into()
                         } else if let Some(ref elem) = ct.elem_java_type {
@@ -546,28 +573,315 @@ pub fn promote_out_local_vars(proc: &mut ProcedureInfo) {
     if proc.out_local_vars.is_empty() {
         return;
     }
-    let promoted: std::collections::HashSet<String> =
-        proc.out_local_vars.keys().map(|k| crate::naming::snake_to_camel(k)).collect();
+    // camelCase var → carrier inner type（`AtomicReference<Long>` → `Long`）。
+    let promoted: std::collections::HashMap<String, String> = proc
+        .out_local_vars
+        .iter()
+        .map(|(k, v)| (crate::naming::snake_to_camel(k), carrier_inner(v).to_string()))
+        .collect();
     if promoted.is_empty() {
         return;
     }
+    // Issue #144 batch5 carrier: `.set()` 实参必须收敛到载体内层类型——
+    // `vPrice.set(BigDecimal.valueOf(0))` 对 AtomicReference<Long> 不可编译。
+    // RHS 先 maybe_deref_promoted（裸 promoted 引用 → .get()），再走标准
+    // coerce_for_type（Python `_wrap_rhs`/`_coerce_type` 对偶）。
     static ASSIGN_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(\s*)([A-Za-z_]\w*)\s*=\s*([^=].*);").unwrap());
-    for line in proc.java_logic_lines.iter_mut() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
-            continue;
+    // 先不可变地算出全部新行（coerce 需要 &proc，与字段级 mut 借用冲突）。
+    let new_lines: Vec<String> = proc
+        .java_logic_lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+                return line.clone();
+            }
+            if let Some(cap) = ASSIGN_RE.captures(line) {
+                if let Some(inner) = promoted.get(&cap[2]) {
+                    let expr = cap[3].to_string();
+                    if !expr.trim_start().starts_with("new java.util.concurrent.atomic.AtomicReference") {
+                        let coerced = coerce_carrier_rhs(&expr, inner, proc);
+                        return format!("{}{}.set({});", &cap[1], &cap[2], coerced);
+                    }
+                }
+            }
+            // 复合行内赋值（select-into 产物 `{ Object _val = mapper.X(...);
+            // if (_val != null) VAR = (T) _val; }`）：行首锚定的 ASSIGN_RE 漏改，
+            // 会把裸值赋给 AtomicReference 变量。行内 `VAR = expr;`（非 `==`、
+            // 非行首已处理形态）同样改写为 `.set(coerced)`。
+            let mut out = line.clone();
+            for (var_java, inner) in &promoted {
+                out = rewrite_midline_assign(&out, var_java, inner, proc);
+            }
+            out
+        })
+        .collect();
+    proc.java_logic_lines = new_lines;
+    patch_promoted_var_reads(proc);
+}
+
+/// Python `_patch_promoted_var_reads` 对偶：promoted 载体变量（OUT 提升为
+/// `AtomicReference<T>`）在值上下文中的裸读统一补 `.get()`，并处理
+/// BigDecimal 方法链回箱、null 守卫与 String 内层数值解包。调用行
+/// （`this.`/`Mapper.`/`Service.`/`svc*.`）整体跳过——其 OUT/IN 位由
+/// `fix_call_arg_carriers` 位置感知改写，IN 位 `.get()` 由发射期
+/// `maybe_deref_promoted` 保证。跨包 OUT 剥壳由 fix_call_arg_carriers 的
+/// strip_fixes 覆盖（整参形态）。
+fn patch_promoted_var_reads(proc: &mut ProcedureInfo) {
+    // 载体变量清单：OUT 本地提升 + local_vars 中 AR 声明 + 本过程 OUT 参数
+    // （签名即 `AtomicReference<T>`，体内裸读同样需要 `.get()`）。
+    let mut vars: Vec<(String, String)> = Vec::new(); // (camel, inner)
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let push_var = |camel: String,
+                    inner: String,
+                    vars: &mut Vec<(String, String)>,
+                    seen: &mut std::collections::HashSet<String>| {
+        if !camel.is_empty() && seen.insert(camel.clone()) {
+            vars.push((camel, inner));
         }
-        if let Some(cap) = ASSIGN_RE.captures(line) {
-            let var_ref: &str = &cap[2];
-            if promoted.contains(var_ref) {
-                let indent = cap[1].to_string();
-                let var = cap[2].to_string();
-                let expr = cap[3].to_string();
-                *line = format!("{}{}.set({});", indent, var, expr);
+    };
+    for (k, t) in &proc.out_local_vars {
+        push_var(crate::naming::snake_to_camel(k), carrier_inner(t).to_string(), &mut vars, &mut seen);
+    }
+    for (k, t) in &proc.local_vars {
+        let tt = t.trim();
+        if tt.starts_with("AtomicReference<") {
+            push_var(crate::naming::snake_to_camel(k), carrier_inner(tt).to_string(), &mut vars, &mut seen);
+        }
+    }
+    for p in &proc.parameters {
+        if p.is_out() {
+            push_var(
+                crate::naming::snake_to_camel(&p.name),
+                carrier_inner(&p.java_type).to_string(),
+                &mut vars,
+                &mut seen,
+            );
+        }
+    }
+    if vars.is_empty() {
+        return;
+    }
+    for (var, inner) in &vars {
+        let string_inner = inner.contains("String");
+        let bd_rebox = !inner.contains("BigDecimal");
+        for line in proc.java_logic_lines.iter_mut() {
+            *line = patch_promoted_line(line, var, string_inner, bd_rebox);
+        }
+    }
+}
+
+fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool) -> String {
+    let vget = format!("{}.get()", var);
+    let mut s = line.to_string();
+
+    // 1. Null-guard：`((Number) (var.get())).longValue()` 等数值解包在载体
+    //    可能为 null 时 NPE —— 包成 `var.get() == null ? null : ...`（须在
+    //    patterns_to_skip 之前，调用行内的实参也要兜底）。
+    if !s.contains(&format!("({} == null ? null", vget)) {
+        for accessor in ["longValue", "intValue", "doubleValue"] {
+            let guarded = format!("({} == null ? null : ((Number) ({})).{}())", vget, vget, accessor);
+            s = s.replace(&format!("((Number) ({})).{}()", vget, accessor), &guarded);
+            s = s.replace(&format!("((Number) {}).{}()", vget, accessor), &guarded);
+        }
+    }
+
+    // 2. patterns_to_skip：赋值左值 / 本变量 .set( / 含本变量的调用行。
+    let skip_patterns = [
+        format!(r"\b{}\s*=", regex::escape(var)),
+        format!(r"\b{}\.set\s*\(", regex::escape(var)),
+        format!(r"\bthis\.\w+\(.*\b{}\b", regex::escape(var)),
+        format!(r"\w+Mapper\.\w+\(.*\b{}\b", regex::escape(var)),
+        format!(r"\w+Service\.\w+\(.*\b{}\b", regex::escape(var)),
+        format!(r"\bsvc\w*\.\w+\(.*\b{}\b", regex::escape(var)),
+    ];
+    let mut skipped = false;
+    for pat in &skip_patterns {
+        if let Ok(re) = regex::Regex::new(pat) {
+            if re.is_match(&s) {
+                skipped = true;
+                break;
             }
         }
     }
+    if skipped {
+        return s;
+    }
+
+    // 3. `var.get(key)` → `var.get().get(key)`（AR 上的 Map 式索引读）。
+    if let Ok(re) = regex::Regex::new(&format!(r"(^|[^.\w]){}\.get\(([^)\s])", regex::escape(var))) {
+        s = re.replace_all(&s, format!("$1{}.get().get($2", var)).to_string();
+    }
+
+    // 4. 通用裸读 → `.get()`（负向 lookahead：`=`、`.set`、`.get`、`(` 结尾除外；
+    //    `(?<!\.)` 用前置字符检查代替）。
+    s = deref_bare_promoted(&s, var);
+
+    // 5. BigDecimal 方法链回箱：内层非 BigDecimal 时 `var.get().add(...)`
+    //    / `(var.get()).add(...)` / `.add(var.get())` 实参统一经 String 回箱。
+    if bd_rebox {
+        let methods =
+            "add|subtract|multiply|divide|setScale|negate|remainder|compareTo|abs|movePointLeft|movePointRight";
+        if let Ok(re) = regex::Regex::new(&format!(r"\b{}\.get\(\)\s*\.({})\(", regex::escape(var), methods)) {
+            s = re.replace_all(&s, format!("new java.math.BigDecimal(String.valueOf({})).${{1}}(", vget)).to_string();
+        }
+        if let Ok(re) = regex::Regex::new(&format!(r"\(\s*{}\.get\(\)\s*\)\s*\.({})\(", regex::escape(var), methods)) {
+            s = re.replace_all(&s, format!("new java.math.BigDecimal(String.valueOf({})).${{1}}(", vget)).to_string();
+        }
+        if let Ok(re) = regex::Regex::new(&format!(
+            r"\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*{}\.get\(\)\s*\)",
+            regex::escape(var)
+        )) {
+            s = re.replace_all(&s, format!(".${{1}}(new java.math.BigDecimal(String.valueOf({})))", vget)).to_string();
+        }
+    }
+
+    // 6. String 内层：`((Number)(var.get()))` 数值解包 → Double.parseDouble。
+    if string_inner {
+        s = s.replace(
+            &format!("((Number) ({})).doubleValue()", vget),
+            &format!("Double.parseDouble(String.valueOf({}))", vget),
+        );
+        s = s.replace(
+            &format!("((Number) {}).doubleValue()", vget),
+            &format!("Double.parseDouble(String.valueOf({}))", vget),
+        );
+        s = s.replace(&format!("((Number) ({}))", vget), &format!("Double.parseDouble(String.valueOf({}))", vget));
+        s = s.replace(&format!("((Number) {})", vget), &format!("Double.parseDouble(String.valueOf({}))", vget));
+        // 算术操作数位 `var.get() * x` / `x + var.get()`。
+        let pexpr = format!("Double.parseDouble(String.valueOf({}))", vget);
+        if let Ok(re) = regex::Regex::new(&format!(r"(^|[^\w.)]){}\s*([*/+\-])", regex::escape(&vget))) {
+            s = re.replace_all(&s, format!("$1{} $2", pexpr)).to_string();
+        }
+        if let Ok(re) = regex::Regex::new(&format!(r"([*/+\-])\s*{}", regex::escape(&vget))) {
+            s = re.replace_all(&s, format!("$1 {}", pexpr)).to_string();
+        }
+    }
+    s
+}
+
+/// 通用裸读改写：`\bvar\b` 后不是 `=`/`.set`/`.get`/`(` 且前字符非 `.` 时
+/// 替换为 `var.get()`（Python `(?<!\.)\bvar\b(?!\s*=)(?!\s*\.set)
+/// (?!\s*\.get\b)(?!\s*\()` 对偶，手工实现负向 lookaround）。
+fn deref_bare_promoted(s: &str, var: &str) -> String {
+    let var_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(var))) {
+        Ok(re) => re,
+        Err(_) => return s.to_string(),
+    };
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut last = 0usize;
+    let mut changed = false;
+    for m in var_re.find_iter(s) {
+        let vs = m.start();
+        let ve = m.end();
+        if vs < last {
+            continue;
+        }
+        if vs > 0 && bytes[vs - 1] == b'.' {
+            continue;
+        }
+        // lookahead：跳过空白，拒绝 `=`、`.set`、`.get`（词边界）、`(`。
+        let mut j = ve;
+        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+            j += 1;
+        }
+        if j >= bytes.len() {
+            continue;
+        }
+        let rest = &s[j..];
+        if rest.starts_with('=') || rest.starts_with('(') {
+            continue;
+        }
+        if rest.starts_with(".set") || rest.starts_with(".get") {
+            // `.get` 需词边界（`.getX` 不算已解包——Python `(?!\s*\.get\b)`）。
+            if rest.starts_with(".set") {
+                continue;
+            }
+            let after = &rest[4..];
+            if after.is_empty() || !(after.chars().next().unwrap().is_ascii_alphanumeric() || after.starts_with('_')) {
+                continue;
+            }
+        }
+        out.push_str(&s[last..vs]);
+        out.push_str(var);
+        out.push_str(".get()");
+        last = ve;
+        changed = true;
+    }
+    if !changed {
+        return s.to_string();
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// `.set()` RHS 收敛：裸 promoted 引用先 `.get()` 解包，再按载体内层类型
+/// coerce（null/TODO-stub 原样保留，对偶 Python `_wrap_rhs` 的守卫）。
+fn coerce_carrier_rhs(expr: &str, inner: &str, proc: &ProcedureInfo) -> String {
+    if expr.trim() == "null" || expr.contains("TODO: implement") {
+        return expr.to_string();
+    }
+    let deref = crate::expr::maybe_deref_promoted(expr, proc);
+    crate::expr::coerce_for_type(&deref, Some(inner), proc)
+}
+
+/// 行内 `VAR = expr;` → `VAR.set(coerced);`。跳过 `==`/`=>`、`.set(`/`.get(`
+/// 邻接与 `for (` 初始化位（载体变量不会作循环计数器，遇到即放弃该行）。
+fn rewrite_midline_assign(line: &str, var_java: &str, inner: &str, proc: &ProcedureInfo) -> String {
+    let var_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(var_java))) {
+        Ok(re) => re,
+        Err(_) => return line.to_string(),
+    };
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut last = 0usize;
+    let mut changed = false;
+    for m in var_re.find_iter(line) {
+        let vs = m.start();
+        let ve = m.end();
+        if vs < last {
+            continue;
+        }
+        // 前一个字符不能是 '.'（x.VAR）或 '$'（\b 已保证右界）。
+        if vs > 0 && (bytes[vs - 1] == b'.' || bytes[vs - 1] == b'$') {
+            continue;
+        }
+        // for-init 赋值（`for (VAR = 0; ...`）不是语句赋值，跳过。
+        if line[..vs].contains("for (") {
+            continue;
+        }
+        // 跳过空白看下一个字符：必须是单个 '='（排除 '==', '=>', '>=', '<='）。
+        let mut j = ve;
+        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'=' || (j + 1 < bytes.len() && bytes[j + 1] == b'=') {
+            continue;
+        }
+        // 找到语句结束的 ';'。
+        let semi = match line[j..].find(';') {
+            Some(off) => j + off,
+            None => continue,
+        };
+        let expr = line[j + 1..semi].trim().to_string();
+        if expr.is_empty() || expr.starts_with("new java.util.concurrent.atomic.AtomicReference") {
+            continue;
+        }
+        out.push_str(&line[last..vs]);
+        out.push_str(var_java);
+        out.push_str(".set(");
+        out.push_str(&coerce_carrier_rhs(&expr, inner, proc));
+        out.push(')');
+        last = semi;
+        changed = true;
+    }
+    if !changed {
+        return line.to_string();
+    }
+    out.push_str(&line[last..]);
+    out
 }
 
 pub fn discover_cross_service_refs(pkg: &mut crate::types::PackageInfo, known_packages: &[String]) {
@@ -656,6 +970,269 @@ pub fn collect_tobefix_warnings(pkg: &PackageInfo, ctx: &mut AnalysisContext) {
             }
         }
     }
+}
+
+// ── Issue #144 batch4b: statement-level CALL OUT carrier post-pass ──
+//
+// Python `_fix_call_arg_carriers` 对偶。Statement CALL args are emitted while
+// a promoted local's carrier inner type is still provisional — a LATER OUT
+// use rewrites `out_local_vars` ("last promotion wins"), so an earlier call
+// site can end up passing `AtomicReference<Old>` into an
+// `AtomicReference<New>` parameter (javac: incompatible types). This pass
+// runs after all statements are processed, when every carrier's FINAL inner
+// type is known, and rewrites each mismatching bare-carrier OUT arg into a
+// typed `_outTmpN` carrier plus a post-call writeback.
+
+/// Split a call's argument list into top-level argument byte ranges,
+/// skipping nested parens, string literals, and `//` / `/* */` comments so
+/// TODO-comment commas cannot shift OUT positions (Python
+/// `_call_arg_spans` 对偶).
+fn call_arg_spans(args_src: &str) -> Vec<(usize, usize)> {
+    let b = args_src.as_bytes();
+    let mut spans = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'/' if i + 1 < b.len() && b[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+            }
+            b'/' if i + 1 < b.len() && b[i + 1] == b'/' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'\'' | b'"' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b',' if depth == 0 => {
+                spans.push((start, i));
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if args_src.trim().is_empty() {
+        return spans;
+    }
+    spans.push((start, b.len()));
+    spans
+}
+
+fn is_bare_java_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Strip a possible `AtomicReference<...>` wrapper, returning the inner type.
+fn carrier_inner(ty: &str) -> &str {
+    ty.strip_prefix("AtomicReference<")
+        .or_else(|| ty.strip_prefix("atomicreference<"))
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(ty)
+}
+
+pub fn fix_call_arg_carriers(proc: &mut ProcedureInfo, summaries: &HashMap<String, crate::types::PackageSummary>) {
+    if proc.out_local_vars.is_empty() && !proc.parameters.iter().any(|p| p.is_out()) {
+        return;
+    }
+    // Service-variable name → summary, mirroring the call-site derivation in
+    // statement.rs (`package_to_classname` + lowercase first char + "Service").
+    let mut svc_to_summary: HashMap<String, &crate::types::PackageSummary> = HashMap::new();
+    for (key, summary) in summaries.iter() {
+        let cn = crate::naming::package_to_classname(key);
+        let mut c = cn.chars();
+        let svc = match c.next() {
+            Some(f) => f.to_ascii_lowercase().to_string() + c.as_str(),
+            None => String::new(),
+        };
+        svc_to_summary.insert(format!("{}Service", svc), summary);
+    }
+    let self_summary = summaries
+        .get(&proc.package)
+        .or_else(|| {
+            let lower = proc.package.to_lowercase();
+            summaries.iter().find(|(k, _)| k.to_lowercase() == lower).map(|(_, v)| v)
+        })
+        .cloned();
+
+    // 允许 `lhs = recv.method(args);` 赋值前缀（Python `_fix_call_arg_carriers`
+    // 的 finditer 语义覆盖行内任意调用——锚定版至少覆盖赋值包装形态，
+    // `return`/`if` 内嵌调用仍是已知缺口）。
+    static CALL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(\s*)(?:[A-Za-z_]\w*\s*=\s*)?(?:(this)|([A-Za-z_]\w*))\.([A-Za-z_]\w*)\((.*)\);\s*$")
+            .unwrap()
+    });
+
+    let camel = crate::naming::snake_to_camel;
+    // Final carrier inner per bare identifier (camelCase): promoted locals
+    // from `out_local_vars`, the caller's own OUT params from `parameters`.
+    let mut carrier_inners: HashMap<String, String> = HashMap::new();
+    for (k, t) in &proc.out_local_vars {
+        carrier_inners.insert(camel(k), carrier_inner(t).to_string());
+    }
+    for p in &proc.parameters {
+        if p.is_out() {
+            carrier_inners.insert(camel(&p.name), carrier_inner(&p.java_type).to_string());
+        }
+    }
+
+    let lines = std::mem::take(&mut proc.java_logic_lines);
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let Some(cap) = CALL_RE.captures(&line) else {
+            out_lines.push(line);
+            continue;
+        };
+        let indent = cap[1].to_string();
+        let is_this = cap.get(2).is_some();
+        let recv = cap.get(3).map(|m| m.as_str()).unwrap_or("");
+        let method = cap[4].to_string();
+        let args_src = cap[5].to_string();
+        let args_start = cap.get(5).unwrap().start();
+
+        let summary = if is_this { self_summary.as_ref() } else { svc_to_summary.get(recv).copied() };
+        let Some(summary) = summary else {
+            out_lines.push(line);
+            continue;
+        };
+        // Overload pick mirroring statement.rs: exact emitted-arity match,
+        // then smallest arity >= args, else widest.
+        // Emitted lines carry the Java method name (`helperNum`) while
+        // `proc_name` is the SQL spelling (`helper_num`) — match via the same
+        // `java_method_name` transform the call site used.
+        let mut matches: Vec<&crate::types::ProcedureSummary> =
+            summary.procedures.iter().filter(|p| crate::naming::java_method_name(&p.proc_name) == method).collect();
+        matches.sort_by_key(|p| p.parameters.len());
+        let emitted_count =
+            |p: &crate::types::ProcedureSummary| p.parameters.iter().filter(|pp| !pp.dropped_from_signature()).count();
+        let spans = call_arg_spans(&args_src);
+        let arg_count = spans.len();
+        let target = matches
+            .iter()
+            .find(|p| emitted_count(p) == arg_count)
+            .or_else(|| matches.iter().filter(|p| emitted_count(p) >= arg_count).min_by_key(|p| emitted_count(p)))
+            .or_else(|| matches.iter().max_by_key(|p| emitted_count(p)))
+            .copied();
+        let Some(tp) = target else {
+            out_lines.push(line);
+            continue;
+        };
+        let emitted_params: Vec<&crate::types::Parameter> =
+            tp.parameters.iter().filter(|p| !p.dropped_from_signature()).collect();
+
+        // Collect (span, arg_text, callee_inner) needing a typed temp carrier,
+        // plus plain strip fixes for OUT-position `X.get()` args. Tmp names are
+        // assigned at collection time so replacements can reference them.
+        let mut fixes: Vec<(usize, usize, String, String, String, String)> = Vec::new();
+        let mut strip_fixes: Vec<(usize, usize, String)> = Vec::new();
+        for (i, &(s, e)) in spans.iter().enumerate() {
+            let arg_text = args_src[s..e].trim();
+            let Some(param) = emitted_params.get(i) else { continue };
+            if !param.is_out() {
+                continue;
+            }
+            // Issue #144 batch5 carrier: OUT 位实参被提前解引用成 `X.get()`
+            // （target_params 解析失败时的 .get()-only 兜底）——载体本身才是
+            // OUT 槽位要的形态，剥掉 `.get()` 还原传递（Python
+            // `_patch_promoted_var_reads` 的 `var.get()→var` 调用行剥壳对偶）。
+            if let Some(base) = arg_text.strip_suffix(".get()") {
+                if is_bare_java_ident(base) && carrier_inners.contains_key(base) {
+                    let seg = &args_src[s..e];
+                    let lead = seg.len() - seg.trim_start().len();
+                    strip_fixes.push((s + lead, s + lead + arg_text.len(), base.to_string()));
+                }
+                continue;
+            }
+            if !is_bare_java_ident(arg_text) {
+                continue;
+            }
+            let Some(ci_inner) = carrier_inners.get(arg_text) else { continue };
+            if ci_inner.is_empty() || *ci_inner == param.java_type {
+                continue;
+            }
+            // Keep the span's surrounding whitespace; replace only the
+            // trimmed identifier.
+            let seg = &args_src[s..e];
+            let lead = seg.len() - seg.trim_start().len();
+            proc.call_out_tmp_counter += 1;
+            let tmp = format!("_outTmp{}", proc.call_out_tmp_counter);
+            fixes.push((
+                s + lead,
+                s + lead + arg_text.len(),
+                tmp,
+                arg_text.to_string(),
+                param.java_type.clone(),
+                ci_inner.clone(),
+            ));
+        }
+        if fixes.is_empty() && strip_fixes.is_empty() {
+            out_lines.push(line);
+            continue;
+        }
+
+        // Rebuild the call line with `_outTmpN` placeholders.
+        let mut new_args = args_src.clone();
+        let mut pre_lines: Vec<String> = Vec::new();
+        let mut post_lines: Vec<String> = Vec::new();
+        for (_, _, tmp, arg_text, callee_inner, ci_inner) in &fixes {
+            let inner_expr = crate::expr::coerce_arg_to_type(&format!("{}.get()", arg_text), callee_inner, proc);
+            pre_lines.push(format!(
+                "{}java.util.concurrent.atomic.AtomicReference<{}> {} = new java.util.concurrent.atomic.AtomicReference<>({});",
+                indent, callee_inner, tmp, inner_expr
+            ));
+            post_lines.push(format!(
+                "{}{}.set({});",
+                indent,
+                arg_text,
+                crate::expr::coerce_arg_to_type(&format!("{}.get()", tmp), ci_inner, proc)
+            ));
+        }
+        // Apply all arg-span replacements (temp carriers + .get() strips) in
+        // descending position order so original coordinates stay valid.
+        let mut replacements: Vec<(usize, usize, String)> =
+            fixes.iter().map(|(s, e, tmp, _, _, _)| (*s, *e, tmp.clone())).collect();
+        replacements.extend(strip_fixes.iter().cloned());
+        replacements.sort_by_key(|r| std::cmp::Reverse(r.0));
+        for (s, e, rep) in replacements {
+            new_args.replace_range(s..e, &rep);
+        }
+        let mut new_line = String::with_capacity(line.len() + 16);
+        new_line.push_str(&line[..args_start]);
+        new_line.push_str(&new_args);
+        new_line.push_str(&line[args_start + args_src.len()..]);
+        for pl in pre_lines {
+            out_lines.push(pl);
+        }
+        out_lines.push(new_line);
+        for pl in post_lines {
+            out_lines.push(pl);
+        }
+    }
+    proc.java_logic_lines = out_lines;
 }
 
 #[cfg(test)]

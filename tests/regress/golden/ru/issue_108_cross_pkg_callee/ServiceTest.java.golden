@@ -31,6 +31,7 @@ class Issue108CrossPkgCalleeServiceTest {
         Long pBase = 100L;
         Long pPct = 100L;
         Long pYears = 100L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fnCalcBonus(pBase, pPct, pYears);
     }
 
@@ -38,7 +39,8 @@ class Issue108CrossPkgCalleeServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcGetEmpName_success() {
         Long pIId = 1L;
-        AtomicReference<String> pONameRef = new AtomicReference<>(null);
-        service.prcGetEmpName(pIId, pONameRef);
+        AtomicReference<String> pOName = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcGetEmpName(pIId, pOName);
     }
 }

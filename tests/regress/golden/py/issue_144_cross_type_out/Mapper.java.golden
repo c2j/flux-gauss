@@ -1,0 +1,9 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue144CrossTypeOutMapper {
+
+    // No direct DML operations for issue_144_cross_type_out
+}

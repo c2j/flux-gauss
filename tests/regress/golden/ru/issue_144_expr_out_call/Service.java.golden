@@ -1,0 +1,52 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.ExprHelperMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_expr_out_call.sql
+public class ExprHelperService {
+    private static final Logger log = LoggerFactory.getLogger(ExprHelperService.class);
+
+    private final ExprHelperMapper exprHelperMapper;
+
+    public ExprHelperService(ExprHelperMapper exprHelperMapper) {
+        this.exprHelperMapper = exprHelperMapper;
+    }
+
+    // Source: pkg_expr_helper.bump (FUNCTION) — {FIXTURES_ROOT}/issue_144_expr_out_call.sql:16-20
+    public Long bump(AtomicReference<Long> pX) {
+        pX.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1)));
+        return ((Number) pX.get()).longValue();
+    }
+
+    // Source: pkg_expr_helper.wrap (FUNCTION) — {FIXTURES_ROOT}/issue_144_expr_out_call.sql:22-26
+    public Long wrap(long pA, AtomicReference<Long> pB) {
+        pB.set(Long.parseLong(String.valueOf(pA * 2)));
+        return ((Number) pB.get()).longValue();
+    }
+
+    // Source: pkg_expr_out.prc_cond (PROCEDURE) — {FIXTURES_ROOT}/issue_144_expr_out_call.sql:37-49
+    public void prcCond(long pN) {
+        AtomicReference<Long> vOut = new AtomicReference<>(1L);
+        Long vFlag = ((Number)(0L)).longValue();
+        vOut.set(((Number)(Long.valueOf(0))).longValue());
+        vFlag = Long.valueOf(0);
+        if (this.bump(vOut) > 0) {
+            vFlag = Long.valueOf(1);
+        }
+        vFlag = ((Number)(this.wrap(Long.valueOf(pN), vOut))).longValue();
+    }
+
+    // Source: pkg_expr_out.fnc_ret (FUNCTION) — {FIXTURES_ROOT}/issue_144_expr_out_call.sql:51-57
+    public Long fncRet(long pN) {
+        AtomicReference<Long> vOut = new AtomicReference<>(1L);
+        vOut.set(((Number)(Long.valueOf(0))).longValue());
+        return this.bump(vOut) + pN;
+    }
+}

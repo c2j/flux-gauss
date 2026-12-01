@@ -1,0 +1,41 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144colsMapper;
+import com.example.demo.service.Issue144colsService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_144_chain_loop_field.sql
+class Issue144colsServiceTest {
+
+    @Mock
+    private Issue144colsMapper issue144colsMapper;
+
+    @InjectMocks
+    private Issue144colsService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcMoveCols_success() {
+        Long pIInstNum = 100L;
+        String pIDataDate = "2024-01-01";
+        AtomicReference<String> pORetcode = new AtomicReference<>(null);
+        AtomicReference<String> pORetmsg = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("columnName", "test"); _rowTmpl.put("column_name", "test");
+        { var m = new java.util.HashMap<String,Object>(); m.put("column_name", "test"); m.putAll(_rowTmpl); when(issue144colsMapper.selectPrcMoveCols(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue144colsMapper.insertPrcMoveCols(any(), any(), any(), any(), any(), any())).thenReturn(1);
+        service.prcMoveCols(pIInstNum, pIDataDate, pORetcode, pORetmsg);
+        verify(issue144colsMapper, atLeast(0)).insertPrcMoveCols(any(), any(), any(), any(), any(), any());
+    }
+}

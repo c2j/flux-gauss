@@ -3,9 +3,9 @@
   "fixture": "issue_44_if_elsif_goto.sql",
   "package_name": "issue_44_if_elsif_goto",
   "files": {
-    "Service.java": "4750754fe9f10425",
+    "Service.java": "b1eda29ea32ba988",
     "Mapper.java": "98b87d0c4709c1d4",
     "Mapper.xml": "90e441ff023ecf1d",
-    "ServiceTest.java": "1f0369245811d69b"
+    "ServiceTest.java": "8e8ddba19cc52a2f"
   }
 }

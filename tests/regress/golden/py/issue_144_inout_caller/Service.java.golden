@@ -1,0 +1,62 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144InoutCallerMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144InoutCallerService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144InoutCallerService.class);
+
+    private final Issue144InoutCallerMapper issue144InoutCallerMapper;
+
+    public Issue144InoutCallerService(Issue144InoutCallerMapper issue144InoutCallerMapper) {
+        this.issue144InoutCallerMapper = issue144InoutCallerMapper;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    // Source: pkg_inout_callee.prc_set (PROCEDURE) — issue_144_inout_caller.sql:14-18
+    public void prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum) {
+        pOMsg.set("set-" + pIId);
+        pONum.set(_toLong(_dMul(_toDouble(pIId), _toDouble(10))));
+    }
+
+    // Source: pkg_inout_caller.prc_drive (PROCEDURE) — issue_144_inout_caller.sql:28-41
+    public void prcDrive(Long pX) {
+        String vMsg = null;
+        Long vNum = 0L;
+        String vAfter = null;
+        vMsg = "before";
+        vNum = Long.valueOf(1);
+        // CALL pkg_inout_callee.prc_set(...)
+        vAfter = vMsg;
+        if (vNum > 5) {
+            vAfter = vAfter + "-big";
+        }
+    }
+}

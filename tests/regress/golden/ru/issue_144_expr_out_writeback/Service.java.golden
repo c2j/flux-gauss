@@ -1,0 +1,39 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.WbHelperMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_expr_out_writeback.sql
+public class WbHelperService {
+    private static final Logger log = LoggerFactory.getLogger(WbHelperService.class);
+
+    private final WbHelperMapper wbHelperMapper;
+
+    public WbHelperService(WbHelperMapper wbHelperMapper) {
+        this.wbHelperMapper = wbHelperMapper;
+    }
+
+    // Source: pkg_wb_helper.bump (FUNCTION) — {FIXTURES_ROOT}/issue_144_expr_out_writeback.sql:16-20
+    public Long bump(AtomicReference<Long> pX) {
+        pX.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1)));
+        return ((Number) pX.get()).longValue();
+    }
+
+    // Source: pkg_wb_probe.prc (PROCEDURE) — {FIXTURES_ROOT}/issue_144_expr_out_writeback.sql:31-38
+    public void prc(long pSeed, AtomicReference<Long> pAfter) {
+        Long vR = ((Number)(0L)).longValue();
+        vR = ((Number)(this.bump(pSeed))).longValue();
+        pAfter.set(Long.valueOf(pSeed));
+    }
+
+    // Source: pkg_wb_probe.fnc (FUNCTION) — {FIXTURES_ROOT}/issue_144_expr_out_writeback.sql:40-45
+    public Long fnc(long pSeed) {
+        return ((Number)(this.bump(pSeed))).longValue();
+    }
+}

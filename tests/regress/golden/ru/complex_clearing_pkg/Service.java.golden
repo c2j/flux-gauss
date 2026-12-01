@@ -56,7 +56,7 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:93-93
     public java.math.BigDecimal calcFee(java.math.BigDecimal pAmount) {
-        return ((java.math.BigDecimal) this.calcFee(pAmount, 1));
+        return ((java.math.BigDecimal) this.calcFee(pAmount, Integer.valueOf(1)));
     }
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:95-100
@@ -95,14 +95,14 @@ public class ComplexClearingPkgService {
     // Source: complex_clearing_pkg.recursive_validate (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:121-150
     public String recursiveValidate(long pTradeId, int pDepth) {
         String vChain = "";
-        Long vParentId = ((Number)(0L)).longValue();
         String vResult = null;
+        Long vParentId = ((Number)(0L)).longValue();
         if (pDepth > 10) {
             log.info("e_trigger_recursion");
         }
         { Object _val = complexClearingPkgMapper.selectTradeRecord(pTradeId,  pDepth); if (_val != null) vParentId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
         if (vParentId != null) {
-            vResult = String.valueOf(this.recursiveValidate(Long.parseLong(String.valueOf(vParentId)), pDepth + 1));
+            vResult = String.valueOf(this.recursiveValidate(Long.valueOf(vParentId), pDepth + 1));
             vChain = String.valueOf(String.valueOf(pTradeId).concat(String.valueOf("->"))).concat(String.valueOf(vResult));
         } else {
             vChain = String.valueOf(pTradeId).concat(String.valueOf("(root)"));

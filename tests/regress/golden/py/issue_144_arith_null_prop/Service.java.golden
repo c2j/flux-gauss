@@ -1,0 +1,78 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ArithNullPropMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144ArithNullPropService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ArithNullPropService.class);
+
+    private final Issue144ArithNullPropMapper issue144ArithNullPropMapper;
+
+    public Issue144ArithNullPropService(Issue144ArithNullPropMapper issue144ArithNullPropMapper) {
+        this.issue144ArithNullPropMapper = issue144ArithNullPropMapper;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+
+    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }
+    private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }
+
+    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
+
+    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }
+    // Source: pkg_null_arith.fnc_add_str (FUNCTION) — issue_144_arith_null_prop.sql:20-23
+    public Long fncAddStr(String pS) {
+        return _toLong(_dAdd(_toDouble(pS), _toDouble(1)));
+    }
+
+    // Source: pkg_null_arith.fnc_add_num (FUNCTION) — issue_144_arith_null_prop.sql:24-27
+    public Long fncAddNum(Long pX) {
+        return _toLong(_dAdd(_toDouble(pX), _toDouble(1)));
+    }
+
+    // Source: pkg_null_arith.fnc_chain (FUNCTION) — issue_144_arith_null_prop.sql:28-31
+    public Long fncChain(Long pA, Long pB) {
+        return _toLong(_dAdd(_dAdd(_toDouble(pA), _toDouble(pB)), _toDouble(1)));
+    }
+
+    // Source: pkg_null_arith.fnc_round (FUNCTION) — issue_144_arith_null_prop.sql:32-35
+    public Long fncRound(String pS) {
+        return _toLong(_dRound(_toDouble(pS), _toDouble(2)));
+    }
+
+    // Source: pkg_null_arith.fnc_abs (FUNCTION) — issue_144_arith_null_prop.sql:36-39
+    public Long fncAbs(Long pX) {
+        return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));
+    }
+
+    // Source: pkg_null_arith.fnc_mod (FUNCTION) — issue_144_arith_null_prop.sql:40-43
+    public Long fncMod(Long pA, Long pB) {
+        return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));
+    }
+}

@@ -113,6 +113,15 @@ jobs:
           chmod +x ogsql-artifact/ogsql
           echo "OGSQL_BIN=$PWD/ogsql-artifact/ogsql" >> "$GITHUB_ENV"
 
+      # compile_gate tests (tests/regress/test_compile_gate.py) run mvn/javac
+      # inside pytest — Java must be on PATH before the regression step, not
+      # after it (R2-R3, PR #145 review gh_comment 4733650529).
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
       - name: Run Python unit tests
         run: python3 -m pytest tests/ -v --tb=short --ignore=tests/regress
 
@@ -121,12 +130,6 @@ jobs:
 
       - name: Run Python converter
         run: python3 converter/flux_gauss.py -c demo-project/fluxgauss_py.yaml
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          java-version: "17"
-          distribution: "temurin"
 
       - name: Compile generated output
         run: cd dest_py && mvn compile --batch-mode --quiet
@@ -184,3 +187,57 @@ jobs:
 
       - name: Run demo migration guard (L0)
         run: python3 -m pytest tests/regress/test_demo_migration.py -v --tb=short -m demo_migration
+
+  # ── Dual-engine divergence diff (issue_144 fixtures) ──────────
+  # scripts/dual_engine_diff.sh converts every issue_144 fixture with both
+  # engines and diffs normalized output. Exits non-zero on ENGINE_FAIL,
+  # file-set mismatch, or content divergence — P0 file_set divergences must
+  # stay at zero. Issue #144 R1-R4 (PR #145 review gh_comment 4731279926).
+  dual-engine-diff:
+    name: Dual-engine diff (issue_144)
+    runs-on: ubuntu-22.04
+    needs: [build-ogsql-linux]
+    steps:
+      - name: Checkout flux-gauss
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Download ogsql
+        uses: actions/download-artifact@v4
+        with:
+          name: ogsql-linux
+          path: ogsql-artifact
+
+      - name: Prepare ogsql
+        run: |
+          chmod +x ogsql-artifact/ogsql
+          echo "OGSQL_BIN=$PWD/ogsql-artifact/ogsql" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml pytest
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build fluxgauss release binary
+        run: cargo build --release --bin fluxgauss
+
+      - name: Exit-code contract tests
+        run: bash scripts/test_dual_engine_diff.sh
+
+      - name: Run dual-engine diff on issue_144 fixtures
+        # budget = known semantic divergence backlog（020 residual 分类，
+        # devin-issue144-020/022 报告）。engine_fails / file_set_divs 永远
+        # 必红，预算只覆盖 content diff_lines。ratchet：每轮同步/修复轮后
+        # 应下调该值；027 NULL 传播/3VL/播种语义变更后实测 1387 行/51 文件/24 fixtures（rust 同步 027 语义后应大幅回落），暂取 1400。
+        run: |
+          PYTHON_BIN=python3 \
+          RUST_BIN=target/release/fluxgauss \
+          DUAL_DIFF_MAX_LINES=1400 \
+          bash scripts/dual_engine_diff.sh --all-issue144

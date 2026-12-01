@@ -1,0 +1,73 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ExprOutCallMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue144ExprOutCallService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144ExprOutCallService.class);
+
+    private final Issue144ExprOutCallMapper issue144ExprOutCallMapper;
+
+    public Issue144ExprOutCallService(Issue144ExprOutCallMapper issue144ExprOutCallMapper) {
+        this.issue144ExprOutCallMapper = issue144ExprOutCallMapper;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Long.parseLong(_s);
+    }
+
+    private static Double _toDouble(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Character) return (double) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        return Double.parseDouble(_s);
+    }
+
+    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
+    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
+    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
+    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    // Source: pkg_expr_helper.bump (FUNCTION) — issue_144_expr_out_call.sql:16-20
+    public Long bump(AtomicReference<Long> pX) {
+        pX.set(_toLong(_dAdd(_toDouble(((Number) (pX.get() != null ? pX.get() : 0L)).longValue()), _toDouble(1))));
+        return pX.get();
+    }
+
+    // Source: pkg_expr_helper.wrap (FUNCTION) — issue_144_expr_out_call.sql:22-26
+    public Long wrap(Long pA, AtomicReference<Long> pB) {
+        pB.set(_toLong(_dMul(_toDouble(pA), _toDouble(2))));
+        return pB.get();
+    }
+
+    // Source: pkg_expr_out.prc_cond (PROCEDURE) — issue_144_expr_out_call.sql:37-49
+    public void prcCond(Long pN) {
+        Long vOut = 0L;
+        Long vFlag = 0L;
+        vOut = Long.valueOf(0);
+        vFlag = Long.valueOf(0);
+        if (((Number) (/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null != null ? /* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null : 0)).intValue() > 0) {
+            vFlag = Long.valueOf(1);
+        }
+        vFlag = (long) (0L);
+    }
+
+    // Source: pkg_expr_out.fnc_ret (FUNCTION) — issue_144_expr_out_call.sql:51-57
+    public Long fncRet(Long pN) {
+        Long vOut = 0L;
+        vOut = Long.valueOf(0);
+        return _toLong(_dAdd(_toDouble(/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:fnc_ret */ null), _toDouble(pN)));
+    }
+}

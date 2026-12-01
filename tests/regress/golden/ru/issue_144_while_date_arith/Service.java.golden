@@ -1,0 +1,59 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144WhileDateArithMapper;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_144_while_date_arith.sql
+public class Issue144WhileDateArithService {
+    private static final Logger log = LoggerFactory.getLogger(Issue144WhileDateArithService.class);
+
+    private final Issue144WhileDateArithMapper issue144WhileDateArithMapper;
+
+    public Issue144WhileDateArithService(Issue144WhileDateArithMapper issue144WhileDateArithMapper) {
+        this.issue144WhileDateArithMapper = issue144WhileDateArithMapper;
+    }
+
+    public static class DepositReceipt {
+        public Long amount;
+        public Long drawAmount;
+    }
+
+    // Source: issue_144_while_date_arith.get_section_begin_date (FUNCTION) — {FIXTURES_ROOT}/issue_144_while_date_arith.sql:27-61
+    public String getSectionBeginDate(String pIStartDate, String pIEndDate, String pISettleFrequency, String pISettleFreqCount) {
+        java.sql.Date vSectionStartDay = null;
+        String vStartDate = String.valueOf(pIStartDate);
+        if (pIStartDate.compareTo(String.valueOf(pIEndDate)) > 0) {
+            return "0";
+        } else {
+            // case pISettleFrequency:
+            if (pISettleFrequency.equals("5")) {
+                vSectionStartDay = java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pIStartDate), java.time.format.DateTimeFormatter.ofPattern("[yyyyMMdd][yyyy-MM-dd]")));
+                while (vSectionStartDay.compareTo(new java.sql.Timestamp(java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pIEndDate), java.time.format.DateTimeFormatter.ofPattern("[yyyyMMdd][yyyy-MM-dd]"))).getTime() - (long)(7) * 24 * 60 * 60 * 1000)) <= 0) {
+                    vSectionStartDay = new java.sql.Date((new java.sql.Timestamp(vSectionStartDay.getTime() + (long)(7) * 24 * 60 * 60 * 1000)).getTime());
+                }
+            } else if (pISettleFrequency.equals("6")) {
+                vSectionStartDay = java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pIStartDate), java.time.format.DateTimeFormatter.ofPattern("[yyyyMMdd][yyyy-MM-dd]")));
+                while (vSectionStartDay.compareTo(new java.sql.Timestamp(java.sql.Date.valueOf(java.time.LocalDate.parse(String.valueOf(pIEndDate), java.time.format.DateTimeFormatter.ofPattern("[yyyyMMdd][yyyy-MM-dd]"))).getTime() - (long)(Long.parseLong(String.valueOf(pISettleFreqCount))) * 24 * 60 * 60 * 1000)) <= 0) {
+                    vSectionStartDay = new java.sql.Date((new java.sql.Timestamp(vSectionStartDay.getTime() + (long)(Long.parseLong(String.valueOf(pISettleFreqCount))) * 24 * 60 * 60 * 1000)).getTime());
+                }
+            } else {
+                return String.valueOf(pIStartDate);
+            }
+            return String.valueOf(new java.text.SimpleDateFormat("yyyyMMdd").format(vSectionStartDay));
+        }
+    }
+
+    // Source: issue_144_while_date_arith.prc_interest_by_amount (PROCEDURE) — {FIXTURES_ROOT}/issue_144_while_date_arith.sql:63-75
+    public void prcInterestByAmount(Map<String, Object> pIDepositReceipt, String pIAmount, AtomicReference<Long> pOAccrualValue) {
+        Long vTmp = ((Number)(0L)).longValue();
+        vTmp = (long)(Math.round(((Number) java.util.Objects.requireNonNullElse(Double.parseDouble(String.valueOf(pIAmount)) / ((pIDepositReceipt.get("amount") == null ? null : ((Number) pIDepositReceipt.get("amount")).longValue()) + ((pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount")) == null ? null : ((Number) pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount"))).longValue()) != null ? (pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount")) == null ? null : ((Number) pIDepositReceipt.getOrDefault("drawAmount", pIDepositReceipt.get("draw_amount"))).longValue()) : 0)) * 2, 0)).doubleValue() * Math.pow(10, 2)) / Math.pow(10, 2));
+        pOAccrualValue.set(Long.valueOf(vTmp));
+    }
+}

@@ -1,0 +1,44 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue144ReturnOutWritebackMapper;
+import com.example.demo.service.Issue144ReturnOutWritebackService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue144ReturnOutWritebackServiceTest {
+
+    @Mock
+    private Issue144ReturnOutWritebackMapper issue144ReturnOutWritebackMapper;
+
+    @InjectMocks
+    private Issue144ReturnOutWritebackService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncSet_success() {
+        AtomicReference<Long> pO = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncSet(pO);
+        assertNotNull(result);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncDrive_success() {
+        AtomicReference<Integer> pSrc = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        var result = service.fncDrive(pSrc);
+        assertNotNull(result);
+    }
+}

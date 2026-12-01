@@ -604,26 +604,30 @@ fn issue_72b_math_string_arguments_are_parsed() {
 
 #[test]
 fn issue_71_schema_qualified_cross_package_call_resolves() {
+    // Issue #144 P0: 同一源文件的多个 package 合并进单一 Service（Python
+    // canonical）。本 fixture 两个包 → 单个 LogService（package_name 取首个
+    // 过程的 package "PKG_LOG"）；包内限定调用 `PKG_LOG.inst_log` 解析到合并
+    // 包自身 → `this.instLog` 自调用，不再产生跨服务注入。
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let sql_file = manifest_dir.join(FIXTURES_REL).join("issue_71_cross_pkg_schema.sql");
     let tmp = tempfile::tempdir().expect("Failed to create temp dir");
     let out_dir = tmp.path().join("dest");
     let generated = run_conversion(&sql_file, &out_dir);
-    let service = fs::read_to_string(service_path(&out_dir, "Biz")).expect("BizService.java not generated");
+    let service = fs::read_to_string(service_path(&out_dir, "Log")).expect("LogService.java not generated");
+    assert!(
+        !service_path(&out_dir, "Biz").exists(),
+        "merged single-service semantics must not emit BizService:\n{}",
+        service
+    );
 
-    assert!(service.contains("logService.instLog("), "schema-qualified package call must resolve:\n{}", service);
+    assert!(service.contains("this.instLog("), "same-file qualified call must resolve to this.:\n{}", service);
     assert!(!service.contains("// CALL"), "resolved call must not remain a CALL fallback:\n{}", service);
     assert!(
-        service.contains("private final LogService logService;"),
-        "LogService field must be injected:\n{}",
+        !service.contains("private final LogService logService;"),
+        "self-service must not be field-injected:\n{}",
         service
     );
-    assert!(
-        service.contains("BizService(BizMapper bizMapper, LogService logService)"),
-        "LogService must be a constructor parameter:\n{}",
-        service
-    );
-    assert_eq!(generated.total_cross_calls, 1);
+    assert_eq!(generated.total_cross_calls, 0);
     assert_eq!(generated.unresolved_calls, 0);
 
     let config = AppConfig {
@@ -647,6 +651,7 @@ fn issue_71_schema_qualified_cross_package_call_resolves() {
         1,
         &result.filter_dropped_packages,
     );
+    // 合并后两包过程同属 LogService，sql_package 均为合并包名 "PKG_LOG"。
     assert!(report
         .mappings
         .iter()
@@ -654,7 +659,7 @@ fn issue_71_schema_qualified_cross_package_call_resolves() {
     assert!(report
         .mappings
         .iter()
-        .any(|mapping| { mapping.sql_package == "PKG_BIZ" && mapping.sql_procedure == "do_it" }));
+        .any(|mapping| { mapping.sql_package == "PKG_LOG" && mapping.sql_procedure == "do_it" }));
 }
 
 #[test]
@@ -934,4 +939,370 @@ fn issue_121_schema_qualified_filter_entry_selects_proc() {
     assert_eq!(pkg.procedures.len(), 1);
     assert_eq!(pkg.procedures[0].proc_name, "proc_s");
     assert_eq!(pkg.procedures[0].selection, "target");
+}
+
+/// Issue #144 Rust-sync: 六个缺陷族的形态断言（对照 Python 批次
+/// 047b23c / a9640e5 / ca45793 / 5a628ab 的 acceptance_shape）。
+/// 断言生成产物形态，不做 golden 快照。
+#[test]
+fn issue_144_defect_family_shapes() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = manifest_dir.join(FIXTURES_REL);
+    let conv = |name: &str| {
+        let sql = fixtures.join(name);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        run_conversion(&sql, &tmp.path().join("dest"))
+    };
+
+    // ── batch1a 跨块声明提升（issue_144_crossblock_decl）──
+    // OUT-carrier AtomicReference 声明必须在方法体首层，try 内只有赋值，
+    // catch 分支引用合法（无重复声明）。
+    {
+        let gen = conv("issue_144_crossblock_decl.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            svc.contains("AtomicReference<String> vRetmsg = new AtomicReference<>(null);"),
+            "batch1a: vRetmsg AtomicReference decl must exist:\n{}",
+            svc
+        );
+        assert_eq!(
+            svc.matches("AtomicReference<String> vRetmsg =").count(),
+            1,
+            "batch1a: vRetmsg must be declared exactly once (hoisted, not re-declared in try):\n{}",
+            svc
+        );
+        assert!(svc.contains("} catch (Exception __e1) {"), "batch1a: exception branch must be present:\n{}", svc);
+    }
+
+    // ── batch1b 动态 SQL 记录字段（issue_144_mapper_arg_fields）──
+    // Rust 侧对应机制：游标 FOR 记录字段经 getOrDefault 提取为运行期字符串，
+    // 直接进 concat 模板的 s.field 走 #{s_field} + s.get("field")（见
+    // statement.rs flatten_concat_inner）。fixture 断言：记录字段提取存在、
+    // mapper 调用实参全部是已声明局部变量、接口参数与实参个数一致。
+    {
+        let gen = conv("issue_144_mapper_arg_fields.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        let mapper_java = gen.files.get("Mapper.java").expect("Mapper.java");
+        let mapper_xml = gen.files.get("Mapper.xml").expect("Mapper.xml");
+        assert!(
+            svc.contains("s.getOrDefault(\"tableName\", s.get(\"table_name\"))"),
+            "batch1b: cursor record field must extract via s.get(...):\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("for (Map<String, Object> s : sList)"),
+            "batch1b: cursor FOR var must be Map<String, Object>:\n{}",
+            svc
+        );
+        let call_line =
+            svc.lines().find(|l| l.contains("selectPrcModelLoop_1(")).expect("batch1b: selectPrcModelLoop_1 call");
+        for bad in ["diffColumn", "diffValue", "tableName"] {
+            assert!(
+                !call_line.contains(&format!(" {}", bad)),
+                "batch1b: call must not reference undeclared field local `{}`: {}",
+                bad,
+                call_line
+            );
+        }
+        assert!(
+            mapper_java.contains("@Param(\"vTableName\")"),
+            "batch1b: mapper interface must declare vTableName param:\n{}",
+            mapper_java
+        );
+        assert!(
+            mapper_xml.contains("${vTableName}") && mapper_xml.contains("${vSqlDiff}"),
+            "batch1b: dynamic SQL template must use ${{}} identifier placeholders:\n{}",
+            mapper_xml
+        );
+    }
+
+    // ── batch2a SQL 字面量掩码（issue_144_literal_mask）──
+    // 'S'/'B' 字面量必须原样保留；不得出现名为 s 的幽灵 mapper 参数。
+    {
+        let gen = conv("issue_144_literal_mask.sql");
+        let mapper_java = gen.files.get("Mapper.java").expect("Mapper.java");
+        let mapper_xml = gen.files.get("Mapper.xml").expect("Mapper.xml");
+        assert!(
+            mapper_xml.contains("'S'") && mapper_xml.contains("'B'"),
+            "batch2a: SQL literals must survive param conversion:\n{}",
+            mapper_xml
+        );
+        assert!(
+            !mapper_xml.contains("#{s}") && !mapper_xml.contains("${s}"),
+            "batch2a: literal 'S' must not become a placeholder:\n{}",
+            mapper_xml
+        );
+        assert!(
+            !mapper_java.contains("@Param(\"s\")"),
+            "batch2a: no phantom `s` mapper param allowed:\n{}",
+            mapper_java
+        );
+        let sig = mapper_java
+            .lines()
+            .find(|l| l.contains("selectPrcDecodeLit("))
+            .expect("batch2a: selectPrcDecodeLit signature");
+        assert_eq!(
+            sig.matches("@Param(").count(),
+            3,
+            "batch2a: selectPrcDecodeLit must have exactly 3 params:\n{}",
+            sig
+        );
+    }
+
+    // ── batch2b 循环记录字段片段过滤 + batch2c 占位符口径（issue_144_chain_loop_field）──
+    // j.column_name 拼接只在 j 循环体内；insert mapper 调用实参不得含 j.get(...)；
+    // ${vColumns} 标识符占位符与 @Param("vColumns") 一一对应。
+    {
+        let gen = conv("issue_144_chain_loop_field.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        let mapper_java = gen.files.get("Mapper.java").expect("Mapper.java");
+        let mapper_xml = gen.files.get("Mapper.xml").expect("Mapper.xml");
+        let insert_call = svc
+            .lines()
+            .find(|l| l.contains("insertPrcMoveCols(") && l.contains("vColumns"))
+            .expect("batch2b: insertPrcMoveCols call with vColumns");
+        assert!(
+            !insert_call.contains("j.get") && !insert_call.contains("j."),
+            "batch2b: insert call must not leak loop record j outside its loop:\n{}",
+            insert_call
+        );
+        assert!(
+            svc.contains("j.getOrDefault(\"columnName\", j.get(\"column_name\"))"),
+            "batch2b: j.column_name concat must stay inside the j loop:\n{}",
+            svc
+        );
+        assert!(
+            mapper_xml.contains("${vColumns}"),
+            "batch2b: template must keep ${{vColumns}} value placeholder:\n{}",
+            mapper_xml
+        );
+        assert!(
+            mapper_java.contains("@Param(\"vColumns\")"),
+            "batch2c: ${{vColumns}} placeholder needs matching @Param:\n{}",
+            mapper_java
+        );
+        let insert_sig = mapper_java
+            .lines()
+            .find(|l| l.contains("insertPrcMoveCols("))
+            .expect("batch2c: insertPrcMoveCols signature");
+        assert!(
+            insert_sig.contains("@Param(\"vTargetTable\")") && insert_sig.contains("@Param(\"vColumns\")"),
+            "batch2c: ${{}} identifier placeholders must have @Param counterparts:\n{}",
+            insert_sig
+        );
+    }
+
+    // ── batch3 命名游标 FOR 循环变量注册 Map（issue_144_cursor_for_fields）──
+    // r_date.field 必须生成 rDate.get("field") 取值，无 TODO null 退化。
+    {
+        let gen = conv("issue_144_cursor_for_fields.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            svc.contains("for (Map<String, Object> rDate : rDateList)"),
+            "batch3: cursor FOR var must be declared Map<String, Object>:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("rDate.get(\"withdrawal_date\")"),
+            "batch3: r_date.withdrawal_date must lower to rDate.get(...):\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("rDate.get(\"cap_date\")"),
+            "batch3: r_date.cap_date must lower to rDate.get(...):\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("TODO: withdrawalDate()") && !svc.contains("TODO: capDate()"),
+            "batch3: record field access must not degrade to TODO null:\n{}",
+            svc
+        );
+    }
+
+    // ── batch4a 数值自适应（issue_144_cmp_literal，Python 126d40a 对齐）──
+    // 记录字段（名称启发式判数值）vs 字符串字面量/变量必须生成数值比较；
+    // 禁止 Objects.equals(mapField, "...") 形态（Long vs String 恒 false，
+    // 且前导零业务编码下与 Oracle NUMBER 比较语义分歧）。
+    {
+        let gen = conv("issue_144_cmp_literal.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            svc.contains(".longValue() == 4801040001L"),
+            "batch4a: operation_no = '4801040001' must be numeric long comparison:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains(".longValue() != 888L"),
+            "batch4a: operation_no <> '888' must be numeric long comparison:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("777L ==") && svc.contains(".longValue()"),
+            "batch4a: '777' = operation_no must put numeric literal on the left:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains(".intValue() == 42"),
+            "batch4a: batch_cnt = '42' must be numeric int comparison:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("Long.parseLong(vSuccResult) ==") && svc.contains("Integer.parseInt(vSuccResult) !="),
+            "batch4a: String var vs numeric record field must wrap Xxx.parseXxx:\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("Objects.equals(rInfo.getOrDefault(\"operationNo\"")
+                && !svc.contains("Objects.equals(rInfo.getOrDefault(\"batchCnt\""),
+            "batch4a: no Objects.equals string-compare on numeric record fields:\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("== \"4801040001\"") && !svc.contains("== \"888\"") && !svc.contains("== \"42\""),
+            "batch4a: string literals must not remain as == operands:\n{}",
+            svc
+        );
+    }
+
+    // ── batch4b 语句级 CALL OUT 载体矩阵（issue_144_stmt_call_out，Python efc4cf9 对齐）──
+    // OUT 载体内层类型以最终提升结果为准（last promotion wins）：内层不匹配的
+    // OUT 实参必须走「类型化 _outTmpN 载体 + 调用后回写」，匹配的直接传裸载体；
+    // TODO 注释内的逗号不得移动 OUT 位；EXCEPTION 处理器内的调用同样适用
+    // .get()/裸载体规则。
+    {
+        let gen = conv("issue_144_stmt_call_out.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            svc.contains("java.util.concurrent.atomic.AtomicReference<Long> _outTmp1"),
+            "batch4b: AR<String> var into AR<Long> OUT param needs typed temp carrier:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("this.helperNum(Long.valueOf(vCnt), _outTmp1);"),
+            "batch4b: mismatching OUT arg must pass the typed temp carrier:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("vNum.set(String.valueOf(_outTmp1.get()));"),
+            "batch4b: temp carrier result must be written back into the promoted var:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("this.helperProc(vIn, \"c\", vNum);"),
+            "batch4b: inner-type-matching OUT arg must pass the bare carrier (no anonymous wrap):\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("new AtomicReference<>(String.valueOf(vNum.get()))"),
+            "batch4b: anonymous carrier wrap at OUT position silently drops the OUT value:\n{}",
+            svc
+        );
+        let udf_call = svc.lines().find(|l| l.contains("some_unknown_udf")).expect("batch4b: unresolved-udf call line");
+        assert!(
+            udf_call.trim_end().ends_with("vOut2);"),
+            "batch4b: TODO-comment commas must not shift the OUT arg position:\n{}",
+            udf_call
+        );
+        assert!(
+            svc.contains("this.helperProc(String.valueOf(vOut.get()), \"e\", vOut);"),
+            "batch4b: handler-emitted call must .get() the IN-position carrier and keep the OUT carrier bare:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("vOut.set(\"fb\");"),
+            "batch4b: bare assignment to a promoted carrier must re-wrap as .set():\n{}",
+            svc
+        );
+    }
+
+    // ── batch4c TODO-stub 类型保真（issue_144_stub_typed，Python b5deed5 对齐）──
+    // `_plan_out_arg` fallback 显式类型参数 `new AtomicReference<T>(…)` +
+    // `_todo_stub_typed` 按内层类型保真；不得再出现
+    // `AtomicReference<Map<...>>(String.valueOf(...))` 菱形推断错误形态。
+    {
+        let gen = conv("issue_144_stub_typed.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            !svc.contains("AtomicReference<Map<") && !svc.contains("AtomicReference<java.util.Map<"),
+            "batch4c: no AtomicReference<Map<...>> carrier shape allowed:\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("String.valueOf(null)"),
+            "batch4c: TODO-stub null must be type-faithful, not String.valueOf(null):\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("AtomicReference<Long> vNum = new AtomicReference<>(1L);"),
+            "batch4c: promoted Long local keeps a concrete Long initializer:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("this.helperNum(Long.valueOf(vCnt), vNum);"),
+            "batch4c: OUT-position carrier passes bare (no anonymous wrap):\n{}",
+            svc
+        );
+    }
+
+    // ── batch4d 位置绑定构造（issue_144_bind_index，Python 12ca2cd 对齐）──
+    // `':' || n` 是绑定索引构造文本：n 不进 mapper 参数；USING `:N` 位置按
+    // 实参序落到类型化 #{name,jdbcType=…,javaType=…} 占位符。
+    {
+        let gen = conv("issue_144_bind_index.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        let mapper_java = gen.files.get("Mapper.java").expect("Mapper.java");
+        let mapper_xml = gen.files.get("Mapper.xml").expect("Mapper.xml");
+        let call_line = svc
+            .lines()
+            .find(|l| l.contains("selectPrcBindIndex(") && l.contains("pSeqno"))
+            .expect("batch4d: selectPrcBindIndex call");
+        assert!(
+            !call_line.contains(", 0)") && !call_line.contains(" n") && !call_line.contains("vCol"),
+            "batch4d: bind-index loop var n / template col must not leak into call args:\n{}",
+            call_line
+        );
+        assert!(
+            !mapper_java.contains("@Param(\"n\")") && !mapper_java.contains("@Param(\"vCol\")"),
+            "batch4d: mapper interface must not declare n/vCol params:\n{}",
+            mapper_java
+        );
+        assert!(
+            mapper_xml.contains("#{pSeqno, jdbcType=VARCHAR, javaType=String}"),
+            "batch4d: positional :N bind must resolve to typed #{{pSeqno}} placeholder:\n{}",
+            mapper_xml
+        );
+        assert!(
+            !mapper_xml.contains(":${") && !mapper_xml.contains(":${#{"),
+            "batch4d: no unresolved positional-bind marker may remain in XML:\n{}",
+            mapper_xml
+        );
+    }
+
+    // ── batch4d compareTo 数值缺口（issue_144_compareto_num，Python 12ca2cd 对齐）──
+    // 数值侧（BigDecimal/Long）与字符串侧比较必须生成数值比较形态，
+    // 禁止 String.valueOf 逐字符比较与 Objects.equals(Long, String)。
+    {
+        let gen = conv("issue_144_compareto_num.sql");
+        let svc = gen.files.get("Service.java").expect("Service.java");
+        assert!(
+            svc.contains("vBd.compareTo(new java.math.BigDecimal(\"2.5\")) > 0"),
+            "batch4d: BigDecimal vs numeric literal must use typed compareTo:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("Long.parseLong(vTxt) > vNum") && svc.contains("vNum < Long.parseLong(vTxt)"),
+            "batch4d: String numeric var vs Long must unwrap via parseLong/primitive compare:\n{}",
+            svc
+        );
+        assert!(
+            svc.contains("Long.parseLong(vTxt) == vNum") && svc.contains("vNum != Long.parseLong(vTxt)"),
+            "batch4d: String vs Long equality must be numeric, not Objects.equals:\n{}",
+            svc
+        );
+        assert!(
+            !svc.contains("String.valueOf(vBd).compareTo") && !svc.contains("Objects.equals(vTxt, vNum)"),
+            "batch4d: no String.valueOf/Objects.equals numeric-string comparison allowed:\n{}",
+            svc
+        );
+    }
 }

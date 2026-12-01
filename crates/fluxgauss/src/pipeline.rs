@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::AppConfig;
 use crate::context::AnalysisContext;
@@ -457,6 +457,7 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
     let mut packages = Vec::new();
     let mut skipped = Vec::new();
     let mut errors = Vec::new();
+    let mut orphan_custom_types: HashMap<String, crate::types::CustomTypeInfo> = HashMap::new();
     let mut package_origins: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut total_statements_parsed = 0usize;
     let total = sql_files.len();
@@ -474,6 +475,8 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
                         &sql_file.to_string_lossy(),
                         &base_package,
                     );
+                    let mut result = result;
+                    merge_file_packages(&mut result, sql_file, &mut skipped);
                     let package_names: Vec<String> =
                         result.packages.iter().map(|pkg| pkg.package_name.clone()).collect();
                     let java_package = result.packages.first().map(|pkg| pkg.java_package.as_str()).unwrap_or("");
@@ -481,6 +484,9 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
                     packages.extend(result.packages);
                     skipped.extend(result.skipped);
                     errors.extend(result.errors);
+                    for (name, ct) in result.orphan_custom_types {
+                        orphan_custom_types.entry(name).or_insert(ct);
+                    }
                     crate::progress::progress_bar("Parse", idx + 1, total, &format!("Cached {}", basename));
                     continue;
                 }
@@ -530,8 +536,9 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
             let _ = incremental.save_cached_ast(sql_file, &json);
         }
 
-        let result =
+        let mut result =
             crate::extract::extract_from_parse_output(&parse_output, &sql_file.to_string_lossy(), &base_package);
+        merge_file_packages(&mut result, sql_file, &mut skipped);
         let package_names: Vec<String> = result.packages.iter().map(|pkg| pkg.package_name.clone()).collect();
         let java_package = result.packages.first().map(|pkg| pkg.java_package.as_str()).unwrap_or("");
         let _ = incremental.update_file_packages(sql_file, &package_names, java_package);
@@ -539,6 +546,9 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
         packages.extend(result.packages);
         skipped.extend(result.skipped);
         errors.extend(result.errors);
+        for (name, ct) in result.orphan_custom_types {
+            orphan_custom_types.entry(name).or_insert(ct);
+        }
     }
 
     crate::progress::progress_done("Parse", total);
@@ -585,7 +595,46 @@ fn phase1_parse(sql_files: &[PathBuf], config: &AppConfig, incremental: &mut Inc
         ));
     }
 
-    ParsedPackages { packages, summaries, warnings, skipped, errors, filter_dropped: Vec::new() }
+    ParsedPackages { packages, summaries, warnings, skipped, errors, filter_dropped: Vec::new(), orphan_custom_types }
+}
+
+/// Issue #144 P0 (Python parity): one source file yields ONE PackageInfo —
+/// all PACKAGE/PROCEDURE declarations in the file merge into a single
+/// Service/Mapper/Test. `package_name` follows Python's rule: the first
+/// extracted procedure's `package`, falling back to the file stem. Each
+/// ProcedureInfo keeps its own `package` so qualified call resolution still
+/// sees the original package qualifier.
+fn merge_file_packages(result: &mut crate::extract::ExtractionResult, sql_file: &Path, skipped: &mut Vec<SkippedItem>) {
+    if result.packages.len() <= 1 {
+        return;
+    }
+    // Python `procedures[0]` = 文件内按语句序的第一个过程；用
+    // source_start_line 取同一序位（包 flush 顺序不一定等于语句序）。
+    let first_proc_package = result
+        .packages
+        .iter()
+        .flat_map(|pkg| pkg.procedures.iter())
+        .min_by_key(|p| p.source_start_line)
+        .map(|p| p.package.clone())
+        .unwrap_or_default();
+    let merged_name = if first_proc_package.is_empty() {
+        sql_file.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown").to_string()
+    } else {
+        first_proc_package
+    };
+    let mut merged = result.packages.remove(0);
+    merged.package_name = merged_name.clone();
+    for pkg in result.packages.drain(..) {
+        merge_package_info(&mut merged, pkg, skipped);
+    }
+    // 合并后 proc.package 统一为所属 PackageInfo 名：限定调用
+    // `pkg_x.f()` 命中合并包名时 `is_self_call` 判定为 `this.`（同文件
+    // 兄弟包调用在单 Service 语义下本就是自调用）；原始限定名仍保留在
+    // proc.name / proc.source_file 中供注释与过滤使用。
+    for proc in &mut merged.procedures {
+        proc.package = merged_name.clone();
+    }
+    result.packages = vec![merged];
 }
 
 fn merge_package_info(existing: &mut PackageInfo, incoming: PackageInfo, skipped: &mut Vec<SkippedItem>) {
@@ -598,10 +647,13 @@ fn merge_package_info(existing: &mut PackageInfo, incoming: PackageInfo, skipped
         }
     }
 
-    let mut seen: BTreeSet<(String, usize)> =
-        existing.procedures.iter().map(|proc| (proc.proc_name.clone(), proc.parameters.len())).collect();
+    // Issue #144 R1-R2 (PR #145 review, gh_comment 4731279917) / R2-R2
+    // (gh_comment 4733650505): dedup key is the full overload signature —
+    // shared with extract.rs dedup_procedures via ProcedureInfo::
+    // overload_signature so both stages agree on what an overload is.
+    let mut seen: BTreeSet<String> = existing.procedures.iter().map(|p| p.overload_signature()).collect();
     for proc in incoming.procedures {
-        let key = (proc.proc_name.clone(), proc.parameters.len());
+        let key = proc.overload_signature();
         if !seen.insert(key) {
             skipped.push(SkippedItem {
                 item_type: "ROUTINE".into(),
@@ -799,14 +851,20 @@ fn phase2_analyze(
     let total: usize = packages.iter().map(|p| p.procedures.len()).sum();
     let mut idx = 0;
 
-    for pkg in &mut packages {
-        // Review #129 B3: resolve record field %TYPE anchors against the DDL
-        // schema cache before custom_types is cloned into each procedure —
-        // keeps DTO declarations and test fixtures on one resolved truth.
+    // Issue #144 R1-R1 follow-up (PR #145 L0): custom types are a GLOBAL
+    // namespace — `CREATE TYPE dept_summary` in one file must resolve
+    // `v dept_summary` declarations in every other package (Python resolves
+    // corpus-wide; Rust kept them per-package, leaving `Object vSummary`
+    // and uncompilable `.compareTo` on raw Object reads). Resolve each
+    // package's field %TYPE anchors up front, then union all custom types;
+    // a package's own definition wins on name conflicts.
+    let mut global_custom_types: HashMap<String, crate::types::CustomTypeInfo> = parsed.orphan_custom_types;
+    // Orphan (procedure-less DDL file) types skip the per-package resolution
+    // loop — resolve their %TYPE anchors here too so fields aren't stale.
+    let _ = crate::analyze::resolve_custom_record_field_types(&mut global_custom_types, &ddl_schema);
+    for pkg in packages.iter_mut() {
         let unresolved_anchors = crate::analyze::resolve_custom_record_field_types(&mut pkg.custom_types, &ddl_schema);
         for (tname, fname, sql) in unresolved_anchors {
-            // Review #129 §4.4: unresolvable %TYPE anchors (e.g. variable
-            // anchors `x%TYPE`) must surface in the report, not stay silent.
             ctx.unresolved_calls.push(crate::types::UnresolvedCall {
                 caller: pkg.package_name.clone(),
                 callee: format!("{}.{}", tname, fname),
@@ -815,7 +873,18 @@ fn phase2_analyze(
                 hint: "%TYPE anchor unresolved — no DDL in sources and no column-name match; field stays Object".into(),
             });
         }
+        for (name, ct) in &pkg.custom_types {
+            global_custom_types.entry(name.clone()).or_insert_with(|| ct.clone());
+        }
+    }
+
+    for pkg in &mut packages {
         let pkg_custom_types = pkg.custom_types.clone();
+        // Per-package definitions override the global union on conflicts.
+        let mut merged_custom_types = global_custom_types.clone();
+        for (name, ct) in &pkg_custom_types {
+            merged_custom_types.insert(name.clone(), ct.clone());
+        }
         // Issue #124: package-level vars whose type is a custom collection /
         // record were extracted as `Object`; resolve them once here so both
         // per-procedure analysis and service generation see the real type.
@@ -843,7 +912,7 @@ fn phase2_analyze(
         }
 
         for proc in &mut pkg.procedures {
-            proc.custom_types = pkg_custom_types.clone();
+            proc.custom_types = merged_custom_types.clone();
             proc.package_vars = pkg_vars.clone();
             // Issue #136 corpus: `other_pkg.var` references need the OTHER
             // packages' package-var tables — proc.package_vars only holds
@@ -872,7 +941,49 @@ fn phase2_analyze(
             }
         }
         for proc in &mut pkg.procedures {
+            // Issue #144 batch4b: fix statement-CALL OUT carrier inner-type
+            // mismatches now that every promoted local's FINAL inner type is
+            // known (must precede promote_out_local_vars' assignment rewrite
+            // so `_outTmpN` writebacks stay `.set(...)` form).
+            crate::analyze::fix_call_arg_carriers(proc, &proc_summaries);
             crate::analyze::promote_out_local_vars(proc);
+            // 自包 `pkg.var :=` 写经 cross_pkg_var_info 降为 `this.<field> =`，
+            // 绕过 statement.rs 的 written_package_vars 登记（var_base 是包
+            // 限定名而非变量名）——文本扫描补回，避免 service 把可写包字段
+            // 误标 `final`（issue #144 batch5 carrier: RptAddedFunction
+            // outErrMsg 族）。
+            if !proc.package_vars.is_empty() && !proc.java_logic_lines.is_empty() {
+                let write_res: Vec<(regex::Regex, String)> = proc
+                    .package_vars
+                    .keys()
+                    .map(|k| {
+                        let camel = crate::naming::snake_to_camel(k);
+                        (
+                            regex::Regex::new(&format!(r"(?:\bthis\.)?\b{}\s*=(?:[^=]|$)", regex::escape(&camel)))
+                                .unwrap(),
+                            k.clone(),
+                        )
+                    })
+                    .collect();
+                let mut to_insert: Vec<String> = Vec::new();
+                'lines: for line in &proc.java_logic_lines {
+                    let t = line.trim_start();
+                    if t.starts_with("//") || t.starts_with("/*") {
+                        continue;
+                    }
+                    for (re, snake) in &write_res {
+                        if !proc.written_package_vars.contains(snake) && re.is_match(line) {
+                            to_insert.push(snake.clone());
+                            // 同名字段只需命中一次即可，但继续扫其它行无意义——
+                            // 直接记入后跳过该字段的重复检查由 contains 守卫。
+                        }
+                    }
+                    if to_insert.len() == write_res.len() {
+                        break 'lines;
+                    }
+                }
+                proc.written_package_vars.extend(to_insert);
+            }
         }
         crate::analyze::discover_cross_service_refs(pkg, &all_pkg_names);
         crate::analyze::collect_tobefix_warnings(pkg, ctx);

@@ -1,43 +1,3 @@
-// ===== FILE: BizServiceTest.java =====
-package com.example.demo.service;
-
-import com.example.demo.exception.BusinessException;
-import com.example.demo.mapper.BizMapper;
-import com.example.demo.service.BizService;
-import com.example.demo.service.LogService;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.mockito.junit.jupiter.MockitoSettings;
-import org.mockito.quality.Strictness;
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
-
-@ExtendWith(MockitoExtension.class)
-@MockitoSettings(strictness = Strictness.LENIENT)
-// Source: {FIXTURES_ROOT}/issue_71_cross_pkg_schema.sql
-class BizServiceTest {
-
-    @Mock
-    private BizMapper bizMapper;
-
-    @Mock
-    private LogService logService;
-
-    @InjectMocks
-    private BizService service;
-
-    @Test
-    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
-    void test_doIt_success() {
-        String pIMsg = "test_p_i_msg";
-        service.doIt(pIMsg);
-    }
-}
-
-// ===== FILE: LogServiceTest.java =====
 package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
@@ -67,7 +27,16 @@ class LogServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_instLog_success() {
-        String pIMsg = "test_p_i_msg";
+        String pIMsg = "test_pIMsg";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
         service.instLog(pIMsg);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_doIt_success() {
+        String pIMsg = "test_pIMsg";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.doIt(pIMsg);
     }
 }
