@@ -10541,6 +10541,11 @@ def _fix_out_of_scope_loop_idx(proc: ProcedureInfo, args_str: str) -> str:
         if _var in _open:
             continue
         args_str = re.sub(rf'\(int\)\({re.escape(_var)}\)', f'(int)({_bound})', args_str)
+    # 空集合守卫：size()-1 == -1 会在 mock/空数据场景抛 IndexOutOfBounds
+    args_str = re.sub(
+        r'(\w+)\.get\(\(int\)\((.+?)\) - 1\)',
+        r'(\1.isEmpty() ? null : \1.get((int)(\2) - 1))',
+        args_str)
     return args_str
 
 
@@ -17044,6 +17049,14 @@ def _write_pom_xml(base_path: Path, config: Optional[dict] = None):
             <profiles>
                 <profile>
                     <id>integration</id>
+                    <dependencies>
+                        <dependency>
+                            <groupId>org.opengauss</groupId>
+                            <artifactId>opengauss-jdbc</artifactId>
+                            <version>5.0.0</version>
+                            <scope>test</scope>
+                        </dependency>
+                    </dependencies>
                     <build>
                         <plugins>
                             <plugin>
@@ -17055,6 +17068,9 @@ def _write_pom_xml(base_path: Path, config: Optional[dict] = None):
                                         <include>**/*IntegrationTest.java</include>
                                     </includes>
                                     <excludes combine.self="override" />
+                                    <classpathDependencyExcludes>
+                                        <classpathDependencyExclude>org.postgresql:postgresql</classpathDependencyExclude>
+                                    </classpathDependencyExcludes>
                                 </configuration>
                             </plugin>
                         </plugins>
@@ -21126,12 +21142,15 @@ def _build_test_methods(proc: ProcedureInfo, mapper_name: str, service_injection
     in_params = [p for p in proc.parameters if not p.is_out]
     out_params = [p for p in proc.parameters if p.is_out]
 
-    # issue145-sem-031c E / #152 B3：成功用例入参避开错误守卫字面量
-    # ——全量 testgen 默认策略（不再仅 16 根入口）。
+    # issue145-sem-031c E / #152 B3：mock 侧入参成功值选择保持根入口口径
+    # （OUT 有效断言本身早已全量生成）；全量改值会把早退守卫路径放进
+    # 长循环处理，真实库 itest 易超时。
+    _is_root = ((pkg.package_name, java_method_name(proc.proc_name)) in (root_keys or set())
+                or getattr(proc, "_selection", "") == "target")
     _succeed_p = next(
         (p for p in out_params
          if not p.is_refcursor and _OUT_SUCCESS_RE.search(f"{getattr(p, 'name', '') or ''} {p.java_name}")),
-        None)
+        None) if _is_root else None
     _str_in = [p for p in in_params if p.java_type == "String"]
     _root_str_params = ({p.java_name for p in _str_in}
                         if _succeed_p is not None and _str_in else set())
@@ -24742,6 +24761,7 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
 
     test_methods = []
     seen_method_names: dict = {}
+    _root_keys = _root_entry_keys(all_packages)
     # Merge INSERT/UPDATE-bound param→column types across ALL procs in the
     # package once: a proc's IN param often flows into a sibling proc's DML
     # under the same name (e.g. logging procs), so width limits apply
@@ -24791,12 +24811,16 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         _dollar_params = _collect_dollar_interpolation_params(proc)
         _param_col_types = _pkg_param_col_types
 
-        # issue145-sem-031c E / #152 B3：根入口成功用例入参避开错误守卫
-        # 字面量——断言策略已扩展为全量 testgen 默认（不再仅 16 根入口）。
+        # issue145-sem-031c E / #152 B3：OUT 有效断言全量生成（assume=True
+        # 门控：夹具不可达场景如实 abort 计 skipped，不会误红），不再仅限
+        # 16 根入口。入参成功值选择仍限根入口——非根过程全量改值会把
+        # 早退守卫路径放进长循环/大数据处理，真实库上易超时（#152 验证）。
+        _it_is_root = ((pkg.package_name, java_method_name(proc.proc_name)) in _root_keys
+                       or getattr(proc, "_selection", "") == "target")
         _it_succeed_p = next(
             (p for p in out_params
              if not p.is_refcursor and _OUT_SUCCESS_RE.search(f"{getattr(p, 'name', '') or ''} {p.java_name}")),
-            None)
+            None) if _it_is_root else None
         _it_root_str_params = ({p.java_name for p in in_params if p.java_type == "String"}
                                if _it_succeed_p is not None else set())
 
