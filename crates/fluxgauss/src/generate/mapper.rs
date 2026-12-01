@@ -1060,6 +1060,12 @@ fn fix_postgresql_syntax(sql: &str) -> String {
     let systimestamp_re = SYSTIMESTAMP_MAPPER_RE.get_or_init(|| regex::Regex::new(r"(?i)\bSYSTIMESTAMP\b").unwrap());
     result = systimestamp_re.replace_all(&result, "CURRENT_TIMESTAMP").to_string();
 
+    // Issue #153: Oracle-style `xmlelement("NAME", ...)` — PostgreSQL's first
+    // argument is a `name` literal; a double-quoted identifier is a syntax
+    // error (`syntax error at or near ""FILE_TYPE""`).
+    let xmlelement_re = regex::Regex::new(r#"(?i)\bxmlelement\s*\(\s*"([^"]+)""#).unwrap();
+    result = xmlelement_re.replace_all(&result, "xmlelement('$1'").to_string();
+
     let sysdate_re = SYSDATE_MAPPER_RE.get_or_init(|| regex::Regex::new(r"(?i)\bSYSDATE\b").unwrap());
     result = sysdate_re.replace_all(&result, "CURRENT_TIMESTAMP").to_string();
 

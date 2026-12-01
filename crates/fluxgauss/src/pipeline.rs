@@ -1285,6 +1285,7 @@ fn phase3_generate(
                 &all_packages,
                 sm,
                 encoding,
+                &itest_mode,
             ) {
                 Err(e) => errors.push(ConversionError::Io {
                     path: pkg.package_name.clone(),

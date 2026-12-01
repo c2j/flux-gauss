@@ -17,7 +17,8 @@ pub struct SeverityItem {
 }
 
 /// The kinds rendered under the graded severity section (#149).
-pub const SEVERITY_KINDS: [&str; 4] = ["unresolved_call", "silent_stub", "unreachable_branch", "it_assertion_missing"];
+pub const SEVERITY_KINDS: [&str; 5] =
+    ["unresolved_call", "silent_stub", "unreachable_branch", "it_assertion_missing", "fixture_schema_drift"];
 
 #[derive(Debug, Clone)]
 pub struct ConversionReport {
@@ -95,6 +96,9 @@ impl ConversionReport {
                 "unresolved_call" => "### unresolved call（未解析调用）",
                 "silent_stub" => "### silent stub（静默降级 stub）",
                 "unreachable_branch" => "### unreachable branch（不可达分支 / TOBEFIX / if(false)）",
+                "fixture_schema_drift" => {
+                    "### FIXTURE_SCHEMA_DRIFT（remote fixture/表结构漂移 — 运行时 assumeTrue 中止，计入 not-asserted）"
+                }
                 _ => "### IT ASSERTION MISSING（集成测试缺有效断言）",
             };
             lines.push(title.to_string());
@@ -154,6 +158,7 @@ impl ConversionReport {
                         "unresolved_call" => "⚠️ 分级: unresolved call",
                         "silent_stub" => "⚠️ 分级: silent stub",
                         "unreachable_branch" => "⚠️ 分级: unreachable branch",
+                        "fixture_schema_drift" => "⚠️ 分级: FIXTURE_SCHEMA_DRIFT",
                         _ => "⚠️ 分级: IT ASSERTION MISSING",
                     };
                     lines.push(format!("| {} | {} |", label, n));

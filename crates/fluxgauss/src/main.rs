@@ -301,14 +301,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // occurrence must land in the graded list.
     severity_items.extend(scan_unreachable_branches(&output_dir));
     for gap in &result.it_assertion_gaps {
+        let is_drift = gap.category == "fixture_schema_drift";
         severity_items.push(fluxgauss::report::SeverityItem {
-            kind: "it_assertion_missing".into(),
+            kind: gap.category.into(),
             seed: seed_for(&format!("{}.{}", gap.package, gap.proc_name)),
             caller: format!("{}.{}", gap.package, gap.proc_name),
             callee: "-".into(),
             file: gap.source_file.clone(),
             line: gap.line,
-            note: if gap.detail.is_empty() {
+            note: if is_drift {
+                format!("FIXTURE_SCHEMA_DRIFT — {}", gap.detail)
+            } else if gap.detail.is_empty() {
                 "IT ASSERTION MISSING — 集成测试无法生成有效断言".into()
             } else {
                 format!("IT ASSERTION MISSING — {}", gap.detail)

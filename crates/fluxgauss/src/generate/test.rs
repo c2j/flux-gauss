@@ -670,7 +670,7 @@ fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, S
     usage
 }
 
-fn escape_java_string(s: &str) -> String {
+pub(crate) fn escape_java_string(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('"', "\\\"").replace('\t', "\\t")
 }
 
