@@ -238,10 +238,10 @@ public class GaussCompleteExamplesService {
                     for (Map<String, Object> vEmp : vEmpList) {
                         try {
                             vBonusRate = new java.math.BigDecimal(String.valueOf(this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) != null ? this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) : 0));
-                            vBonusAmt = _bdRound(_bdMul(java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()), vBonusRate), 2);
-                            vMaxBonus = _bdMul(_bdMul(java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()), java.math.BigDecimal.valueOf(12)), java.math.BigDecimal.valueOf(0.20d));
-                            if (_bdAdd(java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()), vBonusAmt).compareTo(vMaxBonus) > 0) {
-                                vBonusAmt = _bdSub(vMaxBonus, java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()));
+                            vBonusAmt = _bdRound(_bdMul(_toBigDecimal(vEmp.get("salary")), vBonusRate), 2);
+                            vMaxBonus = _bdMul(_toBigDecimal(_bdMul(_toBigDecimal(vEmp.get("salary")), java.math.BigDecimal.valueOf(12))), java.math.BigDecimal.valueOf(0.20d));
+                            if (_toBigDecimal(_bdAdd(_toBigDecimal(vEmp.get("year_bonus_total")), vBonusAmt)).compareTo(vMaxBonus) > 0) {
+                                vBonusAmt = _bdSub(vMaxBonus, _toBigDecimal(vEmp.get("year_bonus_total")));
                                 _sqlRowCount = gaussCompleteExamplesMapper.insertBonusLimitLog(vEmp);
                             }
                             if (vBonusAmt.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
@@ -288,7 +288,8 @@ public class GaussCompleteExamplesService {
                     }
                 }
             } catch (Exception e2) { // EXCEPTION handlers — src: gauss_complete_examples.sql:75
-                // Rollback
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
                 // SqlStatement
                 // Commit
                 throw e2;
@@ -425,7 +426,8 @@ public class GaussCompleteExamplesService {
                 if ((vCursorResult != null)) {
                     // Close
                 }
-                // Rollback
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
                 throw e2;
             }
         } catch (RuntimeException | Error _txEx0) {
@@ -541,7 +543,8 @@ public class GaussCompleteExamplesService {
                     }
                 }
             } catch (Exception e) { // EXCEPTION handlers — src: gauss_complete_examples.sql:403
-                // Rollback
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
                 // SqlStatement
                 throw e;
             }

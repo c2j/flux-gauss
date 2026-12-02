@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144CrossblockDeclMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,15 +27,15 @@ public class Issue144CrossblockDeclService {
         }
     }
     // Source: pkg_issue144xb_helper.helper (PROCEDURE) — issue_144_crossblock_decl.sql:7-16
-    public void helper(Long pIIn, AtomicReference<String> pOOut, AtomicReference<Long> pOFlag) {
+    public void helper(Long pIIn, AtomicReference<String> pOOut, AtomicReference<BigDecimal> pOFlag) {
         pOOut.set(null);
         pOFlag.set(null);
         if (pIIn > 0) {
             pOOut.set("ok");
-            pOFlag.set(Long.valueOf(1));
+            pOFlag.set(java.math.BigDecimal.valueOf(1));
         } else {
             pOOut.set("empty");
-            pOFlag.set(Long.valueOf(0));
+            pOFlag.set(java.math.BigDecimal.ZERO);
         }
     }
 

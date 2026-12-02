@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144StmtCallOutMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +53,20 @@ public class Issue144StmtCallOutService {
         if (b == 0.0) throw new ArithmeticException("division by zero");
         return a / b;
     }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
     // Source: issue_144_stmt_call_out.helper_proc (PROCEDURE) — issue_144_stmt_call_out.sql:19-22
     public void helperProc(String pA, String pB, AtomicReference<String> pOut) {
         pOut.set(null);
@@ -59,9 +74,9 @@ public class Issue144StmtCallOutService {
     }
 
     // Source: issue_144_stmt_call_out.helper_num (PROCEDURE) — issue_144_stmt_call_out.sql:24-27
-    public void helperNum(Long pN, AtomicReference<Long> pOut) {
+    public void helperNum(Long pN, AtomicReference<BigDecimal> pOut) {
         pOut.set(null);
-        pOut.set(_toLong(_dMul(_toDouble(pN), _toDouble(2))));
+        pOut.set(_toBigDecimal(_dMul(_toDouble(pN), _toDouble(2))));
     }
 
     // Source: issue_144_stmt_call_out.prc_stmt_call_out (PROCEDURE) — issue_144_stmt_call_out.sql:29-49

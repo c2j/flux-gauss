@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.WarpdriverStressTestMapper;
 import com.example.demo.service.WarpdriverStressTestService;
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -170,7 +171,7 @@ class WarpdriverStressTestServiceTest {
     void test_spMainOrchestrator_success() {
         String pBizDate = "2024-01-01";
         String pMode = "FAST";
-        AtomicReference<java.math.BigDecimal> pTotalAmt = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pTotalAmt = new AtomicReference<>(null);
         AtomicReference<Long> pLogId = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
@@ -836,7 +837,7 @@ class WarpdriverStressTestServiceTest {
     void test_spSavepointHell_success() {
         Long pAccountId = 1L;
         java.math.BigDecimal pAmount = new java.math.BigDecimal("99.99");
-        AtomicReference<java.math.BigDecimal> pFinalBal = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pFinalBal = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("region_code", 1); _rowTmpl.put("cnt", 1); _rowTmpl.put("amt", 1); _rowTmpl.put("avg_fee", 1); _rowTmpl.put("threshold", 1); _rowTmpl.put("required_qty", 5); _rowTmpl.put("v_child_id", 1);
         when(warpdriverStressTestMapper.insertAuditTrail(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateFnDynamicExecutor(any(), any(), any())).thenReturn(1);

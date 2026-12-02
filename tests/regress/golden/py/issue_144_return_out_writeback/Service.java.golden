@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ReturnOutWritebackMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,9 +19,9 @@ public class Issue144ReturnOutWritebackService {
         this.issue144ReturnOutWritebackMapper = issue144ReturnOutWritebackMapper;
     }
     // Source: pkg_ret_callee.fnc_set (FUNCTION) — issue_144_return_out_writeback.sql:17-21
-    public Long fncSet(AtomicReference<Long> pO) {
+    public Long fncSet(AtomicReference<BigDecimal> pO) {
         pO.set(null);
-        pO.set(Long.valueOf(5));
+        pO.set(java.math.BigDecimal.valueOf(5));
         return Long.valueOf(6L);
     }
 

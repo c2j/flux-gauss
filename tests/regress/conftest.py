@@ -95,6 +95,10 @@ def _reset_global_state():
     fg._UNRESOLVED_CALLEE_POLICY = "throw-at-runtime"
     fg.NAMED_RAISE_STATS.update({"source": 0, "generated": 0})
     fg._ABORT_FAILURES.clear()
+    fg.DATE_SUB_STATS.clear()
+    fg.ROLLBACK_HANDLER_STATS.update({"source": 0, "redeemed": 0, "unredeemed": []})
+    fg.HANDLER_FOLD_STATS.clear()
+    fg.RAISE_LOST_STATS.clear()
 
     # TYPE_OVERRIDES is a config dict — save/restore
     original_overrides = dict(fg.TYPE_OVERRIDES)

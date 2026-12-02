@@ -1499,7 +1499,7 @@ class TestIssue144R1_InOutCarrier:
     def test_in_out_params_become_carriers(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
-        assert "prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum)" in svc, (
+        assert "prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<BigDecimal> pONum)" in svc, (
             f"IN OUT params must be AtomicReference carriers, got:\n{svc[:1500]}"
         )
 
@@ -1512,7 +1512,7 @@ class TestIssue144R1_InOutCarrier:
         assert "vAfter = vMsg.get();" in svc, (
             f"post-call read must observe the write-back via .get(), got:\n{svc[:1500]}"
         )
-        assert "vNum.get() > 5" in svc, (
+        assert "vNum.get().compareTo(java.math.BigDecimal.valueOf(5)) > 0" in svc, (
             f"IN OUT numeric local must be read through the carrier, got:\n{svc[:1500]}"
         )
 
@@ -1529,7 +1529,7 @@ class TestIssue144R1_ExprOutCall:
     def test_condition_call_promotes_out_local(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
-        assert "AtomicReference<Long> vOut" in svc, (
+        assert "AtomicReference<BigDecimal> vOut" in svc, (
             f"OUT local used in IF-condition call must be a carrier, got:\n{svc[:1500]}"
         )
         assert "this.bump(vOut) > 0" in svc, (
@@ -1563,7 +1563,7 @@ class TestIssue144R1_ExprOutWriteback:
         assert call_idx != -1 and wb_idx != -1 and wb_idx > call_idx, (
             f"write-back must follow the expression call, got:\n{svc[:1500]}"
         )
-        assert "AtomicReference<Long> __out_arg" in svc, (
+        assert "AtomicReference<BigDecimal> __out_arg" in svc, (
             f"temp carrier declaration must be emitted, got:\n{svc[:1500]}"
         )
         # The write-back must land BEFORE p_after reads p_seed, so the OUT
@@ -1729,8 +1729,10 @@ class TestIssue144R3_ToxUnboxConsumer:
         # R2-P5 (gh_comment 4733650526): ROUND(NULL, n) must be NULL, not 0 —
         # `_dRound` evaluates the operand once and propagates null; the OUT
         # write-back routes the nullable result through `_toLong`.
+        # #163/#2：NUMBER OUT 改 BigDecimal 载体后 .set() 收 _toBigDecimal
+        # （保留小数）；_dRound 仍 null 传播。
         assert re.search(
-            r'pOPrice\.set\(_toLong\(_dRound\(_toDouble\(pOPrice\.get\(\)\), _toDouble\(2\)\)\)\)',
+            r'pOPrice\.set\(_toBigDecimal\(_dRound\(_toDouble\(pOPrice\.get\(\)\), _toDouble\(2\)\)\)\)',
             svc,
         ), f"ROUND must propagate null via _dRound, got:\n{svc[:2000]}"
         assert "Math.round(requireNonNullElse" not in svc and "Math.round(_toDouble(" not in svc, (
@@ -1742,7 +1744,7 @@ class TestIssue144R3_ToxUnboxConsumer:
         svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
         # String→OUT-NUMBER assign: `_toLong` result is boxed Long; null must
         # propagate into the AtomicReference instead of unboxing NPE.
-        assert "pOOut.set(_toLong(pS))" in svc, (
+        assert "pOOut.set(_toBigDecimal(pS))" in svc, (
             f"OUT .set() must accept the boxed-nullable helper result, got:\n{svc[:2000]}"
         )
         assert not re.search(r'pOOut\.set\(\(\(Number\)\s*_toLong', svc), (
@@ -1833,7 +1835,7 @@ class TestIssue144R2_InOutModes:
         assert svc.count("pX.get()") >= 4, (
             f"INOUT body must read the incoming carrier value, got:\n{svc[:2000]}"
         )
-        assert "return pX.get();" in svc, (
+        assert "return _toLong(pX.get());" in svc, (
             f"INOUT read-before-write must return the updated carrier, got:\n{svc[:2000]}"
         )
 
@@ -1851,7 +1853,7 @@ class TestIssue144R2_CrossTypeOut:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
         assert re.search(
-            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(_toLong\(pSrc\.get\(\)\)\);',
+            r'AtomicReference<BigDecimal> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(_toBigDecimal\(pSrc\.get\(\)\)\);',
             svc,
         ), f"INOUT cross-type temp carrier must be seeded from pSrc.get(), got:\n{svc[:2500]}"
 
@@ -1859,7 +1861,7 @@ class TestIssue144R2_CrossTypeOut:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
         assert re.search(
-            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(\);',
+            r'AtomicReference<BigDecimal> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(\);',
             svc,
         ), f"pure OUT cross-type temp carrier must stay empty, got:\n{svc[:2500]}"
 
@@ -2410,3 +2412,74 @@ class TestIssue162UnresolvedCalleePolicy:
         result = self._run_cli(out_dir, [], config_text=cfg)
         assert result.returncode != 0
         assert "unresolved_callee_policy" in (result.stderr + result.stdout)
+
+
+class TestIssue163R5_FidelityAudit:
+    """#163/#164 pre-merge fidelity audit (PR #154 r5): five silent
+    semantic-loss fixes verified end-to-end on one fixture:
+
+    1. DATE - DATE emits day count via Math.floorDiv(..., 86400000L),
+       not a raw millisecond diff.
+    2. NUMBER OUT/INOUT params carry AtomicReference<BigDecimal> with
+       _toBigDecimal/_bdRound write-back — no _toLong truncation.
+    3. ROLLBACK inside an exception handler is redeemed as real
+       rollback semantics (setRollbackOnly / transactionManager.rollback),
+       not a bare `// Rollback` comment.
+    4. SUBSTRB routes to the byte-semantics _substrb helper.
+    5. The conversion report reconciles named-RAISE counts
+       (source == generated == on-disk) and only shows ✅ on exact match.
+    """
+
+    SQL_FILE = "issue_163_fidelity.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "Issue163Fidelity")), out_dir
+
+    def _report(self, out_dir):
+        p = Path(out_dir) / ".fluxgauss" / "reports" / "conversion-report-latest.md"
+        assert p.exists(), f"conversion report missing: {p}"
+        return p.read_text(encoding="utf-8")
+
+    def test_date_minus_date_emits_day_count(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        assert "Math.floorDiv(pEnd.getTime() - pStart.getTime(), 86400000L)" in svc, (
+            f"DATE-DATE must emit day count, got:\n{svc[:2500]}"
+        )
+
+    def test_number_out_carries_bigdecimal_no_truncation(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        assert "AtomicReference<BigDecimal> pAmt" in svc
+        assert "AtomicReference<BigDecimal> pDays" in svc
+        assert "pAmt.set(java.math.BigDecimal.valueOf(123.45d))" in svc, (
+            f"decimal literal must reach the carrier un-truncated, got:\n{svc[:2500]}"
+        )
+        assert "_toLong" not in svc.split("prcDecOut", 1)[1].split("// Source:", 1)[0], (
+            f"OUT write-back must not truncate via _toLong, got:\n{svc[:2500]}"
+        )
+
+    def test_handler_rollback_is_redeemed(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        handler = svc.split("prcRollbackHandler", 1)[1]
+        assert "setRollbackOnly()" in handler or "transactionManager.rollback(" in handler, (
+            f"handler ROLLBACK must be redeemed, got:\n{handler[:1500]}"
+        )
+        assert "// Rollback" not in handler, (
+            f"bare // Rollback comment must not remain, got:\n{handler[:1500]}"
+        )
+
+    def test_substrb_routes_to_byte_helper(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        assert "_substrb(" in svc, (
+            f"SUBSTRB must emit the byte-semantics helper, got:\n{svc[:2500]}"
+        )
+
+    def test_report_reconciles_named_raise_counts(self, tmp_path):
+        _, out_dir = self._svc(tmp_path)
+        report = self._report(out_dir)
+        assert "named_raise_rewritten" in report
+        assert "磁盘对账: **✅ 相等**" in report, (
+            f"source/generated/disk named-RAISE counts must reconcile, got:\n{report[report.find('named_raise'):report.find('named_raise')+1500]}"
+        )
+        assert "date_subtraction_days" in report
+        assert "rollback_redeemed" in report

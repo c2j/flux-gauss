@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue61OuterExceptionBraceMapper;
 import com.example.demo.service.Issue61OuterExceptionBraceService;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -29,7 +30,7 @@ class Issue61OuterExceptionBraceServiceTest {
     void test_prcGetZsPrice_success() {
         String pISecurityId = "test_pISecurityId";
         String pIMarketType = "A";
-        AtomicReference<java.math.BigDecimal> pOMarketPrice = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pOMarketPrice = new AtomicReference<>(null);
         AtomicReference<String> pOPassFlag = new AtomicReference<>(null);
         AtomicReference<String> pOSucceed = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
@@ -52,7 +53,7 @@ class Issue61OuterExceptionBraceServiceTest {
         {
             String pISecurityId = "INVALID";
             String pIMarketType = "A";
-            AtomicReference<java.math.BigDecimal> pOMarketPrice = new AtomicReference<>(null);
+            AtomicReference<BigDecimal> pOMarketPrice = new AtomicReference<>(null);
             AtomicReference<String> pOPassFlag = new AtomicReference<>(null);
             AtomicReference<String> pOSucceed = new AtomicReference<>(null);
             boolean __threw = false;
@@ -62,7 +63,7 @@ class Issue61OuterExceptionBraceServiceTest {
         {
             String pISecurityId = "00000000";
             String pIMarketType = "A";
-            AtomicReference<java.math.BigDecimal> pOMarketPrice = new AtomicReference<>(null);
+            AtomicReference<BigDecimal> pOMarketPrice = new AtomicReference<>(null);
             AtomicReference<String> pOPassFlag = new AtomicReference<>(null);
             AtomicReference<String> pOSucceed = new AtomicReference<>(null);
             boolean __threw = false;
@@ -72,7 +73,7 @@ class Issue61OuterExceptionBraceServiceTest {
         {
             String pISecurityId = null;
             String pIMarketType = "A";
-            AtomicReference<java.math.BigDecimal> pOMarketPrice = new AtomicReference<>(null);
+            AtomicReference<BigDecimal> pOMarketPrice = new AtomicReference<>(null);
             AtomicReference<String> pOPassFlag = new AtomicReference<>(null);
             AtomicReference<String> pOSucceed = new AtomicReference<>(null);
             boolean __threw = false;

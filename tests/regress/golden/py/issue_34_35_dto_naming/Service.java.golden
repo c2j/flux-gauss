@@ -75,7 +75,7 @@ public class Issue3435DtoNamingService {
     private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: pkg_issue34_order.proc_create_order (PROCEDURE) — issue_34_35_dto_naming.sql:71-114
     @Transactional
-    public void procCreateOrder(String pCustomerName, String pProductCode, Integer pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<java.math.BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {
+    public void procCreateOrder(String pCustomerName, String pProductCode, Integer pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {
         String vOrderId = null;
         java.math.BigDecimal vAmount = java.math.BigDecimal.ZERO;
         int _sqlRowCount = 0;
@@ -92,18 +92,18 @@ public class Issue3435DtoNamingService {
             pStatusMsg.set("Order created successfully");
         } catch (Exception e) { // EXCEPTION handlers — src: issue_34_35_dto_naming.sql:71
             pStatusMsg.set("Error: " + e.getMessage());
-            // Rollback
+            try { org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (org.springframework.transaction.NoTransactionException e2) { /* no active transaction */ }
         }
     }
 
     // Source: pkg_issue34_order.proc_query_order_stats (PROCEDURE) — issue_34_35_dto_naming.sql:117-143
-    public void procQueryOrderStats(String pStatus, java.math.BigDecimal pMinAmount, AtomicReference<Integer> pOrderCount, AtomicReference<java.math.BigDecimal> pTotalRevenue, AtomicReference<java.math.BigDecimal> pAvgAmount) {
+    public void procQueryOrderStats(String pStatus, java.math.BigDecimal pMinAmount, AtomicReference<Integer> pOrderCount, AtomicReference<BigDecimal> pTotalRevenue, AtomicReference<BigDecimal> pAvgAmount) {
         pOrderCount.set(null);
         pTotalRevenue.set(null);
         pAvgAmount.set(null);
         pOrderCount.set(_toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount(pStatus, pMinAmount)));
-        pTotalRevenue.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderSumTotalAmount(pStatus, pMinAmount)));
-        pAvgAmount.set(_toBigDecimal(issue3435DtoNamingMapper.selectTIssue34OrderAvgTotalAmount(pStatus, pMinAmount)));
+        pTotalRevenue.set(((java.math.BigDecimal) issue3435DtoNamingMapper.selectTIssue34OrderSumTotalAmount(pStatus, pMinAmount)));
+        pAvgAmount.set(((java.math.BigDecimal) issue3435DtoNamingMapper.selectTIssue34OrderAvgTotalAmount(pStatus, pMinAmount)));
     }
 
     // Source: pkg_issue34_order.proc_update_order (PROCEDURE) — issue_34_35_dto_naming.sql:146-175

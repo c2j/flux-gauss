@@ -530,6 +530,15 @@ RAISE_RETHROW_STATS: dict = {"source": 0, "generated": 0}
 # #162 r4c：命名 `RAISE <cond>;`/`RAISE ex;` → BusinessException(condname)
 # 重写计数（PRAGMA EXCEPTION_INIT 绑定的错误码在 Java 侧无对应物，报告注明）。
 NAMED_RAISE_STATS: dict = {"source": 0, "generated": 0}
+# #163/#1：DATE/TIMESTAMP − DATE/TIMESTAMP → 天数差（PL/pgSQL 语义），
+# 记录所有按天数语义改写的减法站点 [(proc_name, source_file)]。
+DATE_SUB_STATS: list = []
+# #163/#3：handler 内 ROLLBACK 兑现统计 {"source":N,"redeemed":N,"unredeemed":[..]}
+ROLLBACK_HANDLER_STATS: dict = {"source": 0, "redeemed": 0, "unredeemed": []}
+# #164/#5：多 WHEN 折叠进单一 catch 的语义降级记录
+# [(proc, file, when_cond, has_raise)]；RAISE_LOST_STATS 为被吞的 RAISE 站点。
+HANDLER_FOLD_STATS: list = []
+RAISE_LOST_STATS: list = []
 # #161/#159：transaction_mode=segment（默认，COMMIT 边界→TransactionTemplate
 # 分段事务）| single（退化：全部 COMMIT 合并为方法级单事务，报告显式声明）。
 _TRANSACTION_MODE = "segment"
@@ -1160,6 +1169,7 @@ _JAVA_TO_JDBC = {
     "Double": "DOUBLE",
     "Float": "REAL",
     "java.math.BigDecimal": "NUMERIC",
+    "BigDecimal": "NUMERIC",
     "java.sql.Timestamp": "TIMESTAMP",
     "java.sql.Date": "DATE",
     "java.sql.Time": "TIME",
@@ -1177,7 +1187,12 @@ def _carrier_inner_java_type(java_type: str) -> str:
     "could not determine data type of parameter $N" (R3: null propagation
     from `_toX` helpers made these params actually nullable)."""
     m = re.match(r'^AtomicReference<(.+)>$', (java_type or "").strip())
-    return m.group(1) if m else (java_type or "")
+    inner = m.group(1) if m else (java_type or "")
+    # #163/#2：carrier 内层裸名 `BigDecimal` 归一化为全限定名，
+    # 保证 mapper javaType=/jdbcType= 提示与 _JAVA_TO_JDBC 查找一致。
+    if inner == "BigDecimal":
+        return "java.math.BigDecimal"
+    return inner
 
 
 def java_type_to_jdbc(java_type: str) -> Optional[str]:
@@ -2597,6 +2612,14 @@ def extract_parameters(params_list: list) -> list:
             else:
                 sql_type = "varchar"
         java_type = sql_type_to_java(sql_type)
+        # #163/#2：NUMBER/NUMBER(p,s) 的 OUT/INOUT 参数按源声明映射为
+        # BigDecimal（PL/pgSQL NUMBER 含小数；Long 会截断小数部分）。
+        # scale 由调用点从 sql_type 的 (p,s) 声明解析，HALF_UP 舍入。
+        _nmode = _normalize_param_mode(mode)
+        if (_nmode and _nmode.upper() in ("OUT", "INOUT")
+                and isinstance(sql_type, str)
+                and re.match(r'^\s*(number|numeric|decimal)\b', sql_type, re.IGNORECASE)):
+            java_type = "BigDecimal"
         default_value = p.get("default_value")
         if default_value and default_value.lower() == "null":
             java_type = _box_primitive(java_type)
@@ -2604,7 +2627,7 @@ def extract_parameters(params_list: list) -> list:
             name=name,
             java_type=java_type,
             sql_type=sql_type,
-            mode=_normalize_param_mode(mode),
+            mode=_nmode,
             default_value=p.get("default_value"),
         ))
     # Deduplicate parameter names: PG catalog-style signatures reuse the type
@@ -3381,7 +3404,7 @@ def _promote_out_local_vars(proc: ProcedureInfo, all_packages: dict):
                     return _todo_stub_typed(rhs, inner)
                 if inner in _r and ("new " in _r or ".valueOf(" in _r or _r.endswith(f'"{_r.strip(chr(34))}"')):
                     pass  # 已是同型表达式时仍走一次幂等强转也无妨
-                return _coerce_type(rhs, "Object", inner)
+                return (f"_toBigDecimal({rhs})" if ("BigDecimal" in str(inner) and "BigDecimal" not in rhs and "_toBigDecimal(" not in rhs) else _coerce_type(rhs, "Object", inner))
 
             patched = []
             for line in proc.java_logic_lines:
@@ -3941,8 +3964,8 @@ def _fix_call_arg_carriers(line: str, var_java: str, proc: ProcedureInfo,
                         m.start(),
                         [f"java.util.concurrent.atomic.AtomicReference<{target_inner}> {tmp} = "
                          f"new java.util.concurrent.atomic.AtomicReference<>("
-                         f"{_coerce_type(f'{var_java}.get()', carrier_inner, target_inner)});"],
-                        [f"{var_java}.set({_coerce_type(f'{tmp}.get()', target_inner, carrier_inner)});"],
+                         f"{_coerce_carrier_value(f'{var_java}.get()', carrier_inner, target_inner)});"],
+                        [f"{var_java}.set({_coerce_carrier_value(f'{tmp}.get()', target_inner, carrier_inner)});"],
                     ))
                     args[idx] = tmp
                     changed = True
@@ -3985,7 +4008,7 @@ def _wrap_ar_local_assign(line: str, var_java: str, ar_type: str) -> str:
             return rhs
         if "TODO: implement" in rhs:
             return _todo_stub_typed(rhs, inner)
-        return _coerce_type(rhs, "Object", inner)
+        return (f"_toBigDecimal({rhs})" if ("BigDecimal" in str(inner) and "BigDecimal" not in rhs and "_toBigDecimal(" not in rhs) else _coerce_type(rhs, "Object", inner))
 
     m_assign = re.match(rf'^(\s*){re.escape(var_java)} = (.*);\s*$', line)
     m_cond = None
@@ -4513,6 +4536,26 @@ def _patch_promoted_var_reads(line: str, var_java: str, string_inner: bool = Fal
 
         line = re.sub(rf'(?<![\w.)]){re.escape(_vget)}\s*([*/+\-])', _wrap_pre, line)
         line = re.sub(rf'([*/+\-])\s*{re.escape(_vget)}', _wrap_post, line)
+    # #163/#2：BigDecimal carrier 的 `.get()` 参与数值比较时，裸 `>`/`<`
+    # 不合法（BigDecimal 无算符重载）—— 改写为 compareTo 形式。
+    if _promoted_inner is not None and "BigDecimal" in str(_promoted_inner):
+        _vget = f"{var_java}.get()"
+        _CMP = {">": ">", "<": "<", ">=": ">=", "<=": "<=",
+                "==": "==", "!=": "!="}
+        _FLIP = {">": "<", "<": ">", ">=": "<=", "<=": ">=",
+                 "==": "==", "!=": "!="}
+        def _bd_cmp_left(m):
+            return (f"{_vget}.compareTo(java.math.BigDecimal.valueOf({m.group(2)}))"
+                    f" {_CMP[m.group(1)]} 0")
+        def _bd_cmp_right(m):
+            return (f"java.math.BigDecimal.valueOf({m.group(1)}).compareTo({_vget})"
+                    f" {_FLIP[m.group(2)]} 0")
+        line = re.sub(
+            rf'(?<![\w.]){re.escape(_vget)}\s*(>=|<=|==|!=|>|<)\s*(-?\d+(?:\.\d+)?)',
+            _bd_cmp_left, line)
+        line = re.sub(
+            rf'(?<![\w.])(-?\d+(?:\.\d+)?)\s*(>=|<=|==|!=|>|<)\s*{re.escape(_vget)}(?![\w.])',
+            _bd_cmp_right, line)
     # R2-P5: `_bd*` helper 実引数は BigDecimal 必須 —— carrier 内層が
     # BigDecimal 以外（Long 等、宣言型の推論と昇格内層がずれる場合を含む）
     # のとき `_toBigDecimal` で null 伝播変換する。内層型はここで確定済み。
@@ -7272,6 +7315,30 @@ def _process_return(return_data: dict, proc: ProcedureInfo, all_packages: dict =
             if (_needs_coercion(_et, ret_java)
                     or _nullable_helper_result(java_expr) is not None):
                 java_expr = _coerce_type(java_expr, _et, ret_java)
+            # #163/#2：AtomicReference<BigDecimal> carrier 的 `.get()` 返回
+            # BigDecimal，return 到 Long/Integer 函数需显式 `_toX` 收窄
+            # （_infer_expr_type 对 .get() 只报 Object，_needs_coercion 漏检）。
+            _m_ret_get = re.fullmatch(r'(\w+)\.get\(\)', java_expr.strip())
+            if _m_ret_get and ret_java in ("Long", "long", "Integer", "int"):
+                _carrier_is_bd = False
+                for _pp in proc.parameters:
+                    if _pp.java_name == _m_ret_get.group(1):
+                        # OUT 形参签名为 AtomicReference<java_type>
+                        _carrier_is_bd = bool(_pp.is_out and "BigDecimal" in str(_pp.java_type))
+                        break
+                if not _carrier_is_bd:
+                    _carrier_t = proc.local_vars.get(_m_ret_get.group(1))
+                    if _carrier_t is None:
+                        for _lk, _lv in proc.local_vars.items():
+                            if snake_to_camel(_lk) == _m_ret_get.group(1):
+                                _carrier_t = _lv
+                                break
+                    _carrier_is_bd = bool(
+                        _carrier_t and "BigDecimal" in str(_carrier_t)
+                        and ("AtomicReference<" in str(_carrier_t) or _carrier_t == "BigDecimal"))
+                if _carrier_is_bd:
+                    java_expr = (f"_toLong({java_expr})" if ret_java in ("Long", "long")
+                                 else f"_toInteger({java_expr})")
         proc.java_logic_lines.append(f"return {java_expr};")
     elif getattr(proc, '_setof_accumulate', False):
         proc.java_logic_lines.append("return _returnRows;")
@@ -7474,6 +7541,19 @@ def _emit_dml_with_rowcount(proc: ProcedureInfo, mapper_expr: str, indent: str =
     proc.java_logic_lines.append(f'{indent}_sqlRowCount = {mapper_expr};')
 
 
+def _out_param_declared_scale(proc: ProcedureInfo, target_java: str):
+    """#163/#2：OUT 参数声明的 NUMBER(p,s)/NUMBER(p) scale；无标度声明 → None。"""
+    for _p in getattr(proc, "parameters", []) or []:
+        if _p.is_out and _p.java_name == target_java:
+            _st = str(_p.sql_type or "")
+            _m = re.search(r'\(\s*\d+\s*,\s*(\d+)\s*\)', _st)
+            if _m:
+                return int(_m.group(1))
+            if re.search(r'\(\s*\d+\s*\)', _st):
+                return 0
+    return None
+
+
 def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
     out_param_names = {snake_to_camel(p.name) for p in proc.parameters if p.is_out}
     # REFCURSOR OUT params are dropped from the signature; writes land on the
@@ -7612,8 +7692,16 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
                 expr = f"java.math.BigDecimal.valueOf({expr})"
             elif "mapper." in expr:
                 expr = f"((java.math.BigDecimal) {_paren_cast_operand(expr)})"
-            elif not _is_string_expr(expr):
+            elif _is_string_expr(expr):
+                # #163/#2：BigDecimal OUT 收字符串源 → `_toBigDecimal` 受控转换
                 expr = f"_toBigDecimal({expr})"
+            else:
+                expr = f"_toBigDecimal({expr})"
+            # #163/#2：NUMBER(p,s) OUT 按声明 scale HALF_UP 舍入；
+            # `_bdRound` null 透传，无标度 NUMBER 不包装。
+            _osc = _out_param_declared_scale(proc, target)
+            if _osc is not None and expr.strip() != "null":
+                expr = f"_bdRound({expr}, {_osc})"
         proc.java_logic_lines.append(f"{target}.set({expr});")
     else:
         if target_var_type and target_var_type.startswith("AtomicReference<"):
@@ -7622,6 +7710,16 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
                 expr = _todo_stub_typed(expr, _ar_inner_t)
             elif _inner_type_is_string(_ar_inner_t) and not expr.strip().startswith('"') and expr.strip() != "null":
                 expr = f"String.valueOf({expr})"
+            elif expr.strip() != "null":
+                # #163/#2：carrier 内层类型可能与 RHS 推断类型不同
+                # （NUMBER OUT → BigDecimal 后 `new AtomicReference<>(Long…)`
+                #  推断失败）—— BigDecimal 内层显式 `_toBigDecimal`，
+                # 其余走 _coerce_type（与 _wrap_rhs 同口径）。
+                if "BigDecimal" in str(_ar_inner_t) and "BigDecimal" not in expr \
+                        and "_toBigDecimal(" not in expr:
+                    expr = f"_toBigDecimal({expr})"
+                else:
+                    expr = _coerce_type(expr, "Object", _ar_inner_t)
             proc.java_logic_lines.append(f"{target} = new java.util.concurrent.atomic.AtomicReference<>({expr});")
             return
         if target_var_type == "String" and expr.strip().startswith("(Object) "):
@@ -8911,7 +9009,7 @@ def _apply_using_args_to_sql(sql_text: str, using_arg_names: list, proc: Procedu
         for p in proc.parameters:
             if p.name.lower() == arg_name.lower():
                 jdbc = sql_type_to_jdbc(p.sql_type)
-                java = p.java_type
+                java = _carrier_inner_java_type(p.java_type)
                 break
         if not jdbc and arg_name in proc.local_vars:
             java = _carrier_inner_java_type(proc.local_vars[arg_name])
@@ -10545,11 +10643,16 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                         elif "BigDecimal" in expr:
                             pass
                         elif _is_numeric_literal_expr(expr):
-                            pass
+                            expr = f"java.math.BigDecimal.valueOf({expr})"
                         elif "mapper." in expr:
                             expr = f"((java.math.BigDecimal) {_paren_cast_operand(expr)})"
-                        elif not _is_string_expr(expr):
+                        elif _is_string_expr(expr):
                             expr = f"_toBigDecimal({expr})"
+                        else:
+                            expr = f"_toBigDecimal({expr})"
+                        _osc = _out_param_declared_scale(proc, target)
+                        if _osc is not None and expr.strip() != "null":
+                            expr = f"_bdRound({expr}, {_osc})"
                     _lines.append(f"{indent}{target}.set({expr});")
                 else:
                     if target.startswith("__MAP_PUT__"):
@@ -10650,6 +10753,12 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                 del proc.java_logic_lines[_pc_mark:]
             elif sk == "Return":
                 _lines.append(f"{indent}return;")
+            elif sk == "Rollback":
+                # #163/#3：handler 内 ROLLBACK 不能落成注释 —— 发标记，
+                # 由段脚手架后处理兑现为真实 transactionManager.rollback
+                # + _txErr 置位（阻止 finally commit）。
+                ROLLBACK_HANDLER_STATS["source"] += 1
+                _lines.append(f"{indent}__TXN_HANDLER_ROLLBACK__")
             elif sk == "ProcedureCall":
                 if all_packages:
                     # #144 batch5g：委托给 _process_procedure_call —— handler
@@ -10761,13 +10870,46 @@ def _wrap_try_catch(body_lines: list, handlers: list, proc: ProcedureInfo, all_p
         result = ["try {"]
         result.extend(f"    {line}" for line in body_lines)
         result.append(f"}} catch (Exception {_next_catch_var(proc)}) {{ // EXCEPTION handlers — src: {proc.source_file}:{proc.source_start_line}")
+        # #164/#5：多 WHEN 折叠进单一 catch 时语义对齐检查 ——
+        # 不同 WHEN 体被顺序拼接，前序 handler 的 return/throw 会让
+        # 后续 handler（含 RAISE 重抛）成为不可达代码被剪除，
+        # OTHERS 语义静默丢失。记录折叠事件；被吞的 RAISE 落显式
+        # [RAISE-LOST] 标记并计入报告分级。
+        _fold_sigs = []
+        _prev_terminal = False
         for handler in other_handlers:
             stmts = handler.get("statements", [])
+            _sig = tuple(sorted(
+                (next(iter(s.keys())), str(s)[:100])
+                for s in _iter_statements(stmts)))
+            conds = handler.get("conditions", [])
+            cond_name = " ".join(conds) if conds else "EXCEPTION"
+            _has_raise = any(
+                next(iter(s.keys())) == "Raise"
+                for s in _iter_statements(stmts))
+            if _fold_sigs and _sig != _fold_sigs[0]:
+                HANDLER_FOLD_STATS.append((
+                    proc.name, getattr(proc, "source_file", "") or "",
+                    cond_name, _has_raise))
+            _fold_sigs.append(_sig)
             h_lines = _wrap_handler_stmts(
                 stmts, proc, all_packages,
                 out_java_names, out_string_names, out_long_names, out_bigdecimal_names,
                 indent="    ", in_catch=True)
+            if _prev_terminal and _has_raise:
+                RAISE_LOST_STATS.append((
+                    proc.name, getattr(proc, "source_file", "") or "",
+                    cond_name))
+                result.append(f"    // [RAISE-LOST] WHEN {cond_name}: RAISE; —— "
+                              "多 WHEN 折叠进单一 catch，重抛被前序 handler 的 "
+                              "return/throw 使为不可达，语义降级（详见报告）")
+                _prev_terminal = False
+                continue
             result.extend(h_lines)
+            _last_code = next(
+                (l.strip() for l in reversed(h_lines)
+                 if l.strip() and not l.strip().startswith("//")), "")
+            _prev_terminal = _last_code.startswith(("return", "throw"))
         result.append("}")
         if proc.is_function and not _has_top_return(body_lines):
             result.append("        return null;")
@@ -11170,7 +11312,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                         for p in proc.parameters:
                             if p.name.lower() == arg_name.lower():
                                 jdbc = sql_type_to_jdbc(p.sql_type)
-                                java = p.java_type
+                                java = _carrier_inner_java_type(p.java_type)
                                 break
                         if not jdbc and arg_name in proc.local_vars:
                             java = _carrier_inner_java_type(proc.local_vars[arg_name])
@@ -11202,7 +11344,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                         for p in proc.parameters:
                             if p.name.lower() == arg_name.lower():
                                 jdbc = sql_type_to_jdbc(p.sql_type)
-                                java = p.java_type
+                                java = _carrier_inner_java_type(p.java_type)
                                 break
                         if not jdbc and arg_name in proc.local_vars:
                             java = _carrier_inner_java_type(proc.local_vars[arg_name])
@@ -11332,7 +11474,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                             for p in proc.parameters:
                                 if p.name.lower() == arg_name.lower():
                                     jdbc = sql_type_to_jdbc(p.sql_type)
-                                    java = p.java_type
+                                    java = _carrier_inner_java_type(p.java_type)
                                     break
                             if not jdbc and arg_name in proc.local_vars:
                                 java = _carrier_inner_java_type(proc.local_vars[arg_name])
@@ -11479,7 +11621,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     for p in proc.parameters:
                         if p.name.lower() == arg_name.lower():
                             jdbc = sql_type_to_jdbc(p.sql_type)
-                            java = p.java_type
+                            java = _carrier_inner_java_type(p.java_type)
                             break
                     if not jdbc and arg_name in proc.local_vars:
                         java = _carrier_inner_java_type(proc.local_vars[arg_name])
@@ -12865,6 +13007,30 @@ def _sf_substr(val, proc, _expr_to_java_fn):
     return f"{s_expr}"
 
 
+def _sf_substrb(val, proc, _expr_to_java_fn):
+    """#163/#4：SUBSTRB —— 字节语义（1-based 字节位置/长度），UTF-8 编码
+    下按字节切片；与字符版 _substr 区分。SQL 语句内 substrb 不经过此路径，
+    仍由 DB 求值。"""
+    args = val.get("args", [])
+    args_java = [_expr_to_java_fn(a, proc) for a in args]
+    s = args_java[0] if len(args_java) > 0 else '""'
+    s_expr = s if (s.startswith('"') or s.startswith("'")) else f"String.valueOf({s})"
+    needs_parens = any(op in s_expr for op in (" + ", " - ", " * ", " / "))
+    if needs_parens:
+        s_expr = f"({s_expr})"
+    if len(args_java) >= 3:
+        start = args_java[1]
+        length = args_java[2]
+        start_int = _to_int_cast(start, proc) if _might_be_long(start, proc) else f"({start})"
+        length_int = _to_int_cast(length, proc) if _might_be_long(length, proc) else f"({length})"
+        return f"_substrb({s_expr}, {start_int}, {length_int})"
+    elif len(args_java) == 2:
+        start = args_java[1]
+        start_int = _to_int_cast(start, proc) if _might_be_long(start, proc) else f"({start})"
+        return f"_substrb({s_expr}, {start_int})"
+    return f"{s_expr}"
+
+
 def _might_be_long(expr: str, proc) -> bool:
     if not proc:
         return False
@@ -13117,6 +13283,7 @@ def _sf_xmlconcat(val, proc, _expr_to_java_fn):
 SPECIAL_FUNCTION_MAP = {
     "substr": _sf_substr,
     "substring": _sf_substr,
+    "substrb": _sf_substrb,
     "overlay": _sf_overlay,
     "position": _sf_position,
     "extract": _sf_extract,
@@ -15036,7 +15203,10 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 _left_is_primitive = False
                 _right_is_primitive = False
                 if ".get(" in left and "BigDecimal" in left_type and not _is_primitive_producing(left):
-                    left = f"java.math.BigDecimal.valueOf(((Number) ({left} != null ? {left} : 0L)).longValue())"
+                    # #163/#2：`.get()` 的推断型已是 BigDecimal（carrier 内层
+                    # 或 BD map 值）—— valueOf(longValue) 会截断小数，
+                    # 一律经 _toBigDecimal null 传播透传。
+                    left = f"_toBigDecimal({left})"
                 elif ".get(" in left and left_type == "Integer" and not _is_primitive_producing(left):
                     left = f"((Number) ({left} != null ? {left} : 0)).intValue()"
                     _left_is_primitive = True
@@ -15053,7 +15223,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         left = f"((Number) ({left} != null ? {left} : 0)).intValue()"
                         _left_is_primitive = True
                 if ".get(" in right and "BigDecimal" in right_type and not _is_primitive_producing(right):
-                    right = f"java.math.BigDecimal.valueOf(((Number) ({right} != null ? {right} : 0L)).longValue())"
+                    right = f"_toBigDecimal({right})"
                 elif ".get(" in right and right_type == "Integer" and not _is_primitive_producing(right):
                     right = f"((Number) ({right} != null ? {right} : 0)).intValue()"
                     _right_is_primitive = True
@@ -15445,7 +15615,13 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
             if op == "-" and _is_ts_left and _is_ts_right:
                 if _left_is_extract or _right_is_extract:
                     return f"({left} - {right})"
-                return f"({left}.getTime() - {right}.getTime())"
+                # #163/#1：PL/pgSQL DATE−DATE = 天数（整数），非毫秒差；
+                # floorDiv 保证负差向下取整（-1.5 天 → -2，与 DB date diff
+                # 截断语义一致）。
+                if proc is not None:
+                    DATE_SUB_STATS.append((proc.proc_name, proc.source_file or ""))
+                return (f"Math.floorDiv({left}.getTime() - {right}.getTime(), "
+                        f"86400000L)")
             if op == "-" and _is_ts_left and _is_dur_right:
                 return f"new java.sql.Timestamp({left}.getTime() - {right})"
             if op == "-" and _is_dur_left and _is_ts_right:
@@ -19085,7 +19261,7 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
 
     for p in params:
         jdbc = sql_type_to_jdbc(p.sql_type)
-        java = p.java_type
+        java = _carrier_inner_java_type(p.java_type)
         if jdbc and java:
             placeholder = f'#{{{p.java_name}, jdbcType={jdbc}, javaType={java}}}'
         else:
@@ -19245,6 +19421,10 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         all_imports.add("import java.util.Map;")
     if re.search(r'\bList<', _all_method_text):
         all_imports.add("import java.util.List;")
+    # #163/#2：NUMBER OUT → AtomicReference<BigDecimal> 载体及方法体内
+    # 裸 BigDecimal 引用需要 import —— 以发射文本为准兜底。
+    if re.search(r'(?<![\w.])BigDecimal\b', _all_method_text):
+        all_imports.add("import java.math.BigDecimal;")
 
     _needs_txmanager = any(getattr(p, "_txn_segmented", False) for p in pkg.procedures)
     if _needs_txmanager:
@@ -19428,6 +19608,25 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        int end = Math.min(str.length(), start + l);")
         lines.append("        if (start > end) start = end;")
         lines.append("        return str.substring(start, end);")
+        lines.append("    }")
+    if "_substrb(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _substrb(String str, Object pos) {")
+        lines.append("        return _substrb(str, pos, Integer.MAX_VALUE);")
+        lines.append("    }")
+        lines.append("")
+        lines.append("    private static String _substrb(String str, Object pos, Object len) {")
+        lines.append("        // #163/#4：SUBSTRB 字节语义 —— UTF-8 字节切片，")
+        lines.append("        // 1-based 字节位置；切片可能截断多字节字符（与 DB 编码相关）。")
+        lines.append("        if (str == null) return null;")
+        lines.append("        if (str.isEmpty()) return \"\";")
+        lines.append("        byte[] _b = str.getBytes(java.nio.charset.StandardCharsets.UTF_8);")
+        lines.append("        int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));")
+        lines.append("        int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));")
+        lines.append("        int start = Math.max(0, p - 1);")
+        lines.append("        int end = Math.min(_b.length, start + Math.max(0, l));")
+        lines.append("        if (start > end) start = end;")
+        lines.append("        return new String(java.util.Arrays.copyOfRange(_b, start, end), java.nio.charset.StandardCharsets.UTF_8);")
         lines.append("    }")
     if "_xmlConcat(" in all_body_text:
         lines.append("")
@@ -21491,6 +21690,13 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
                             elif (_inner_t and _inner_t not in ("String", "Object")
                                   and re.fullmatch(r'-?\d+(\.\d+)?[fFdD]?', inner)):
                                 inner = _typed_numeric_literal(inner, _inner_t)
+                            elif (_inner_t and "BigDecimal" in _inner_t
+                                  and "BigDecimal" not in inner
+                                  and "_toBigDecimal(" not in inner):
+                                # #163/#2：BigDecimal carrier 默认值
+                                # （Long.valueOf(0)/数值字面量等）必须经
+                                # _toBigDecimal，否则菱形推断 Long≠BigDecimal。
+                                inner = f"_toBigDecimal({inner})"
                             elif (_inner_t and inner != _default_for_type(_inner_t)
                                   and not re.fullmatch(r'-?\d+(\.\d+)?[fFdDlL]?', inner)):
                                 _src_guess = ("java.math.BigDecimal" if "BigDecimal" in inner
@@ -21994,8 +22200,39 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
     # #161/#159：transaction_mode=segment —— COMMIT/ROLLBACK 标记切成
     # PlatformTransactionManager 分段事务（在编译检查前应用，使脚手架
     # 也参与花括号/可达性校验）。
+    _segmented = False
     if _TRANSACTION_MODE == "segment":
         body_lines, _segmented = _segment_transactions(proc, body_lines)
+
+    # #163/#3：兑现 handler 内 ROLLBACK 标记。
+    #  - 分段事务：handler 位于最外层 _txSt0 try 内 → 真实
+    #    transactionManager.rollback(_txSt0) + _txErr0=true 阻断 finally commit。
+    #  - 非分段（single/无 COMMIT/autonomous）：setRollbackOnly 标记当前事务
+    #    回滚（@Transactional 边界兑现）；autonomous 语义下 handler 吞异常
+    #    无法回滚 → 显式注释 + unredeemed 计数。
+    if any("__TXN_HANDLER_ROLLBACK__" in l for l in body_lines):
+        _rb_lines = []
+        for _l in body_lines:
+            if "__TXN_HANDLER_ROLLBACK__" not in _l:
+                _rb_lines.append(_l)
+                continue
+            _ind = _l[:len(_l) - len(_l.lstrip())]
+            if _segmented and not proc.is_autonomous:
+                _rb_lines.append(_ind + "transactionManager.rollback(_txSt0);")
+                _rb_lines.append(_ind + "_txErr0 = true;")
+                ROLLBACK_HANDLER_STATS["redeemed"] += 1
+            elif proc.is_autonomous:
+                _rb_lines.append(_ind + "// ROLLBACK; —— autonomous (REQUIRES_NEW) 事务在 handler 吞异常后仍提交，回滚无法兑现")
+                ROLLBACK_HANDLER_STATS["unredeemed"].append(
+                    (proc.name, getattr(proc, "source_file", "") or ""))
+            else:
+                _cv = _next_catch_var(proc)
+                # 全限定名内联 —— proc.imports 在方法体生成后才汇总，
+                # 此处 add 已太晚（实测缺 import 编译失败）。
+                _rb_lines.append(_ind + "try { org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } "
+                                 f"catch (org.springframework.transaction.NoTransactionException {_cv}) {{ /* no active transaction */ }}")
+                ROLLBACK_HANDLER_STATS["redeemed"] += 1
+        body_lines = _rb_lines
 
     has_complex_issues, _failed_checks = _has_compilation_issues(body_lines, out_params, proc)
 
@@ -22155,7 +22392,27 @@ def _has_compilation_issues(body_lines: list, out_params: list, proc: ProcedureI
                 failed.append(f"未声明的包状态变量 '{var_name}' 调用了 .put()")
                 break
 
-    if re.search(r'\w+\s*=\s*\d+\.\d+d\b', all_text) and 'BigDecimal' in all_text and 'BigDecimal.valueOf' not in all_text:
+    # #163/#2：double 字面量赋值只在目标确为 BigDecimal 时才是类型错误 ——
+    # NUMBER OUT 改 BigDecimal 后签名含 BigDecimal，但 `vD = 1.5d` 这类
+    # Double 局部赋值是合法 Java，旧启发式（全文含 BigDecimal 即报）误伤。
+    _bd_names = set()
+    for _p in (proc.parameters if proc else []):
+        if "BigDecimal" in str(_p.java_type):
+            _bd_names.add(_p.java_name)
+    for _vn, _vt in (proc.local_vars or {}).items() if proc else []:
+        if "BigDecimal" in str(_vt):
+            _bd_names.add(snake_to_camel(_vn))
+    _bd_hit = False
+    for _m in re.finditer(r'\b(\w+)\s*=\s*\d+\.\d+d\b', all_text):
+        if _m.group(1) in _bd_names:
+            _bd_hit = True
+            break
+    if not _bd_hit:
+        for _m in re.finditer(r'\b(\w+)\.set\(\s*\d+\.\d+d\b', all_text):
+            if _m.group(1) in _bd_names:
+                _bd_hit = True
+                break
+    if _bd_hit and 'BigDecimal.valueOf' not in all_text:
         failed.append("BigDecimal 变量被赋值了 double 字面量 (类型不匹配)")
 
     # Stub procedures with local AtomicReference passed to OUT param target
@@ -22330,6 +22587,14 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
     needs_atomic_ref = any(p.is_out for proc in pkg.procedures for p in proc.parameters)
     if needs_atomic_ref:
         imports.add("import java.util.concurrent.atomic.AtomicReference;")
+    # #163/#2：NUMBER OUT → BigDecimal carrier，测试文件需 BigDecimal import；
+    # 方法体内裸 `BigDecimal` 引用（AtomicReference<BigDecimal> 局部提升变量、
+    # __out_arg 临时载体、跨包调用方 seed）同样需要 —— 以发射文本为准兜底。
+    if any("BigDecimal" in str(p.java_type)
+           for proc in pkg.procedures for p in proc.parameters) or any(
+            re.search(r'(?<![\w.])BigDecimal\b', ln)
+            for proc in pkg.procedures for ln in (proc.java_logic_lines or [])):
+        imports.add("import java.math.BigDecimal;")
     needs_map = any("Map<String, Object>" in p.java_type for proc in pkg.procedures for p in proc.parameters)
     if needs_map:
         imports.add("import java.util.Map;")
@@ -22367,6 +22632,11 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
         )
     # #152 B：绿灯口径计数（mock 单测）
     _greenlight_account(test_methods, "mock")
+
+    # #163/#2：测试方法体内裸 `BigDecimal`（AtomicReference<BigDecimal>
+    # 载体声明/断言）需要 import —— 以发射文本为准兜底。
+    if any(re.search(r'(?<![\w.])BigDecimal\b', tm) for tm in test_methods):
+        imports.add("import java.math.BigDecimal;")
 
     lines = []
     lines.append(f"package {jp}.service;")
@@ -26467,6 +26737,11 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
     needs_atomic_ref = any(p.is_out for proc in pkg.procedures for p in proc.parameters)
     if needs_atomic_ref:
         imports.add("import java.util.concurrent.atomic.AtomicReference;")
+    if any("BigDecimal" in str(p.java_type)
+           for proc in pkg.procedures for p in proc.parameters) or any(
+            re.search(r'(?<![\w.])BigDecimal\b', ln)
+            for proc in pkg.procedures for ln in (proc.java_logic_lines or [])):
+        imports.add("import java.math.BigDecimal;")
     has_stubs = any((proc.name, len(proc.parameters)) in STUB_PROCEDURES for proc in pkg.procedures)
     has_recursive = False
     for proc in pkg.procedures:
@@ -26849,6 +27124,11 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         )
     # #152 B：绿灯口径计数（itest）
     _greenlight_account(test_methods, "itest")
+
+    # #163/#2：itest 方法体内裸 `BigDecimal`（AtomicReference<BigDecimal>
+    # 实参声明/断言）需要 import —— 以发射文本为准兜底。
+    if any(re.search(r'(?<![\w.])BigDecimal\b', tm) for tm in test_methods):
+        imports.add("import java.math.BigDecimal;")
 
     lines = []
     lines.append(f"package {jp}.itest;")
@@ -27514,6 +27794,28 @@ def _render_report_markdown(report: ConversionReport) -> str:
         lines.append(f"- 生成 rethrow 数: **{_rg}**（{_ok}）")
         lines.append("")
 
+    # ── #164/#5：磁盘对账 —— 扫描生成 Service 中 `BusinessException("NAME")`
+    # 字面量（命名 RAISE 重写产物）与 `throw eN;`（裸重抛），与源/发射计数
+    # 双向核对；✅ 仅当三方计数完全一致（exact match），否则 ❌ 并列差值。
+    _disk_named = 0
+    _disk_bare = 0
+    if (NAMED_RAISE_STATS["source"] or NAMED_RAISE_STATS["generated"]
+            or RAISE_RETHROW_STATS["source"] or RAISE_RETHROW_STATS["generated"]):
+        _svc_root = os.path.join(getattr(report, "output_dir", "") or ".",
+                                 "src", "main", "java")
+        for _dp, _dn, _fn in os.walk(_svc_root):
+            for _f in _fn:
+                if _f.endswith("Service.java"):
+                    try:
+                        _t = open(os.path.join(_dp, _f), encoding="utf-8").read()
+                    except OSError:
+                        continue
+                    _disk_named += len(re.findall(
+                        r'throw new BusinessException\("([A-Za-z_][\w.]*)"\)', _t))
+                    # `throw e;`（首个 catch 变量无数字后缀）同样是裸重抛，
+                    # 旧正则 e\d+ 漏计 32 处。
+                    _disk_bare += len(re.findall(r'\bthrow e\d*\s*;', _t))
+
     # ── #162 r4c：命名 RAISE 重写 ──
     if NAMED_RAISE_STATS["source"] or NAMED_RAISE_STATS["generated"]:
         lines.append("## 🏷️ 命名 `RAISE` 重写（named_raise_rewritten）")
@@ -27526,8 +27828,78 @@ def _render_report_markdown(report: ConversionReport) -> str:
                      "异常码枚举映射。")
         lines.append("")
         _ns, _ng = NAMED_RAISE_STATS["source"], NAMED_RAISE_STATS["generated"]
+        _rsrc_bare = RAISE_RETHROW_STATS["source"]
+        _ns_ok = "✅ 相等" if (_ns == _ng == _disk_named) else "❌ 不等"
         lines.append(f"- 源命名 `RAISE` 数: **{_ns}**")
         lines.append(f"- 生成 `BusinessException(condname)` 数: **{_ng}**")
+        lines.append(f"- 磁盘 `BusinessException(\"NAME\")` 数: **{_disk_named}**")
+        lines.append(f"- 磁盘对账: **{_ns_ok}**（源 == 发射 == 磁盘才算 ✅）")
+        lines.append(f"- 磁盘裸重抛 `throw eN;` 数: **{_disk_bare}**"
+                     f"（源裸 `RAISE;` {_rsrc_bare}，见下节）")
+        if _ns != _disk_named or _ng != _disk_named:
+            lines.append(f"- ⚠️ 残差 {_ng - _disk_named} 处命名 `RAISE` 发射后未落盘："
+                         "dead-code 消除（源同位置亦不可达）/ 桩化方法体替换 / "
+                         "handler 折叠丢弃；逐项见日志与 raise_count_reconciliation 节。")
+        lines.append("")
+
+    # ── #164/#5：RAISE 计数磁盘对账（裸 RAISE ↔ throw eN;）──
+    if RAISE_RETHROW_STATS["source"] or RAISE_RETHROW_STATS["generated"]:
+        _rg_bare = RAISE_RETHROW_STATS["generated"]
+        _rsrc_bare2 = RAISE_RETHROW_STATS["source"]
+        _bare_ok = "✅ 相等" if (_rsrc_bare2 == _rg_bare == _disk_bare) else "❌ 不等"
+        lines.append("## 🧾 裸 `RAISE;` 磁盘对账（raise_count_reconciliation）")
+        lines.append("")
+        lines.append("- 源裸 `RAISE;` 数: "
+                     f"**{_rsrc_bare2}**；发射 rethrow 标记数: **{_rg_bare}**；"
+                     f"磁盘 `throw eN;` 数: **{_disk_bare}**")
+        lines.append(f"- 磁盘对账: **{_bare_ok}**（源 == 发射 == 磁盘才算 ✅；"
+                     "残差为 dead-code 消除的不可达重抛）")
+        if RAISE_LOST_STATS:
+            lines.append(f"- ⚠️ 被折叠吞掉的 `RAISE` 站点: **{len(RAISE_LOST_STATS)}**")
+            for _pn, _sf, _wc in RAISE_LOST_STATS:
+                lines.append(f"  - `{_pn}` WHEN {_wc} ({_sf})")
+        lines.append("")
+
+    # ── #164/#5：多 WHEN 折叠语义降级 ──
+    if HANDLER_FOLD_STATS:
+        lines.append("## ⚠️ EXCEPTION 多 WHEN 折叠（handler_fold_degraded）")
+        lines.append("")
+        lines.append("不同 `WHEN` 分支被折叠进单一 `catch` 时按顺序拼接，"
+                     "前序分支的 `return`/`throw` 会让后续分支成为不可达代码。"
+                     "下列站点语义已降级（详见 `[RAISE-LOST]` 标记）：")
+        lines.append("")
+        for _pn, _sf, _wc, _hr in HANDLER_FOLD_STATS:
+            lines.append(f"  - `{_pn}` WHEN {_wc} ({_sf})"
+                         + (" — 含 RAISE" if _hr else ""))
+        lines.append("")
+
+    # ── #163/#3：handler 内 ROLLBACK 兑现 ──
+    if ROLLBACK_HANDLER_STATS["source"]:
+        lines.append("## ↩️ handler 内 `ROLLBACK` 兑现（rollback_redeemed）")
+        lines.append("")
+        _rhs = ROLLBACK_HANDLER_STATS
+        lines.append(f"- 源 handler `ROLLBACK;` 数: **{_rhs['source']}**")
+        lines.append(f"- 已兑现（真实 rollback/setRollbackOnly）: **{_rhs['redeemed']}**")
+        if _rhs["unredeemed"]:
+            lines.append(f"- ⚠️ 无法兑现（autonomous 事务）: **{len(_rhs['unredeemed'])}**")
+            for _pn, _sf in _rhs["unredeemed"]:
+                lines.append(f"  - `{_pn}` ({_sf})")
+        lines.append("")
+
+    # ── #163/#1：DATE−DATE 天数差改写 ──
+    if DATE_SUB_STATS:
+        _uniq = sorted(set(DATE_SUB_STATS))
+        lines.append("## 📅 `DATE−DATE` 天数差改写（date_subtraction_days）")
+        lines.append("")
+        lines.append("PL/pgSQL `date − date` 结果为**天数**（整数）。旧实现"
+                     "直接发 `getTime() − getTime()`（毫秒），会把天数放大 "
+                     "86400000 倍（计息/久期计算全错）。现统一改写为 "
+                     "`Math.floorDiv(a.getTime() - b.getTime(), 86400000L)`。")
+        lines.append("")
+        lines.append(f"- 改写站点数（去重后过程）: **{len(_uniq)}**")
+        lines.append("")
+        for _pn, _sf in _uniq:
+            lines.append(f"  - `{_pn}` ({_sf})")
         lines.append("")
 
     # ── #161/#158：String.valueOf NULL 透传 ──
@@ -28152,6 +28524,12 @@ def _run_mcp_server():
         RAISE_RETHROW_STATS["generated"] = 0
         NAMED_RAISE_STATS["source"] = 0
         NAMED_RAISE_STATS["generated"] = 0
+        DATE_SUB_STATS.clear()
+        ROLLBACK_HANDLER_STATS["source"] = 0
+        ROLLBACK_HANDLER_STATS["redeemed"] = 0
+        ROLLBACK_HANDLER_STATS["unredeemed"].clear()
+        HANDLER_FOLD_STATS.clear()
+        RAISE_LOST_STATS.clear()
         globals()["NULL_PASSTHROUGH_COUNT"] = 0
         TXN_BOUNDARY_STATS["segmented"] = 0
         TXN_BOUNDARY_STATS["unsegmented"] = 0
@@ -28983,6 +29361,12 @@ def main():
     RAISE_RETHROW_STATS["generated"] = 0
     NAMED_RAISE_STATS["source"] = 0
     NAMED_RAISE_STATS["generated"] = 0
+    DATE_SUB_STATS.clear()
+    ROLLBACK_HANDLER_STATS["source"] = 0
+    ROLLBACK_HANDLER_STATS["redeemed"] = 0
+    ROLLBACK_HANDLER_STATS["unredeemed"].clear()
+    HANDLER_FOLD_STATS.clear()
+    RAISE_LOST_STATS.clear()
     globals()["NULL_PASSTHROUGH_COUNT"] = 0
     TXN_BOUNDARY_STATS["segmented"] = 0
     TXN_BOUNDARY_STATS["unsegmented"] = 0

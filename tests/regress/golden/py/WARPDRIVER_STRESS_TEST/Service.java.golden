@@ -220,7 +220,7 @@ public class WarpdriverStressTestService {
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_main_orchestrator (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:138-289
-    public void spMainOrchestrator(String pBizDate, String pMode, AtomicReference<java.math.BigDecimal> pTotalAmt, AtomicReference<Long> pLogId) {
+    public void spMainOrchestrator(String pBizDate, String pMode, AtomicReference<BigDecimal> pTotalAmt, AtomicReference<Long> pLogId) {
         java.math.BigDecimal vSum;
         Integer vIdx;
         String vSavepoint1;
@@ -319,7 +319,8 @@ public class WarpdriverStressTestService {
                     }
                 }
             } catch (Exception e3) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:138
-                // Rollback
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
                 pTotalAmt.set(java.math.BigDecimal.valueOf(-1));
                 /* TODO: gLastErrorCode() */ null = e3.getMessage();
                 _unresolvedProcCall("sp_autonomous_audit");
@@ -404,7 +405,7 @@ public class WarpdriverStressTestService {
                 for (Map<String, Object> stockRec : stockRecList_8) {
                     vStock = _toInteger(warpdriverStressTestMapper.selectInventory_1(pBatchId, stockRec));
                     if (vStock == null) vStock = 0;
-                    if (java.math.BigDecimal.valueOf(vStock).compareTo(java.math.BigDecimal.valueOf(((Number) (stockRec.get("required_qty") != null ? stockRec.get("required_qty") : 0L)).longValue())) < 0) {
+                    if (java.math.BigDecimal.valueOf(vStock).compareTo(_toBigDecimal(stockRec.get("required_qty"))) < 0) {
                         vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                         _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_6(pBatchId, mainRec, stockRec);
                         continue;
@@ -694,7 +695,7 @@ public class WarpdriverStressTestService {
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:801-863
-    public void spSavepointHell(Long pAccountId, java.math.BigDecimal pAmount, AtomicReference<java.math.BigDecimal> pFinalBal) {
+    public void spSavepointHell(Long pAccountId, java.math.BigDecimal pAmount, AtomicReference<BigDecimal> pFinalBal) {
         java.math.BigDecimal vBalance;
         String vSp1;
         String vSp2;
@@ -761,7 +762,7 @@ public class WarpdriverStressTestService {
                 TransactionStatus _txSt2 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
                 boolean _txErr2 = false;
                 try {
-                    pFinalBal.set(_toBigDecimal(warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
+                    pFinalBal.set(((java.math.BigDecimal) warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
                 } catch (RuntimeException | Error _txEx2) {
                     _txErr2 = true;
                     transactionManager.rollback(_txSt2);
@@ -772,7 +773,8 @@ public class WarpdriverStressTestService {
                     }
                 }
             } catch (Exception e2) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:801
-                // Rollback
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
                 throw e2;
             }
         } catch (RuntimeException | Error _txEx0) {

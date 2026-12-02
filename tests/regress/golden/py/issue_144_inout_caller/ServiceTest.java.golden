@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144InoutCallerMapper;
 import com.example.demo.service.Issue144InoutCallerService;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -29,7 +30,7 @@ class Issue144InoutCallerServiceTest {
     void test_prcSet_success() {
         Long pIId = 1L;
         AtomicReference<String> pOMsg = new AtomicReference<>(null);
-        AtomicReference<Long> pONum = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pONum = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcSet(pIId, pOMsg, pONum);
     }

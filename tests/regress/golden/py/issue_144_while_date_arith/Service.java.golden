@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144WhileDateArithMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,10 +97,10 @@ public class Issue144WhileDateArithService {
     }
 
     // Source: issue_144_while_date_arith.prc_interest_by_amount (PROCEDURE) — issue_144_while_date_arith.sql:63-75
-    public void prcInterestByAmount(DepositReceipt pIDepositReceipt, String pIAmount, AtomicReference<Long> pOAccrualValue) {
+    public void prcInterestByAmount(DepositReceipt pIDepositReceipt, String pIAmount, AtomicReference<BigDecimal> pOAccrualValue) {
         Long vTmp = 0L;
         pOAccrualValue.set(null);
         vTmp = _toLong(_dRound(_dMul(_dDiv(_toDouble(pIAmount), (_dAdd(_toDouble(pIDepositReceipt.amount.doubleValue()), _toDouble((Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) != null ? Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) : 0))))), _toDouble(2)), _toDouble(2)));
-        pOAccrualValue.set(((Number) vTmp).longValue());
+        pOAccrualValue.set(java.math.BigDecimal.valueOf(vTmp));
     }
 }

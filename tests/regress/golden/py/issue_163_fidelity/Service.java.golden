@@ -1,0 +1,76 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue163FidelityMapper;
+import java.math.BigDecimal;
+import java.sql.Date;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue163FidelityService {
+    private static final Logger log = LoggerFactory.getLogger(Issue163FidelityService.class);
+
+    private final Issue163FidelityMapper issue163FidelityMapper;
+
+    public Issue163FidelityService(Issue163FidelityMapper issue163FidelityMapper) {
+        this.issue163FidelityMapper = issue163FidelityMapper;
+    }
+
+    private static String _substrb(String str, Object pos) {
+        return _substrb(str, pos, Integer.MAX_VALUE);
+    }
+
+    private static String _substrb(String str, Object pos, Object len) {
+        // #163/#4：SUBSTRB 字节语义 —— UTF-8 字节切片，
+        // 1-based 字节位置；切片可能截断多字节字符（与 DB 编码相关）。
+        if (str == null) return null;
+        if (str.isEmpty()) return "";
+        byte[] _b = str.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));
+        int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));
+        int start = Math.max(0, p - 1);
+        int end = Math.min(_b.length, start + Math.max(0, l));
+        if (start > end) start = end;
+        return new String(java.util.Arrays.copyOfRange(_b, start, end), java.nio.charset.StandardCharsets.UTF_8);
+    }
+    // Source: pkg_issue163_fidelity.prc_date_diff (PROCEDURE) — issue_163_fidelity.sql:19-22
+    public void prcDateDiff(java.sql.Date pStart, java.sql.Date pEnd, AtomicReference<BigDecimal> pDays) {
+        pDays.set(null);
+        pDays.set(java.math.BigDecimal.valueOf(Math.floorDiv(pEnd.getTime() - pStart.getTime(), 86400000L)));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_dec_out (PROCEDURE) — issue_163_fidelity.sql:24-27
+    public void prcDecOut(AtomicReference<BigDecimal> pAmt) {
+        pAmt.set(null);
+        pAmt.set(java.math.BigDecimal.valueOf(123.45d));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_rollback_handler (PROCEDURE) — issue_163_fidelity.sql:29-35
+    @Transactional
+    public void prcRollbackHandler() {
+        int _sqlRowCount = 0;
+        try {
+            _sqlRowCount = issue163FidelityMapper.updateAcctBal();
+        } catch (Exception e) { // EXCEPTION handlers — src: issue_163_fidelity.sql:29
+            try { org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (org.springframework.transaction.NoTransactionException e2) { /* no active transaction */ }
+        }
+    }
+
+    // Source: pkg_issue163_fidelity.prc_substrb (PROCEDURE) — issue_163_fidelity.sql:37-42
+    public void prcSubstrb(String pS, AtomicReference<BigDecimal> pPos) {
+        String vB = null;
+        pPos.set(null);
+        vB = String.valueOf(_substrb(String.valueOf(pS), (2), (3)));
+        pPos.set(java.math.BigDecimal.ZERO);
+    }
+
+    // Source: pkg_issue163_fidelity.prc_named_raise (PROCEDURE) — issue_163_fidelity.sql:44-48
+    public void prcNamedRaise() {
+        Throwable myExc = null;
+        throw new BusinessException("my_exc");
+    }
+}

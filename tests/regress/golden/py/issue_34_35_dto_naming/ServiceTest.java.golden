@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue3435DtoNamingMapper;
 import com.example.demo.service.Issue3435DtoNamingService;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,7 +34,7 @@ class Issue3435DtoNamingServiceTest {
         java.math.BigDecimal pUnitPrice = new java.math.BigDecimal("99.99");
         String pCreatedBy = "test_pCreatedBy";
         AtomicReference<Long> pOrderId = new AtomicReference<>(null);
-        AtomicReference<java.math.BigDecimal> pTotalAmount = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pTotalAmount = new AtomicReference<>(null);
         AtomicReference<String> pStatusMsg = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue3435DtoNamingMapper.selectTIssue34OrderMaxOrderId(any(), any(), any(), any(), any())).thenReturn("1");
@@ -56,8 +57,8 @@ class Issue3435DtoNamingServiceTest {
         String pStatus = "1";
         java.math.BigDecimal pMinAmount = new java.math.BigDecimal("99.99");
         AtomicReference<Integer> pOrderCount = new AtomicReference<>(null);
-        AtomicReference<java.math.BigDecimal> pTotalRevenue = new AtomicReference<>(null);
-        AtomicReference<java.math.BigDecimal> pAvgAmount = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pTotalRevenue = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pAvgAmount = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue3435DtoNamingMapper.selectTIssue34OrderMaxOrderId(any(), any(), any(), any(), any())).thenReturn("1");
         when(issue3435DtoNamingMapper.insertTIssue34Order(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);

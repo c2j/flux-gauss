@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue83OutCrossPkgMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,13 +27,13 @@ public class Issue83OutCrossPkgService {
         }
     }
     // Source: pkg_callee.plan_increment (PROCEDURE) — issue_83_out_cross_pkg.sql:8-11
-    public void planIncrement(String pSource, AtomicReference<Long> pIdFrom, AtomicReference<Long> pIdTo) {
+    public void planIncrement(String pSource, AtomicReference<BigDecimal> pIdFrom, AtomicReference<BigDecimal> pIdTo) {
         pIdFrom.set(null);
         pIdTo.set(null);
     }
 
     // Source: pkg_callee.build_incremental (PROCEDURE) — issue_83_out_cross_pkg.sql:13-16
-    public void buildIncremental(String pRunId, AtomicReference<Long> pRows, AtomicReference<Long> pMonths) {
+    public void buildIncremental(String pRunId, AtomicReference<BigDecimal> pRows, AtomicReference<BigDecimal> pMonths) {
         pRows.set(null);
         pMonths.set(null);
     }

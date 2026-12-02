@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ExprOutCallMapper;
 import com.example.demo.service.Issue144ExprOutCallService;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,7 +28,7 @@ class Issue144ExprOutCallServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_bump_success() {
-        AtomicReference<Long> pX = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pX = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.bump(pX);
         assertNotNull(result);
@@ -37,7 +38,7 @@ class Issue144ExprOutCallServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_wrap_success() {
         Long pA = 100L;
-        AtomicReference<Long> pB = new AtomicReference<>(null);
+        AtomicReference<BigDecimal> pB = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.wrap(pA, pB);
         assertNotNull(result);

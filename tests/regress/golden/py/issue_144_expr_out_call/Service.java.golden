@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ExprOutCallMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,20 @@ public class Issue144ExprOutCallService {
             log.warn("UNRESOLVED-CALL boolean condition treated as FALSE: {}", funcName);
         }
         return false;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Long _toLong(Object v) {
@@ -61,16 +76,29 @@ public class Issue144ExprOutCallService {
         if (b == 0.0) throw new ArithmeticException("division by zero");
         return a / b;
     }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
     // Source: pkg_expr_helper.bump (FUNCTION) — issue_144_expr_out_call.sql:16-20
-    public Long bump(AtomicReference<Long> pX) {
-        pX.set(_toLong(_dAdd(_toDouble(((Number) (pX.get() != null ? pX.get() : 0L)).longValue()), _toDouble(1))));
-        return pX.get();
+    public Long bump(AtomicReference<BigDecimal> pX) {
+        pX.set(_bdAdd(_toBigDecimal(pX.get()), java.math.BigDecimal.valueOf(1)));
+        return _toLong(pX.get());
     }
 
     // Source: pkg_expr_helper.wrap (FUNCTION) — issue_144_expr_out_call.sql:22-26
-    public Long wrap(Long pA, AtomicReference<Long> pB) {
-        pB.set(_toLong(_dMul(_toDouble(pA), _toDouble(2))));
-        return pB.get();
+    public Long wrap(Long pA, AtomicReference<BigDecimal> pB) {
+        pB.set(_toBigDecimal(_dMul(_toDouble(pA), _toDouble(2))));
+        return _toLong(pB.get());
     }
 
     // Source: pkg_expr_out.prc_cond (PROCEDURE) — issue_144_expr_out_call.sql:37-49

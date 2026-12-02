@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ToxUnboxConsumerMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +17,20 @@ public class Issue144ToxUnboxConsumerService {
 
     public Issue144ToxUnboxConsumerService(Issue144ToxUnboxConsumerMapper issue144ToxUnboxConsumerMapper) {
         this.issue144ToxUnboxConsumerMapper = issue144ToxUnboxConsumerMapper;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Long _toLong(Object v) {
@@ -55,13 +70,13 @@ public class Issue144ToxUnboxConsumerService {
 
     private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
     // Source: pkg_unbox.prc_unbox (PROCEDURE) — issue_144_tox_unbox_consumer.sql:22-39
-    public void prcUnbox(AtomicReference<Long> pOPrice, AtomicReference<Long> pOOut, String pS, Long pN) {
+    public void prcUnbox(AtomicReference<BigDecimal> pOPrice, AtomicReference<BigDecimal> pOOut, String pS, Long pN) {
         Long vR = 0L;
         Double vD = 0.0d;
         pOOut.set(null);
-        pOPrice.set(_toLong(_dRound(_toDouble(pOPrice.get()), _toDouble(2))));
+        pOPrice.set(_toBigDecimal(_dRound(_toDouble(pOPrice.get()), _toDouble(2))));
         vD = _dRound(_toDouble(pS), _toDouble(1));
-        pOOut.set(_toLong(pS));
+        pOOut.set(_toBigDecimal(pS));
         vR = _toLong(_dAdd(_toDouble(pS), _toDouble(1)));
         pN = _toLong(pS);
     }
