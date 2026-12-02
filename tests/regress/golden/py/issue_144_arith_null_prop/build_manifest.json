@@ -3,9 +3,9 @@
   "fixture": "issue_144_arith_null_prop.sql",
   "package_name": "issue_144_arith_null_prop",
   "files": {
-    "Service.java": "716abcc544195b76",
+    "Service.java": "f0a20f61d7975129",
     "Mapper.java": "ea16b4743ff46542",
     "Mapper.xml": "8d78b0d0f5af3524",
-    "ServiceTest.java": "869ec64cce78e15d"
+    "ServiceTest.java": "3beea07c20ce2b13"
   }
 }

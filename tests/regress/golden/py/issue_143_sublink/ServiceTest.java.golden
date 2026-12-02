@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue143SublinkMapper;
 import com.example.demo.service.Issue143SublinkService;
+import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -27,7 +28,7 @@ class Issue143SublinkServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fAny_success() {
-        Long pValue = 100L;
+        java.math.BigDecimal pValue = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fAny(pValue);
         assertNotNull(result);

@@ -37,7 +37,7 @@ class Issue144ExprOutWritebackServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prc_success() {
-        Long pSeed = 100L;
+        java.math.BigDecimal pSeed = new java.math.BigDecimal("99.99");
         AtomicReference<BigDecimal> pAfter = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prc(pSeed, pAfter);
@@ -46,7 +46,7 @@ class Issue144ExprOutWritebackServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fnc_success() {
-        Long pSeed = 100L;
+        java.math.BigDecimal pSeed = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fnc(pSeed);
         assertNotNull(result);

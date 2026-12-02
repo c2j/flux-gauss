@@ -3,9 +3,9 @@
   "fixture": "issue_144_testgen_domain.sql",
   "package_name": "issue_144_testgen_domain",
   "files": {
-    "Service.java": "d5a298e06ec4f564",
+    "Service.java": "7ee75f800d113312",
     "Mapper.java": "cfd3adb94ee78a20",
     "Mapper.xml": "27e3efc42aad01d2",
-    "ServiceTest.java": "aac407ed1ae0ce6c"
+    "ServiceTest.java": "091af3c43aeaa05e"
   }
 }

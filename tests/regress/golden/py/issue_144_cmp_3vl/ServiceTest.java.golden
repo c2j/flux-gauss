@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144Cmp3vlMapper;
 import com.example.demo.service.Issue144Cmp3vlService;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,7 +28,7 @@ class Issue144Cmp3vlServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncEqOut_success() {
-        Long pX = 100L;
+        java.math.BigDecimal pX = new java.math.BigDecimal("99.99");
         AtomicReference<Boolean> pOut = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncEqOut(pX, pOut);
@@ -37,7 +38,7 @@ class Issue144Cmp3vlServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncNeIff_success() {
-        Long pX = 100L;
+        java.math.BigDecimal pX = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncNeIff(pX);
         assertNotNull(result);

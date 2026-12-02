@@ -3,7 +3,7 @@
   "fixture": "pkg_order.sql",
   "package_name": "order",
   "files": {
-    "Service.java": "ea5e7463b395e8ae",
+    "Service.java": "d243e9360bb06af9",
     "Mapper.java": "b3920232466255c6",
     "Mapper.xml": "81461e0803a0c0e2",
     "ServiceTest.java": "bd8957cdc04e45ca"

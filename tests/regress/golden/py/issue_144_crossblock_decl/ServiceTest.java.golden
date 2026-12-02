@@ -28,7 +28,7 @@ class Issue144CrossblockDeclServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_helper_success() {
-        Long pIIn = 100L;
+        java.math.BigDecimal pIIn = new java.math.BigDecimal("99.99");
         AtomicReference<String> pOOut = new AtomicReference<>(null);
         AtomicReference<BigDecimal> pOFlag = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
@@ -40,7 +40,7 @@ class Issue144CrossblockDeclServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcXblock_success() {
-        Long pIId = 1L;
+        java.math.BigDecimal pIId = new java.math.BigDecimal("99.99");
         AtomicReference<String> pOMsg = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcXblock(pIId, pOMsg);

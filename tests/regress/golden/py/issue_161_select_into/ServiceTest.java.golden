@@ -28,7 +28,7 @@ class Issue161SelectIntoServiceTest {
     void test_fncGetInstseq_success() {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue161SelectIntoMapper.selectSysDummy()).thenReturn("1");
-        when(issue161SelectIntoMapper.selectSysDummyCount(any())).thenReturn(0L);
+        when(issue161SelectIntoMapper.selectSysDummyCount(any())).thenReturn(java.math.BigDecimal.TEN);
         when(issue161SelectIntoMapper.selectSysDummy_1(any())).thenReturn("1");
         var result = service.fncGetInstseq();
         assertNotNull(result);
@@ -40,7 +40,7 @@ class Issue161SelectIntoServiceTest {
         String pDFmt = "test_pDFmt";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue161SelectIntoMapper.selectSysDummy()).thenReturn("1");
-        when(issue161SelectIntoMapper.selectSysDummyCount(any())).thenReturn(0L);
+        when(issue161SelectIntoMapper.selectSysDummyCount(any())).thenReturn(java.math.BigDecimal.TEN);
         when(issue161SelectIntoMapper.selectSysDummy_1(any())).thenReturn("1");
         var result = service.fncGetSeq2(pDFmt);
         assertNotNull(result);

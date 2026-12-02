@@ -3,9 +3,9 @@
   "fixture": "issue_79_unqualified_fn_callee.sql",
   "package_name": "issue_79_unqualified_fn_callee",
   "files": {
-    "Service.java": "91a1a62007c1370b",
+    "Service.java": "b269dcd41bf69366",
     "Mapper.java": "740265e1a6f02721",
     "Mapper.xml": "186abb57b1757a53",
-    "ServiceTest.java": "32e890165c64e3b2"
+    "ServiceTest.java": "6fa0d8464bea022b"
   }
 }

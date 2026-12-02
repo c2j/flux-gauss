@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144PromotedCollReadMapper;
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,19 +28,6 @@ public class Issue144PromotedCollReadService {
             log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
         }
     }
-
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
     // Source: pkg_coll_read.prc_fill (PROCEDURE) — issue_144_promoted_coll_read.sql:17-21
     public void prcFill(AtomicReference<Map<String, Object>> pArr, String pTag) {
         _unresolvedProcCall("p_arr");
@@ -47,18 +35,18 @@ public class Issue144PromotedCollReadService {
     }
 
     // Source: pkg_coll_read.prc_consume (PROCEDURE) — issue_144_promoted_coll_read.sql:23-26
-    public void prcConsume(Long pA, String pB) {
+    public void prcConsume(java.math.BigDecimal pA, String pB) {
         // Auto-generated from stored procedure
     }
 
     // Source: pkg_coll_read.prc_drive (PROCEDURE) — issue_144_promoted_coll_read.sql:28-39
     public void prcDrive() {
         String vTag = null;
-        Long vAfter = 0L;
+        java.math.BigDecimal vAfter = java.math.BigDecimal.ZERO;
         Map<String, Object> vArr = new HashMap<>();
         vTag = "x";
         _unresolvedProcCall("prc_fill");
         _unresolvedProcCall("prc_consume");
-        vAfter = (vArr.get(String.valueOf(2)) != null ? (vArr.get(String.valueOf(2)) instanceof Number ? ((Number) (vArr.get(String.valueOf(2)))).longValue() : java.util.Objects.requireNonNullElse(_toLong(vArr.get(String.valueOf(2))), 0L)) : 0L);
+        vAfter = new java.math.BigDecimal(String.valueOf(vArr.get(String.valueOf(2)) != null ? vArr.get(String.valueOf(2)) : 0));
     }
 }

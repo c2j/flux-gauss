@@ -1,5 +1,7 @@
 package com.example.demo.mapper;
 
+import java.math.BigDecimal;
+
 import org.apache.ibatis.annotations.*;
 
 @Mapper
@@ -8,7 +10,7 @@ public interface Issue161SelectIntoMapper {
         // issue_161_select_into.sql:14 — pkg_issue161.fnc_get_instseq
 String selectSysDummy();
 // issue_161_select_into.sql:23 — pkg_issue161.fnc_get_seq2
-Long selectSysDummyCount(@Param("pDFmt") String pDFmt);
+java.math.BigDecimal selectSysDummyCount(@Param("pDFmt") String pDFmt);
 // issue_161_select_into.sql:23 — pkg_issue161.fnc_get_seq2
 String selectSysDummy_1(@Param("pDFmt") String pDFmt);
 }

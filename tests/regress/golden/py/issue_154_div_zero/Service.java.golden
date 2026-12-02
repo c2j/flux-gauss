@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue154DivZeroMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -17,14 +18,15 @@ public class Issue154DivZeroService {
         this.issue154DivZeroMapper = issue154DivZeroMapper;
     }
 
-    private static Long _toLong(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         try {
-            return Long.parseLong(_s);
+            return new java.math.BigDecimal(_s);
         } catch (NumberFormatException _nfe) {
             throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
         }
@@ -43,32 +45,36 @@ public class Issue154DivZeroService {
         }
     }
 
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) {
-        if (a == null || b == null) return null;
-        if (b == 0.0) throw new ArithmeticException("division by zero");
-        return a / b;
-    }
-
     private static Double _dMod(Double a, Double b) {
         if (a == null || b == null) return null;
         if (b == 0.0) throw new ArithmeticException("division by zero");
         return a % b;
     }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
     // Source: pkg_div_zero.fnc_div (FUNCTION) — issue_154_div_zero.sql:15-18
-    public Long fncDiv(Long pA, Long pB) {
-        return _toLong(_dDiv(_toDouble(pA), _toDouble(pB)));
+    public java.math.BigDecimal fncDiv(java.math.BigDecimal pA, java.math.BigDecimal pB) {
+        return _bdDiv(pA, pB);
     }
 
     // Source: pkg_div_zero.fnc_mod_zero (FUNCTION) — issue_154_div_zero.sql:19-22
-    public Long fncModZero(Long pA, Long pB) {
-        return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));
+    public java.math.BigDecimal fncModZero(java.math.BigDecimal pA, java.math.BigDecimal pB) {
+        return _toBigDecimal(_dMod(_toDouble(pA), _toDouble(pB)));
     }
 
     // Source: pkg_div_zero.fnc_div_mixed (FUNCTION) — issue_154_div_zero.sql:23-26
-    public Long fncDivMixed(Long pA, Integer pB) {
-        return _toLong(_dDiv(_toDouble(pA), _toDouble(pB)));
+    public java.math.BigDecimal fncDivMixed(java.math.BigDecimal pA, Integer pB) {
+        return _bdDiv(pA, _toBigDecimal(pB));
     }
 }

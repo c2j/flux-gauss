@@ -16,15 +16,68 @@ public class Issue144BindIndexService {
     public Issue144BindIndexService(Issue144BindIndexMapper issue144BindIndexMapper) {
         this.issue144BindIndexMapper = issue144BindIndexMapper;
     }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
+    }
     // Source: issue_144_bind_index.prc_bind_index (PROCEDURE) — issue_144_bind_index.sql:13-37
     public void prcBindIndex(String pSeqno, String pFundId) {
         String vSql = null;
         String vCol = null;
-        Long vParaNum = 0L;
+        java.math.BigDecimal vParaNum = java.math.BigDecimal.ZERO;
         String vXmlTmp = null;
         vCol = "pk_id";
-        vParaNum = Long.valueOf(2);
-        if ((!java.util.Objects.isNull(vParaNum) && !java.util.Objects.isNull(1L) && java.util.Objects.equals(vParaNum, 1L))) {
+        vParaNum = java.math.BigDecimal.valueOf(2);
+        if (_sqlNumEq3(vParaNum, 1)) {
             issue144BindIndexMapper.selectPrcBindIndex(pSeqno);
         } else {
             issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno, pFundId);

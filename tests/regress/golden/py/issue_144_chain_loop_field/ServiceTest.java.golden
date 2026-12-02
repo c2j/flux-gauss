@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ChainLoopFieldMapper;
 import com.example.demo.service.Issue144ChainLoopFieldService;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,7 +28,7 @@ class Issue144ChainLoopFieldServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcMoveCols_success() {
-        Long pIInstNum = 100L;
+        java.math.BigDecimal pIInstNum = new java.math.BigDecimal("99.99");
         String pIDataDate = "20240101";
         AtomicReference<String> pORetcode = new AtomicReference<>(null);
         AtomicReference<String> pORetmsg = new AtomicReference<>(null);

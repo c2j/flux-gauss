@@ -18,19 +18,6 @@ public class Issue72bMathStringArgsService {
         this.issue72bMathStringArgsMapper = issue72bMathStringArgsMapper;
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
     private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
@@ -48,15 +35,29 @@ public class Issue72bMathStringArgsService {
     private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }
 
     private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
     // Source: pkg_issue72b.prc_math_wall (PROCEDURE) — issue_72b_math_string_args.sql:7-16
     public void prcMathWall(AtomicReference<String> pOSucceed) {
         String vFlag = null;
-        Long vAbs = 0L;
-        Long vRnd = 0L;
+        java.math.BigDecimal vAbs = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vRnd = java.math.BigDecimal.ZERO;
         pOSucceed.set(null);
         vFlag = "-5";
-        vAbs = _toLong(_dUnary(_toDouble(vFlag), v -> Math.abs(v)));
-        vRnd = _toLong(_dRound(_toDouble(vFlag), 0.0));
+        vAbs = _toBigDecimal(_dUnary(_toDouble(vFlag), v -> Math.abs(v)));
+        vRnd = _toBigDecimal(_dRound(_toDouble(vFlag), 0.0));
         pOSucceed.set("0");
     }
 }

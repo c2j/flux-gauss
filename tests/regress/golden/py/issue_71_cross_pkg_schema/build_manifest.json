@@ -3,7 +3,7 @@
   "fixture": "issue_71_cross_pkg_schema.sql",
   "package_name": "issue_71_cross_pkg_schema",
   "files": {
-    "Service.java": "db0f31368f373e21",
+    "Service.java": "f713abfaa01cde16",
     "Mapper.java": "8527be6864ffa34c",
     "Mapper.xml": "99767130a8ba8633",
     "ServiceTest.java": "dee69e9a295bfe33"

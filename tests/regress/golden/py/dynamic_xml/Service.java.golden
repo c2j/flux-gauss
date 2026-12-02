@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.DynamicXmlMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -49,7 +50,7 @@ public class DynamicXmlService {
 
     // Source: pkg_dynamic_xml.proc_conditional_update (PROCEDURE) — pkg_dynamic_xml.sql:83-120
     @Transactional
-    public void procConditionalUpdate(String pTableName, Integer pId, String pStatus, Long pAmount, String pRemark) {
+    public void procConditionalUpdate(String pTableName, Integer pId, String pStatus, java.math.BigDecimal pAmount, String pRemark) {
         String vSql = null;
         String vSetClause = "";
         int _sqlRowCount = 0;

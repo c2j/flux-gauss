@@ -3,9 +3,9 @@
   "fixture": "issue_144_servicetest_argtypes.sql",
   "package_name": "issue_144_servicetest_argtypes",
   "files": {
-    "Service.java": "bc7cdf534a1d1a1d",
-    "Mapper.java": "57c8d836301ea98b",
-    "Mapper.xml": "a8c372cebe284674",
-    "ServiceTest.java": "118236762b876014"
+    "Service.java": "85f0f804bf0aa188",
+    "Mapper.java": "25efbbf3091f75c6",
+    "Mapper.xml": "82ae826a87db2880",
+    "ServiceTest.java": "41c3d11f593a2048"
   }
 }

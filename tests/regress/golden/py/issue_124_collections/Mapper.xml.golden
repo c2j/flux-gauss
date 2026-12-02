@@ -13,7 +13,7 @@
 
     <!-- Source: issue_124_collections.sql:35-35 — pkg_coll_types.prc_collection_demo.updateCfgTable -->
     <update id="updateCfgTable">
-        update cfg_table set val = #{vCnt, jdbcType=BIGINT, javaType=Long} where key = #{pMode, jdbcType=VARCHAR, javaType=String}
+        update cfg_table set val = #{vCnt, jdbcType=NUMERIC, javaType=java.math.BigDecimal} where key = #{pMode, jdbcType=VARCHAR, javaType=String}
     </update>
 
 </mapper>

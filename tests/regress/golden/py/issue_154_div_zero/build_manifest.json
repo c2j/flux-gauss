@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_154_div_zero.sql",
+  "package_name": "issue_154_div_zero",
+  "files": {
+    "Service.java": "ab33597103dd021a",
+    "Mapper.java": "92a453fcccd05677",
+    "Mapper.xml": "05644ee0fdd96e3f",
+    "ServiceTest.java": "ceebf3c3c081e289"
+  }
+}

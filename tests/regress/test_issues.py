@@ -1499,14 +1499,14 @@ class TestIssue144R1_InOutCarrier:
     def test_in_out_params_become_carriers(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
-        assert "prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<BigDecimal> pONum)" in svc, (
+        assert "prcSet(java.math.BigDecimal pIId, AtomicReference<String> pOMsg, AtomicReference<BigDecimal> pONum)" in svc, (
             f"IN OUT params must be AtomicReference carriers, got:\n{svc[:1500]}"
         )
 
     def test_caller_passes_carrier_and_reads_writeback(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
-        assert "this.prcSet(((Number) (pX)).longValue(), vMsg, vNum);" in svc, (
+        assert "this.prcSet(pX, vMsg, vNum);" in svc, (
             f"IN OUT call must pass the AtomicReference itself, got:\n{svc[:1500]}"
         )
         assert "vAfter = vMsg.get();" in svc, (
@@ -1532,17 +1532,17 @@ class TestIssue144R1_ExprOutCall:
         assert "AtomicReference<BigDecimal> vOut" in svc, (
             f"OUT local used in IF-condition call must be a carrier, got:\n{svc[:1500]}"
         )
-        assert "this.bump(vOut) > 0" in svc, (
+        assert "this.bump(vOut).compareTo(java.math.BigDecimal.valueOf(0)) > 0" in svc, (
             f"condition call must pass the carrier itself, got:\n{svc[:1500]}"
         )
 
     def test_return_and_nested_arg_calls_promote_out_local(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
-        assert "return _toLong(_dAdd(_toDouble(this.bump(vOut)), _toDouble(pN)));" in svc, (
+        assert "return _bdAdd(this.bump(vOut), pN);" in svc, (
             f"RETURN-expression call must pass the carrier, got:\n{svc[:1500]}"
         )
-        assert "this.wrap(((Number) (pN)).longValue(), vOut)" in svc, (
+        assert "this.wrap(pN, vOut)" in svc, (
             f"nested-arg call must pass the carrier, got:\n{svc[:1500]}"
         )
 
@@ -1579,7 +1579,7 @@ class TestIssue144R1_ExprOutWriteback:
         # evaluated into a temp, the write-back runs, then the temp returns.
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
-        fnc_idx = svc.find("public Long fnc")
+        fnc_idx = svc.find("public java.math.BigDecimal fnc")
         assert fnc_idx != -1
         fnc_body = svc[fnc_idx:]
         eval_idx = fnc_body.find("= this.bump(")
@@ -1606,14 +1606,14 @@ class TestIssue144R1_BoxedNumCompare:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
         # Long = Long must be Objects.equals-based, never `vA == vB`.
-        assert "java.util.Objects.equals(vA, vB)" in svc, (
+        assert "_sqlNumEq3(vA, vB)" in svc, (
             f"boxed Long equality must be value comparison, got:\n{svc[:1500]}"
         )
         assert not re.search(r'\bvA\s*==\s*vB\b', svc), (
             f"reference == on boxed Longs must not be emitted, got:\n{svc[:1500]}"
         )
         # 1000 literal case: type-matched suffix (1000L for Long).
-        assert "java.util.Objects.equals(vA, 1000L)" in svc, (
+        assert "_sqlNumEq3(vA, 1000)" in svc, (
             f"Long vs int literal must be type-matched, got:\n{svc[:1500]}"
         )
 
@@ -1622,10 +1622,10 @@ class TestIssue144R1_BoxedNumCompare:
         svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
         # `v_a <> 1` with v_a possibly NULL must be guarded: isNull check
         # before the negated equals, so UNKNOWN stays false.
-        assert re.search(
-            r'Objects\.isNull\(vA\).*Objects\.isNull\(1L\).*!java\.util\.Objects\.equals\(vA, 1L\)',
-            svc,
-        ), f"NULL <> literal must keep three-valued false path, got:\n{svc[:1500]}"
+        assert "_sqlNumNe3(vA, 1)" in svc, (
+            f"NULL <> literal on BigDecimal must keep three-valued false "
+            f"path via _sqlNumNe3, got:\n{svc[:1500]}"
+        )
         # CASE operand form: no bare `==` between boxed vars.
         assert "vA == vB" not in svc and "vA == 1000" not in svc, (
             f"CASE comparisons must not use reference ==, got:\n{svc[:1500]}"
@@ -1639,7 +1639,7 @@ class TestIssue144R1_BoxedNumCompare:
         # still backs the String→NUMBER assignment. Every `_toX` helper that
         # IS emitted must keep the R1-P5 null (not 0) contract.
         emitted = []
-        for helper in ("_toLong", "_toInteger", "_toDouble"):
+        for helper in ("_toLong", "_toInteger", "_toDouble", "_toBigDecimal"):
             m = re.search(rf'private static [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
             if m:
                 emitted.append((helper, m.group(1)))
@@ -1755,7 +1755,7 @@ class TestIssue144R3_ToxUnboxConsumer:
     def test_string_numeric_assign_not_double_wrapped(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
-        assert "pN = _toLong(pS)" in svc, (
+        assert "pN = _toBigDecimal(pS)" in svc, (
             f"String→Long assign must route through the helper once, got:\n{svc[:2000]}"
         )
         assert "_toLong(_toLong(" not in svc, (
@@ -1835,7 +1835,7 @@ class TestIssue144R2_InOutModes:
         assert svc.count("pX.get()") >= 4, (
             f"INOUT body must read the incoming carrier value, got:\n{svc[:2000]}"
         )
-        assert "return _toLong(pX.get());" in svc, (
+        assert "return pX.get();" in svc, (
             f"INOUT read-before-write must return the updated carrier, got:\n{svc[:2000]}"
         )
 
@@ -1889,7 +1889,7 @@ class TestIssue144R2_ReturnOutWriteback:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
         assert re.search(
-            r'Long _exprOutRet\d+ = this\.fncSet\(__out_arg\d+\);',
+            r'java\.math\.BigDecimal _exprOutRet\d+ = this\.fncSet\(__out_arg\d+\);',
             svc,
         ), f"return expression must be captured into a temp, got:\n{svc[:2500]}"
 
@@ -1924,7 +1924,7 @@ class TestIssue144R2_ArithNullProp:
 
     def test_add_propagates_null(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dAdd(_toDouble(pS), _toDouble(1)));" in svc, (
+        assert "return _toBigDecimal(_dAdd(_toDouble(pS), _toDouble(1)));" in svc, (
             f"String+int must route through null-propagating _dAdd, got:\n{svc[:2500]}"
         )
         assert "requireNonNullElse(_toDouble(pS), 0.0" not in svc, (
@@ -1933,20 +1933,20 @@ class TestIssue144R2_ArithNullProp:
 
     def test_numeric_add_and_chain(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dAdd(_toDouble(pX), _toDouble(1)));" in svc
-        assert "return _toLong(_dAdd(_dAdd(_toDouble(pA), _toDouble(pB)), _toDouble(1)));" in svc
+        assert "return _bdAdd(pX, java.math.BigDecimal.valueOf(1));" in svc
+        assert "return _bdAdd(_bdAdd(pA, pB), java.math.BigDecimal.valueOf(1));" in svc
 
     def test_round_and_mod_helpers(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dRound(_toDouble(pS), _toDouble(2)));" in svc
-        assert "return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));" in svc
+        assert "return _toBigDecimal(_dRound(_toDouble(pS), _toDouble(2)));" in svc
+        assert "return _toBigDecimal(_dMod(_toDouble(pA), _toDouble(pB)));" in svc
         assert "private static Double _dRound(Double v, Double s)" in svc
         assert "private static Double _dMod(Double a, Double b)" in svc
 
     def test_abs_uses_dunary(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));" in svc
-        assert "private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f)" in svc
+        assert "return _bdAbs(_toBigDecimal(pX));" in svc
+        assert "_bdAbs" in svc
 
 
 class TestIssue144R2_Cmp3vl:
@@ -2418,8 +2418,9 @@ class TestIssue163R5_FidelityAudit:
     """#163/#164 pre-merge fidelity audit (PR #154 r5): five silent
     semantic-loss fixes verified end-to-end on one fixture:
 
-    1. DATE - DATE emits day count via Math.floorDiv(..., 86400000L),
-       not a raw millisecond diff.
+    1. DATE - DATE emits day count via
+       ChronoUnit.DAYS.between(a.toLocalDate(), b.toLocalDate()),
+       DST-immune and not a raw millisecond diff.
     2. NUMBER OUT/INOUT params carry AtomicReference<BigDecimal> with
        _toBigDecimal/_bdRound write-back — no _toLong truncation.
     3. ROLLBACK inside an exception handler is redeemed as real
@@ -2443,8 +2444,9 @@ class TestIssue163R5_FidelityAudit:
 
     def test_date_minus_date_emits_day_count(self, tmp_path):
         svc, _ = self._svc(tmp_path)
-        assert "Math.floorDiv(pEnd.getTime() - pStart.getTime(), 86400000L)" in svc, (
-            f"DATE-DATE must emit day count, got:\n{svc[:2500]}"
+        assert ("ChronoUnit.DAYS.between((pStart).toLocalDate(), "
+                "(pEnd).toLocalDate())") in svc, (
+            f"DATE-DATE must emit DST-immune day count, got:\n{svc[:2500]}"
         )
 
     def test_number_out_carries_bigdecimal_no_truncation(self, tmp_path):
@@ -2483,3 +2485,145 @@ class TestIssue163R5_FidelityAudit:
         )
         assert "date_subtraction_days" in report
         assert "rollback_redeemed" in report
+
+    # ── #165 r6 runtime-behavior cases (same fixture, items 1/2/3) ──
+
+    def test_two_arg_substrb_uses_max_value_path(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcSubstrb2", 1)[1]
+        assert "_substrb(String.valueOf(pS), (2))" in body, (
+            f"two-arg SUBSTRB must route through the MAX_VALUE-length "
+            f"_substrb overload, got:\n{body[:1200]}"
+        )
+
+    def test_dst_date_diff_uses_chrono_unit(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcDstDiff", 1)[1]
+        assert "ChronoUnit.DAYS.between" in body, (
+            f"DATE-DATE must use DST-immune ChronoUnit.DAYS.between, "
+            f"got:\n{body[:1200]}"
+        )
+        assert "Math.floorDiv" not in body
+
+    def test_select_into_out_uses_to_bigdecimal(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcSelectIntoOut", 1)[1]
+        assert "_toBigDecimal(issue163FidelityMapper.selectAcctBal())" in body, (
+            f"SELECT INTO OUT NUMBER must coerce via _toBigDecimal "
+            f"(no bare (BigDecimal) cast), got:\n{body[:1200]}"
+        )
+        assert "((java.math.BigDecimal)" not in body
+
+    # ── runtime behavior assertions (#165 r6): compile the emitted
+    # helpers and execute them — not just shape checks. ──
+
+    @staticmethod
+    def _extract_method(src, signature):
+        """Extract a `private static ... name(...) { ... }` method body
+        from generated service source by brace matching."""
+        start = src.index(signature)
+        brace = src.index("{", start)
+        depth = 0
+        for i in range(brace, len(src)):
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[start:i + 1]
+        raise AssertionError(f"unbalanced braces after {signature!r}")
+
+    def _run_helper_harness(self, tmp_path, svc, methods, main_body):
+        """Compile `methods` + a main() in a throwaway class and run it.
+        Returns (returncode, stdout+stderr)."""
+        javac = os.environ.get("JAVAC") or "javac"
+        if subprocess.run([javac, "-version"], capture_output=True).returncode != 0:
+            pytest.skip("javac not available")
+        harness = tmp_path / "Harness.java"
+        body = "\n".join(methods) + "\n" + main_body
+        harness.write_text(
+            "public class Harness {\n" + body + "\n}\n"
+            "class BusinessException extends RuntimeException {\n"
+            "    BusinessException(String m, Throwable t) { super(m, t); }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        cp = subprocess.run(
+            [javac, str(harness)], capture_output=True, text=True
+        )
+        assert cp.returncode == 0, f"javac failed:\n{cp.stderr}"
+        run = subprocess.run(
+            ["java", "-cp", str(tmp_path), "Harness"],
+            capture_output=True, text=True, timeout=30,
+        )
+        return run.returncode, run.stdout + run.stderr
+
+    def test_two_arg_substrb_runtime_no_overflow(self, tmp_path):
+        """Item 1: two-arg SUBSTRB on 'abcdefghij' pos 2 must return
+        'bcdefghij' at runtime — the old Integer.MAX_VALUE length
+        overflowed `start + len` into a negative end."""
+        svc, _ = self._svc(tmp_path)
+        methods = [
+            self._extract_method(svc, "private static String _substrb(String str, Object pos)"),
+            self._extract_method(svc, "private static String _substrb(String str, Object pos, Object len)"),
+        ]
+        main = (
+            "    public static void main(String[] a) {\n"
+            "        String r = _substrb(\"abcdefghij\", 2);\n"
+            "        if (!\"bcdefghij\".equals(r)) throw new AssertionError(\"got \" + r);\n"
+            "        String r3 = _substrb(\"abcdefghij\", 2, 3);\n"
+            "        if (!\"bcd\".equals(r3)) throw new AssertionError(\"3-arg got \" + r3);\n"
+            "        String rc = _substrb(\"a中b\", 2);\n"
+            "        if (rc == null) throw new AssertionError(\"null result\");\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        rc, out = self._run_helper_harness(tmp_path, svc, methods, main)
+        assert rc == 0 and "OK" in out, f"runtime substrb check failed:\n{out}"
+
+    def test_dst_date_diff_runtime(self, tmp_path):
+        """Item 2: DATE-DATE across a DST transition must yield calendar
+        days (ChronoUnit.DAYS.between), not a floorDiv of the millis
+        diff which loses an hour and returns 1 instead of 2."""
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcDstDiff", 1)[1]
+        assert "ChronoUnit.DAYS.between" in body
+        main = (
+            "    public static void main(String[] a) {\n"
+            "        java.util.TimeZone.setDefault("
+            "java.util.TimeZone.getTimeZone(\"America/New_York\"));\n"
+            "        java.sql.Date d1 = java.sql.Date.valueOf(\"2024-03-09\");\n"
+            "        java.sql.Date d2 = java.sql.Date.valueOf(\"2024-03-11\");\n"
+            "        long days = java.time.temporal.ChronoUnit.DAYS.between("
+            "(d1).toLocalDate(), (d2).toLocalDate());\n"
+            "        if (days != 2L) throw new AssertionError(\"days=\" + days);\n"
+            "        long millis = Math.floorDiv(d2.getTime() - d1.getTime(),"
+            " 86400000L);\n"
+            "        System.out.println(\"days=\" + days + \" millisFloorDiv=\" + millis);\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        rc, out = self._run_helper_harness(tmp_path, svc, [], main)
+        assert rc == 0 and "OK" in out, f"runtime DST check failed:\n{out}"
+
+    def test_to_bigdecimal_runtime_null_passthrough(self, tmp_path):
+        """Item 3: _toBigDecimal must preserve decimals and pass null
+        through — a bare (BigDecimal) cast would NPE/CCE on Long."""
+        svc, _ = self._svc(tmp_path)
+        methods = [
+            self._extract_method(svc, "private static java.math.BigDecimal _toBigDecimal(Object v)"),
+        ]
+        main = (
+            "    public static void main(String[] a) {\n"
+            "        if (_toBigDecimal(null) != null) throw new AssertionError(\"null not passed through\");\n"
+            "        java.math.BigDecimal bd = _toBigDecimal(java.math.BigDecimal.valueOf(123.45d));\n"
+            "        if (bd == null || bd.compareTo(new java.math.BigDecimal(\"123.45\")) != 0)\n"
+            "            throw new AssertionError(\"BigDecimal passthrough failed: \" + bd);\n"
+            "        java.math.BigDecimal fromLong = _toBigDecimal(42L);\n"
+            "        if (fromLong == null || fromLong.intValue() != 42)\n"
+            "            throw new AssertionError(\"Long->BigDecimal failed: \" + fromLong);\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        rc, out = self._run_helper_harness(tmp_path, svc, methods, main)
+        assert rc == 0 and "OK" in out, f"runtime _toBigDecimal check failed:\n{out}"

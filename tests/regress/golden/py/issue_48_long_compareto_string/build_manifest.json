@@ -3,9 +3,9 @@
   "fixture": "issue_48_long_compareto_string.sql",
   "package_name": "issue_48_long_compareto_string",
   "files": {
-    "Service.java": "6934ab82b0af2ef1",
+    "Service.java": "c4a6e10f611ee15a",
     "Mapper.java": "73e518220f707245",
     "Mapper.xml": "a0d4df5d13ed67c3",
-    "ServiceTest.java": "d97de8e9a08129bb"
+    "ServiceTest.java": "397f60b1804c7e11"
   }
 }

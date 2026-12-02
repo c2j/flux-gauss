@@ -33,19 +33,6 @@ public class Issue144ExprOutWritebackService {
         }
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
     private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
     private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
     private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
@@ -59,21 +46,21 @@ public class Issue144ExprOutWritebackService {
         }
     }
     // Source: pkg_wb_helper.bump (FUNCTION) — issue_144_expr_out_writeback.sql:16-20
-    public Long bump(AtomicReference<BigDecimal> pX) {
+    public java.math.BigDecimal bump(AtomicReference<BigDecimal> pX) {
         pX.set(_bdAdd(_toBigDecimal(pX.get()), java.math.BigDecimal.valueOf(1)));
-        return _toLong(pX.get());
+        return pX.get();
     }
 
     // Source: pkg_wb_probe.prc (PROCEDURE) — issue_144_expr_out_writeback.sql:31-38
-    public void prc(Long pSeed, AtomicReference<BigDecimal> pAfter) {
-        Long vR = 0L;
+    public void prc(java.math.BigDecimal pSeed, AtomicReference<BigDecimal> pAfter) {
+        java.math.BigDecimal vR = java.math.BigDecimal.ZERO;
         pAfter.set(null);
-        vR = (long) (0L);
-        pAfter.set(java.math.BigDecimal.valueOf(pSeed));
+        vR = java.math.BigDecimal.ZERO;
+        pAfter.set(_toBigDecimal(pSeed));
     }
 
     // Source: pkg_wb_probe.fnc (FUNCTION) — issue_144_expr_out_writeback.sql:40-45
-    public Long fnc(Long pSeed) {
-        return 0L;
+    public java.math.BigDecimal fnc(java.math.BigDecimal pSeed) {
+        return java.math.BigDecimal.ZERO;
     }
 }

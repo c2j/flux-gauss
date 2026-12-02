@@ -3,9 +3,9 @@
   "fixture": "issue_144_chain_loop_field.sql",
   "package_name": "issue_144_chain_loop_field",
   "files": {
-    "Service.java": "af1872707d5f0a6b",
-    "Mapper.java": "8c63f91d2381f78e",
-    "Mapper.xml": "bc045a9283df0348",
-    "ServiceTest.java": "b213282d6ae7b2db"
+    "Service.java": "8de8db46ed2c1886",
+    "Mapper.java": "7a1945df73c3b8e0",
+    "Mapper.xml": "e7561067aa5c26ce",
+    "ServiceTest.java": "4c6d95eb3acd4ecb"
   }
 }

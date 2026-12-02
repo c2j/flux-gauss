@@ -1,24 +1,25 @@
-package com.example.demo.mapper;
+        package com.example.demo.mapper;
 
+        import java.math.BigDecimal;
 import java.util.Map;
 
-import org.apache.ibatis.annotations.*;
+        import org.apache.ibatis.annotations.*;
 
-@Mapper
-public interface DynamicXmlMapper {
+        @Mapper
+        public interface DynamicXmlMapper {
 
+                // pkg_dynamic_xml.sql:47 — pkg_dynamic_xml.proc_conditional_query
+        Map<String, Object> selectProcConditionalQuery(@Param("pWhereClause") String pWhereClause, @Param("pOrderBy") String pOrderBy, @Param("pLimit") Integer pLimit);
         // pkg_dynamic_xml.sql:47 — pkg_dynamic_xml.proc_conditional_query
-Map<String, Object> selectProcConditionalQuery(@Param("pWhereClause") String pWhereClause, @Param("pOrderBy") String pOrderBy, @Param("pLimit") Integer pLimit);
-// pkg_dynamic_xml.sql:47 — pkg_dynamic_xml.proc_conditional_query
-Integer selectAuditLogCount(@Param("pTableName") String pTableName, @Param("pWhereClause") String pWhereClause, @Param("pOrderBy") String pOrderBy, @Param("pLimit") Integer pLimit);
-// pkg_dynamic_xml.sql:83 — pkg_dynamic_xml.proc_conditional_update
-int updateProcConditionalUpdate(@Param("pTableName") String pTableName, @Param("pId") Integer pId, @Param("pStatus") String pStatus, @Param("pAmount") Long pAmount, @Param("pRemark") String pRemark);
-// pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
-int insertProcMixedLogic(@Param("pTableName") String pTableName);
-// pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
-int insertAuditLog(@Param("pTableName") String pTableName, @Param("pMode") String pMode, @Param("vSql") String vSql);
-// pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
-int deleteProcMixedLogic(@Param("pTableName") String pTableName);
-// pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
-int insertAuditLog_1(@Param("pTableName") String pTableName, @Param("pMode") String pMode, @Param("vSql") String vSql);
-}
+        Integer selectAuditLogCount(@Param("pTableName") String pTableName, @Param("pWhereClause") String pWhereClause, @Param("pOrderBy") String pOrderBy, @Param("pLimit") Integer pLimit);
+        // pkg_dynamic_xml.sql:83 — pkg_dynamic_xml.proc_conditional_update
+        int updateProcConditionalUpdate(@Param("pTableName") String pTableName, @Param("pId") Integer pId, @Param("pStatus") String pStatus, @Param("pAmount") java.math.BigDecimal pAmount, @Param("pRemark") String pRemark);
+        // pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
+        int insertProcMixedLogic(@Param("pTableName") String pTableName);
+        // pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
+        int insertAuditLog(@Param("pTableName") String pTableName, @Param("pMode") String pMode, @Param("vSql") String vSql);
+        // pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
+        int deleteProcMixedLogic(@Param("pTableName") String pTableName);
+        // pkg_dynamic_xml.sql:126 — pkg_dynamic_xml.proc_mixed_logic
+        int insertAuditLog_1(@Param("pTableName") String pTableName, @Param("pMode") String pMode, @Param("vSql") String vSql);
+        }

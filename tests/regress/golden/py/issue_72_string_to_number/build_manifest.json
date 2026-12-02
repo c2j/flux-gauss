@@ -3,9 +3,9 @@
   "fixture": "issue_72_string_to_number.sql",
   "package_name": "issue_72_string_to_number",
   "files": {
-    "Service.java": "f21eb46e2fe6fa14",
+    "Service.java": "2e334f64b43fe18e",
     "Mapper.java": "6ac086785c4c4541",
     "Mapper.xml": "ad60a831c9ad8ba7",
-    "ServiceTest.java": "2af4f846806eadf0"
+    "ServiceTest.java": "555f563ee0895140"
   }
 }

@@ -33,19 +33,6 @@ public class Issue144InoutModesService {
         }
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
     private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
     private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
     private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
@@ -59,14 +46,14 @@ public class Issue144InoutModesService {
         }
     }
     // Source: pkg_inout_modes.fnc_inout (FUNCTION) — issue_144_inout_modes.sql:17-21
-    public Long fncInout(AtomicReference<BigDecimal> pX) {
+    public java.math.BigDecimal fncInout(AtomicReference<BigDecimal> pX) {
         pX.set(_bdAdd(_toBigDecimal(pX.get()), java.math.BigDecimal.valueOf(1)));
-        return _toLong(pX.get());
+        return pX.get();
     }
 
     // Source: pkg_inout_modes.fnc_inout_kw (FUNCTION) — issue_144_inout_modes.sql:22-26
-    public Long fncInoutKw(AtomicReference<BigDecimal> pX) {
+    public java.math.BigDecimal fncInoutKw(AtomicReference<BigDecimal> pX) {
         pX.set(_bdAdd(_toBigDecimal(pX.get()), java.math.BigDecimal.valueOf(1)));
-        return _toLong(pX.get());
+        return pX.get();
     }
 }

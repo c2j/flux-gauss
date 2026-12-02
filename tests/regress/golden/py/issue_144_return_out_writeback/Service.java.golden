@@ -19,14 +19,14 @@ public class Issue144ReturnOutWritebackService {
         this.issue144ReturnOutWritebackMapper = issue144ReturnOutWritebackMapper;
     }
     // Source: pkg_ret_callee.fnc_set (FUNCTION) — issue_144_return_out_writeback.sql:17-21
-    public Long fncSet(AtomicReference<BigDecimal> pO) {
+    public java.math.BigDecimal fncSet(AtomicReference<BigDecimal> pO) {
         pO.set(null);
         pO.set(java.math.BigDecimal.valueOf(5));
-        return Long.valueOf(6L);
+        return java.math.BigDecimal.valueOf(6);
     }
 
     // Source: pkg_ret_caller.fnc_drive (FUNCTION) — issue_144_return_out_writeback.sql:31-36
-    public Long fncDrive(AtomicReference<Integer> pSrc) {
-        return 0L;
+    public java.math.BigDecimal fncDrive(AtomicReference<Integer> pSrc) {
+        return java.math.BigDecimal.ZERO;
     }
 }

@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue154DivZeroMapper;
 import com.example.demo.service.Issue154DivZeroService;
+import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -26,8 +27,8 @@ class Issue154DivZeroServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncDiv_success() {
-        Long pA = 100L;
-        Long pB = 100L;
+        java.math.BigDecimal pA = new java.math.BigDecimal("99.99");
+        java.math.BigDecimal pB = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncDiv(pA, pB);
         assertNotNull(result);
@@ -36,8 +37,8 @@ class Issue154DivZeroServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncModZero_success() {
-        Long pA = 100L;
-        Long pB = 100L;
+        java.math.BigDecimal pA = new java.math.BigDecimal("99.99");
+        java.math.BigDecimal pB = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncModZero(pA, pB);
         assertNotNull(result);
@@ -46,7 +47,7 @@ class Issue154DivZeroServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncDivMixed_success() {
-        Long pA = 100L;
+        java.math.BigDecimal pA = new java.math.BigDecimal("99.99");
         Integer pB = 1;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncDivMixed(pA, pB);

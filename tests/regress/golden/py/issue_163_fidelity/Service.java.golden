@@ -33,44 +33,83 @@ public class Issue163FidelityService {
         int p = (pos instanceof Number) ? ((Number) pos).intValue() : Integer.parseInt(String.valueOf(pos));
         int l = (len instanceof Number) ? ((Number) len).intValue() : Integer.parseInt(String.valueOf(len));
         int start = Math.max(0, p - 1);
-        int end = Math.min(_b.length, start + Math.max(0, l));
+        long _endL = (long) start + Math.max(0L, (long) l);
+        int end = (int) Math.min((long) _b.length, _endL);
         if (start > end) start = end;
         return new String(java.util.Arrays.copyOfRange(_b, start, end), java.nio.charset.StandardCharsets.UTF_8);
     }
-    // Source: pkg_issue163_fidelity.prc_date_diff (PROCEDURE) — issue_163_fidelity.sql:19-22
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+    // Source: pkg_issue163_fidelity.prc_date_diff (PROCEDURE) — issue_163_fidelity.sql:22-25
     public void prcDateDiff(java.sql.Date pStart, java.sql.Date pEnd, AtomicReference<BigDecimal> pDays) {
         pDays.set(null);
-        pDays.set(java.math.BigDecimal.valueOf(Math.floorDiv(pEnd.getTime() - pStart.getTime(), 86400000L)));
+        pDays.set(java.math.BigDecimal.valueOf(java.time.temporal.ChronoUnit.DAYS.between((pStart).toLocalDate(), (pEnd).toLocalDate())));
     }
 
-    // Source: pkg_issue163_fidelity.prc_dec_out (PROCEDURE) — issue_163_fidelity.sql:24-27
+    // Source: pkg_issue163_fidelity.prc_dec_out (PROCEDURE) — issue_163_fidelity.sql:27-30
     public void prcDecOut(AtomicReference<BigDecimal> pAmt) {
         pAmt.set(null);
         pAmt.set(java.math.BigDecimal.valueOf(123.45d));
     }
 
-    // Source: pkg_issue163_fidelity.prc_rollback_handler (PROCEDURE) — issue_163_fidelity.sql:29-35
+    // Source: pkg_issue163_fidelity.prc_rollback_handler (PROCEDURE) — issue_163_fidelity.sql:32-38
     @Transactional
     public void prcRollbackHandler() {
         int _sqlRowCount = 0;
         try {
             _sqlRowCount = issue163FidelityMapper.updateAcctBal();
-        } catch (Exception e) { // EXCEPTION handlers — src: issue_163_fidelity.sql:29
+        } catch (Exception e) { // EXCEPTION handlers — src: issue_163_fidelity.sql:32
             try { org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (org.springframework.transaction.NoTransactionException e2) { /* no active transaction */ }
         }
     }
 
-    // Source: pkg_issue163_fidelity.prc_substrb (PROCEDURE) — issue_163_fidelity.sql:37-42
+    // Source: pkg_issue163_fidelity.prc_substrb (PROCEDURE) — issue_163_fidelity.sql:40-45
     public void prcSubstrb(String pS, AtomicReference<BigDecimal> pPos) {
         String vB = null;
         pPos.set(null);
         vB = String.valueOf(_substrb(String.valueOf(pS), (2), (3)));
-        pPos.set(java.math.BigDecimal.ZERO);
+        pPos.set(_toBigDecimal(String.valueOf(vB).getBytes(java.nio.charset.StandardCharsets.UTF_8).length));
     }
 
-    // Source: pkg_issue163_fidelity.prc_named_raise (PROCEDURE) — issue_163_fidelity.sql:44-48
+    // Source: pkg_issue163_fidelity.prc_named_raise (PROCEDURE) — issue_163_fidelity.sql:47-51
     public void prcNamedRaise() {
         Throwable myExc = null;
         throw new BusinessException("my_exc");
+    }
+
+    // Source: pkg_issue163_fidelity.prc_substrb2 (PROCEDURE) — issue_163_fidelity.sql:58-63
+    public void prcSubstrb2(String pS, AtomicReference<String> pOut) {
+        String vB = null;
+        pOut.set(null);
+        vB = String.valueOf(_substrb(String.valueOf(pS), (2)));
+        pOut.set(String.valueOf(vB));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_dst_diff (PROCEDURE) — issue_163_fidelity.sql:65-72
+    public void prcDstDiff(AtomicReference<BigDecimal> pOut) {
+        java.sql.Date vA = null;
+        java.sql.Date vB = null;
+        pOut.set(null);
+        vA = java.sql.Date.valueOf(String.valueOf("2024-03-09"));
+        vB = java.sql.Date.valueOf(String.valueOf("2024-03-11"));
+        pOut.set(java.math.BigDecimal.valueOf(java.time.temporal.ChronoUnit.DAYS.between((vA).toLocalDate(), (vB).toLocalDate())));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_select_into_out (PROCEDURE) — issue_163_fidelity.sql:74-77
+    public void prcSelectIntoOut(AtomicReference<BigDecimal> pOut) {
+        pOut.set(null);
+        pOut.set(_toBigDecimal(issue163FidelityMapper.selectAcctBal()));
     }
 }

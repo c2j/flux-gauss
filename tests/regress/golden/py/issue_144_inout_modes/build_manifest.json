@@ -3,9 +3,9 @@
   "fixture": "issue_144_inout_modes.sql",
   "package_name": "issue_144_inout_modes",
   "files": {
-    "Service.java": "f925957470fb58c1",
+    "Service.java": "13b8a58d5002b2cb",
     "Mapper.java": "d17f3a31f25b2cc6",
     "Mapper.xml": "1e0249158647ddfa",
-    "ServiceTest.java": "0f4054f2ea119a3d"
+    "ServiceTest.java": "6dc6d5795e291248"
   }
 }

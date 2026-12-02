@@ -27,57 +27,34 @@ public class Issue144InoutCallerService {
         }
     }
 
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Double.parseDouble(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) {
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
         if (a == null || b == null) return null;
-        if (b == 0.0) throw new ArithmeticException("division by zero");
-        return a / b;
-    }
-
-    private static java.math.BigDecimal _toBigDecimal(Object v) {
-        // mapper スカラー結果 → BigDecimal。null は null のまま返す
-        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
-        if (v == null) return null;
-        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
         try {
-            return new java.math.BigDecimal(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
         }
     }
     // Source: pkg_inout_callee.prc_set (PROCEDURE) — issue_144_inout_caller.sql:14-18
-    public void prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<BigDecimal> pONum) {
-        pOMsg.set("set-" + pIId);
-        pONum.set(_toBigDecimal(_dMul(_toDouble(pIId), _toDouble(10))));
+    public void prcSet(java.math.BigDecimal pIId, AtomicReference<String> pOMsg, AtomicReference<BigDecimal> pONum) {
+        pOMsg.set(String.valueOf("set-".toString().concat(pIId.toString())));
+        pONum.set(_bdMul(pIId, java.math.BigDecimal.valueOf(10)));
     }
 
     // Source: pkg_inout_caller.prc_drive (PROCEDURE) — issue_144_inout_caller.sql:28-41
-    public void prcDrive(Long pX) {
+    public void prcDrive(java.math.BigDecimal pX) {
         String vMsg = null;
-        Long vNum = 0L;
+        java.math.BigDecimal vNum = java.math.BigDecimal.ZERO;
         String vAfter = null;
         vMsg = "before";
-        vNum = Long.valueOf(1);
+        vNum = java.math.BigDecimal.valueOf(1);
         _unresolvedProcCall("pkg_inout_callee.prc_set");
         vAfter = vMsg;
-        if (vNum > 5) {
+        if (vNum.compareTo(java.math.BigDecimal.valueOf(5)) > 0) {
             vAfter = vAfter + "-big";
         }
     }

@@ -27,10 +27,10 @@ public class Issue144CrossblockDeclService {
         }
     }
     // Source: pkg_issue144xb_helper.helper (PROCEDURE) — issue_144_crossblock_decl.sql:7-16
-    public void helper(Long pIIn, AtomicReference<String> pOOut, AtomicReference<BigDecimal> pOFlag) {
+    public void helper(java.math.BigDecimal pIIn, AtomicReference<String> pOOut, AtomicReference<BigDecimal> pOFlag) {
         pOOut.set(null);
         pOFlag.set(null);
-        if (pIIn > 0) {
+        if (pIIn.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
             pOOut.set("ok");
             pOFlag.set(java.math.BigDecimal.valueOf(1));
         } else {
@@ -40,13 +40,13 @@ public class Issue144CrossblockDeclService {
     }
 
     // Source: pkg_issue144xb.prc_xblock (PROCEDURE) — issue_144_crossblock_decl.sql:34-51
-    public void prcXblock(Long pIId, AtomicReference<String> pOMsg) {
+    public void prcXblock(java.math.BigDecimal pIId, AtomicReference<String> pOMsg) {
         String vRetmsg = null;
-        Long vFlag = 0L;
+        java.math.BigDecimal vFlag = java.math.BigDecimal.ZERO;
         try {
             vRetmsg = null;
-            vFlag = Long.valueOf(0);
-            if (pIId > 0) {
+            vFlag = java.math.BigDecimal.ZERO;
+            if (pIId.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
                 _unresolvedProcCall("pkg_issue144xb_helper.helper");
             }
             _unresolvedProcCall("pkg_issue144xb_helper.helper");

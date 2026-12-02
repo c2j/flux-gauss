@@ -40,10 +40,10 @@ public class Issue83OutCrossPkgService {
 
     // Source: pkg_caller.run_daily (PROCEDURE) — issue_83_out_cross_pkg.sql:26-35
     public void runDaily(String pRunId) {
-        Long vRows = 0L;
-        Long vMonths = 0L;
+        java.math.BigDecimal vRows = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vMonths = java.math.BigDecimal.ZERO;
         _unresolvedProcCall("pkg_callee.build_incremental");
-        if (vRows > 0) {
+        if (vRows.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
         }
         _unresolvedProcCall("pkg_callee.plan_increment");
     }

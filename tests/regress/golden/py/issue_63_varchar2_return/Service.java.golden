@@ -19,39 +19,17 @@ public class Issue63Varchar2ReturnService {
         this.issue63Varchar2ReturnMapper = issue63Varchar2ReturnMapper;
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Double.parseDouble(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) {
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
         if (a == null || b == null) return null;
-        if (b == 0.0) throw new ArithmeticException("division by zero");
-        return a / b;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
     }
     // Source: pkg_issue63_ret.fnc_get_open_fund_value (FUNCTION) — issue_63_varchar2_return.sql:32-54
     public String fncGetOpenFundValue(String pIDate, String pIPriceDate, String pISecurityId) {
@@ -84,9 +62,9 @@ public class Issue63Varchar2ReturnService {
     }
 
     // Source: pkg_issue63_ret.fnc_get_price_num (FUNCTION) — issue_63_varchar2_return.sql:65-72
-    public Long fncGetPriceNum(String pIId) {
-        Long vTotal = Long.valueOf(0);
-        vTotal = _toLong(_dAdd(_toDouble(Objects.requireNonNullElse(vTotal, 0)), _toDouble(1)));
-        return Objects.requireNonNullElse(vTotal, 0);
+    public java.math.BigDecimal fncGetPriceNum(String pIId) {
+        java.math.BigDecimal vTotal = java.math.BigDecimal.valueOf(0);
+        vTotal = _bdAdd(Objects.requireNonNullElse(vTotal, java.math.BigDecimal.ZERO), java.math.BigDecimal.valueOf(1));
+        return Objects.requireNonNullElse(vTotal, java.math.BigDecimal.ZERO);
     }
 }

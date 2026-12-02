@@ -33,19 +33,6 @@ public class Issue144ToxUnboxConsumerService {
         }
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
     private static Double _toDouble(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).doubleValue();
@@ -70,14 +57,14 @@ public class Issue144ToxUnboxConsumerService {
 
     private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
     // Source: pkg_unbox.prc_unbox (PROCEDURE) — issue_144_tox_unbox_consumer.sql:22-39
-    public void prcUnbox(AtomicReference<BigDecimal> pOPrice, AtomicReference<BigDecimal> pOOut, String pS, Long pN) {
-        Long vR = 0L;
+    public void prcUnbox(AtomicReference<BigDecimal> pOPrice, AtomicReference<BigDecimal> pOOut, String pS, java.math.BigDecimal pN) {
+        java.math.BigDecimal vR = java.math.BigDecimal.ZERO;
         Double vD = 0.0d;
         pOOut.set(null);
         pOPrice.set(_toBigDecimal(_dRound(_toDouble(pOPrice.get()), _toDouble(2))));
         vD = _dRound(_toDouble(pS), _toDouble(1));
         pOOut.set(_toBigDecimal(pS));
-        vR = _toLong(_dAdd(_toDouble(pS), _toDouble(1)));
-        pN = _toLong(pS);
+        vR = _toBigDecimal(_dAdd(_toDouble(pS), _toDouble(1)));
+        pN = _toBigDecimal(pS);
     }
 }

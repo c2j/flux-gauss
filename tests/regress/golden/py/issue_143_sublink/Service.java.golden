@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue143SublinkMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -22,10 +23,10 @@ public class Issue143SublinkService {
         throw new UnsupportedOperationException("ScalarSublink subquery predicate not supported at " + procId);
     }
     // Source: pkg_issue143sub.f_any (FUNCTION) — issue_143_sublink.sql:10-16
-    public Long fAny(Long pValue) {
+    public java.math.BigDecimal fAny(java.math.BigDecimal pValue) {
         if (_unsupportedScalarSublink("pkg_issue143sub.f_any")) {
-            return Long.valueOf(1L);
+            return java.math.BigDecimal.valueOf(1);
         }
-        return Long.valueOf(0L);
+        return java.math.BigDecimal.valueOf(0);
     }
 }

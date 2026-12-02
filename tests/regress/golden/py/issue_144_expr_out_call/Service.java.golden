@@ -42,41 +42,6 @@ public class Issue144ExprOutCallService {
         }
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Double.parseDouble(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
-        }
-    }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) {
-        if (a == null || b == null) return null;
-        if (b == 0.0) throw new ArithmeticException("division by zero");
-        return a / b;
-    }
-
     private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
     private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
     private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
@@ -90,33 +55,33 @@ public class Issue144ExprOutCallService {
         }
     }
     // Source: pkg_expr_helper.bump (FUNCTION) — issue_144_expr_out_call.sql:16-20
-    public Long bump(AtomicReference<BigDecimal> pX) {
+    public java.math.BigDecimal bump(AtomicReference<BigDecimal> pX) {
         pX.set(_bdAdd(_toBigDecimal(pX.get()), java.math.BigDecimal.valueOf(1)));
-        return _toLong(pX.get());
+        return pX.get();
     }
 
     // Source: pkg_expr_helper.wrap (FUNCTION) — issue_144_expr_out_call.sql:22-26
-    public Long wrap(Long pA, AtomicReference<BigDecimal> pB) {
-        pB.set(_toBigDecimal(_dMul(_toDouble(pA), _toDouble(2))));
-        return _toLong(pB.get());
+    public java.math.BigDecimal wrap(java.math.BigDecimal pA, AtomicReference<BigDecimal> pB) {
+        pB.set(_bdMul(pA, java.math.BigDecimal.valueOf(2)));
+        return pB.get();
     }
 
     // Source: pkg_expr_out.prc_cond (PROCEDURE) — issue_144_expr_out_call.sql:37-49
-    public void prcCond(Long pN) {
-        Long vOut = 0L;
-        Long vFlag = 0L;
-        vOut = Long.valueOf(0);
-        vFlag = Long.valueOf(0);
+    public void prcCond(java.math.BigDecimal pN) {
+        java.math.BigDecimal vOut = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vFlag = java.math.BigDecimal.ZERO;
+        vOut = java.math.BigDecimal.ZERO;
+        vFlag = java.math.BigDecimal.ZERO;
         if (_unresolvedCond("bump")) {
-            vFlag = Long.valueOf(1);
+            vFlag = java.math.BigDecimal.valueOf(1);
         }
-        vFlag = (long) (0L);
+        vFlag = java.math.BigDecimal.ZERO;
     }
 
     // Source: pkg_expr_out.fnc_ret (FUNCTION) — issue_144_expr_out_call.sql:51-57
-    public Long fncRet(Long pN) {
-        Long vOut = 0L;
-        vOut = Long.valueOf(0);
-        return _toLong(_dAdd(_toDouble(/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:fnc_ret */ null), _toDouble(pN)));
+    public java.math.BigDecimal fncRet(java.math.BigDecimal pN) {
+        java.math.BigDecimal vOut = java.math.BigDecimal.ZERO;
+        vOut = java.math.BigDecimal.ZERO;
+        return _bdAdd(/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[java.math.BigDecimal], caller=issue_144_expr_out_call.sql:fnc_ret */ null, pN);
     }
 }

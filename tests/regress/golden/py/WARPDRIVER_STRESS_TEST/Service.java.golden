@@ -762,7 +762,7 @@ public class WarpdriverStressTestService {
                 TransactionStatus _txSt2 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
                 boolean _txErr2 = false;
                 try {
-                    pFinalBal.set(((java.math.BigDecimal) warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
+                    pFinalBal.set(_toBigDecimal(warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
                 } catch (RuntimeException | Error _txEx2) {
                     _txErr2 = true;
                     transactionManager.rollback(_txSt2);

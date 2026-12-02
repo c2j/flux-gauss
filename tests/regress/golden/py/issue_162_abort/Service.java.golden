@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue162AbortMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -17,27 +18,28 @@ public class Issue162AbortService {
         this.issue162AbortMapper = issue162AbortMapper;
     }
 
-    private static Long _toLong(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
         try {
-            return Long.parseLong(_s);
+            return new java.math.BigDecimal(_s);
         } catch (NumberFormatException _nfe) {
             throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
         }
     }
 
     // unresolved-callee throw-stub — callee overload unresolved
-    public Object fncNeverDefined(Long pa, String pb) {
-        // TODO: implement fncNeverDefined(Long pa, String pb) — issue_162_abort.sql:prc_caller
-        throw new UnsupportedOperationException("unresolved callee issue_162_abort.fncNeverDefined(Long pa, String pb) — caller=issue_162_abort.sql:prc_caller");
+    public java.math.BigDecimal fncNeverDefined(java.math.BigDecimal pa, String pb) {
+        // TODO: implement fncNeverDefined(java.math.BigDecimal pa, String pb) — issue_162_abort.sql:prc_caller
+        throw new UnsupportedOperationException("unresolved callee issue_162_abort.fncNeverDefined(java.math.BigDecimal pa, String pb) — caller=issue_162_abort.sql:prc_caller");
     }
     // Source: issue_162_abort.prc_caller (PROCEDURE) — issue_162_abort.sql:14-18
-    public void prcCaller(Long pIn) {
-        Long vNum = 0L;
-        vNum = _toLong(this.fncNeverDefined(((Number) (pIn)).longValue(), "x"));
+    public void prcCaller(java.math.BigDecimal pIn) {
+        java.math.BigDecimal vNum = java.math.BigDecimal.ZERO;
+        vNum = _toBigDecimal(this.fncNeverDefined(pIn, "x"));
     }
 }
