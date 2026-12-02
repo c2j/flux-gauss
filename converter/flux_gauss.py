@@ -510,9 +510,93 @@ STUB_REASONS: dict[tuple, list[str]] = {}  # key=(proc.name, param_count) → li
 FIDELITY_STUBS: list = []  # [(proc_id, func_name, context, source_file)]
 # #152 B：测试绿灯口径四类计数（mock 单测 / itest 各一套）
 TEST_GREENLIGHT: dict = {
-    "mock": {"verified": 0, "unverified_disabled": 0, "asserted": 0, "not_asserted": 0, "not_asserted_items": []},
-    "itest": {"verified": 0, "unverified_disabled": 0, "asserted": 0, "not_asserted": 0, "not_asserted_items": []},
+    "mock": {"verified": 0, "unverified_disabled": 0, "asserted": 0, "not_asserted": 0, "not_asserted_items": [],
+             "oracle_methods": 0, "oracle_asserts": 0, "gated_methods": 0, "assumption_gates": 0,
+             "gated_items": []},
+    "itest": {"verified": 0, "unverified_disabled": 0, "asserted": 0, "not_asserted": 0, "not_asserted_items": [],
+              "oracle_methods": 0, "oracle_asserts": 0, "gated_methods": 0, "assumption_gates": 0,
+              "gated_items": []},
 }
+# #154 r3-B：on_div_zero 配置（默认 error —— 对齐 openGauss `division by
+# zero` ERROR 语义：_bdDiv 走 BigDecimal.divide 抛 ArithmeticException）。
+# null 模式才启用零分母→NULL 守卫（含 DECIMAL128），并按过程列入报告。
+_ON_DIV_ZERO_MODE = "error"
+DIV_ZERO_NULL_PROCS: list = []  # [(proc_id, source_file)] null 模式受影响过程
+DIV_HELPER_PROCS: list = []  # [(proc_id, source_file)] 实际调用除法 helper 的过程
+
+
+def _arith_div_sources() -> dict:
+    """_dDiv/_dMod helper 的守卫表达式（null 模式三元式；error 模式由
+    _d_div_mod_java_lines() 发射块体以支持零分母抛错）。"""
+    return {
+        "_dDiv": "(a == null || b == null || b == 0.0) ? null : a / b",
+        "_dMod": "(a == null || b == null || b == 0.0) ? null : a % b",
+    }
+
+
+def _d_div_mod_java_lines(name: str, op: str) -> list:
+    """_dDiv/_dMod helper（#154 r3-B）。
+
+    error（默认）：null 守卫后零分母显式抛 ArithmeticException
+    「division by zero」——对齐 openGauss 对 float8 除法的 ERROR 语义
+    （Java 原生 `a/0.0` 会静默得到 Infinity/NaN，r2 前的行为同样是错的，
+    本轮一并纠正）。
+    null（显式配置）：零分母返回 NULL，报告按过程披露。"""
+    if _ON_DIV_ZERO_MODE == "null":
+        src = _arith_div_sources()[name]
+        return [f"    private static Double {name}(Double a, Double b) {{ return {src}; }}"]
+    return [
+        f"    private static Double {name}(Double a, Double b) {{",
+        "        if (a == null || b == null) return null;",
+        "        if (b == 0.0) throw new ArithmeticException(\"division by zero\");",
+        f"        return a {op} b;",
+        "    }",
+    ]
+
+
+def _bd_div_java_lines() -> list:
+    """_bdDiv helper 方法体（#154 r3-B）。
+
+    error（默认）：先走原生 `a.divide(b)`——零分母抛 ArithmeticException
+    「Division by zero」，对齐 openGauss `division by zero` ERROR；非终止
+    小数无法精确表示时按 MathContext(40, HALF_UP) 舍入（PG numeric 同样
+    总是产出有限精度结果，绝不抛 non-terminating）。
+    null（显式配置）：零分母返回 NULL，偏离 DB 语义，报告按过程披露。"""
+    if _ON_DIV_ZERO_MODE == "null":
+        return [
+            "    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null || b.signum() == 0) ? null : a.divide(b, java.math.MathContext.DECIMAL128); }",
+        ]
+    return [
+        "    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {",
+        "        if (a == null || b == null) return null;",
+        "        try {",
+        "            return a.divide(b);",
+        "        } catch (ArithmeticException e) {",
+        "            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR",
+        "            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));",
+        "        }",
+        "    }",
+    ]
+
+
+def _record_div_zero_null_procs(pkg: "PackageInfo") -> None:
+    """登记本包内实际调用除法 helper 的过程（报告披露）。
+
+    on_div_zero=null 时这些过程在零分母时返回 NULL（偏离 openGauss
+    `division by zero` ERROR），逐过程列入报告；error 模式下仅统计
+    helper 使用面，语义说明见报告「除法语义」节。"""
+    for proc in getattr(pkg, "procedures", []):
+        body = "\n".join(getattr(proc, "java_logic_lines", []) or [])
+        if not re.search(r'\b_(?:dDiv|dMod|bdDiv)\s*\(', body):
+            continue
+        proc_id = f"{proc.package}.{proc.proc_name}"
+        entry = (proc_id, proc.source_file or "")
+        if entry not in DIV_HELPER_PROCS:
+            DIV_HELPER_PROCS.append(entry)
+        if _ON_DIV_ZERO_MODE == "null" and entry not in DIV_ZERO_NULL_PROCS:
+            DIV_ZERO_NULL_PROCS.append(entry)
+
+
 UNSUPPORTED_FUNCTIONS = []
 TODO_SUMMARY = []  # Collects (category, proc_id, source_file, detail) for diagnostic
 _MISSING_OVERLOADS: dict[str, list[tuple[str, list[tuple[str, str]]]]] = {}  # pkg → [(method_name, [(java_type, param_name)])]
@@ -593,16 +677,121 @@ _GREENLIGHT_ASSERT_RE = re.compile(
     r'|assertIterableEquals|assertArrayEquals|assertThat|assertThrows)\s*\(')
 
 
+# #154 r3-C：effective oracle —— enabled 方法中「至少含 1 条未被
+# assumeTrue 门控覆盖」的断言才算有效预言。
+_ASSUME_TRUE_RE = re.compile(r'Assumptions\.assumeTrue\s*\(')
+
+
+def _top_level_comma(s: str) -> int:
+    depth = 0
+    in_str = False
+    esc = False
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return i
+    return -1
+
+
+def _call_arg_text(src: str, open_paren_idx: int):
+    """括号配对取调用实参文本与结束下标。"""
+    depth = 0
+    i = open_paren_idx
+    start = i + 1
+    in_str = False
+    esc = False
+    while i < len(src):
+        ch = src[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return src[start:i], i + 1
+        i += 1
+    return src[start:], len(src)
+
+
+def _ungated_assert_stats(method_src: str):
+    """返回 (ungated_assert_count, has_ungated)。
+
+    剔除全部 assumeTrue(...) 调用并收集其条件；剩余断言中与 gate 条件
+    同实参的 assertTrue/assertFalse、实参出现在 gate 条件里的
+    assertNotNull/assertNull 视为门控；verify(...) 与其它断言恒未门控。"""
+    gate_conds = []
+    masked = method_src
+    while True:
+        m = _ASSUME_TRUE_RE.search(masked)
+        if not m:
+            break
+        args, end = _call_arg_text(masked, m.end() - 1)
+        tc = _top_level_comma(args)
+        gate_conds.append(re.sub(r"\s+", "", args[:tc] if tc >= 0 else args))
+        masked = masked[:m.start()] + " " + masked[end:]
+
+    ungated = 0
+    for am in re.finditer(
+            r'\b(assertTrue|assertFalse|assertNotNull|assertNull|assertEquals'
+            r'|assertNotEquals|assertIterableEquals|assertArrayEquals|assertThat)\s*\(',
+            masked):
+        kind = am.group(1)
+        argtext, _ = _call_arg_text(masked, am.end() - 1)
+        tc = _top_level_comma(argtext)
+        first = re.sub(r"\s+", "", argtext[:tc] if tc >= 0 else argtext)
+        if kind in ("assertTrue", "assertFalse"):
+            if first in gate_conds:
+                continue
+        elif kind in ("assertNotNull", "assertNull"):
+            expr = first
+            want = f"{expr}!=null"
+            want_null = f"{expr}==null"
+            hit = any(want in g or want_null in g for g in gate_conds)
+            if kind == "assertNotNull" and hit and any(f"{expr}!=null" in g for g in gate_conds):
+                continue
+            if kind == "assertNull" and any(want_null in g for g in gate_conds):
+                continue
+        ungated += 1
+    ungated += len(re.findall(r'\bverify\s*\(', masked))
+    return ungated, ungated > 0
+
+
 def _greenlight_account(test_methods: list, kind: str) -> None:
     """#152 B：按生成的方法体逐个归入四类绿灯计数。
 
     - unverified(disabled)：带 @Disabled，不参与 verified/asserted 统计；
     - verified：未禁用；其中有有效断言（JUnit assert*/Mockito verify）→ asserted，
-      否则 not_asserted（记入风险汇总明细）。"""
+      否则 not_asserted（记入风险汇总明细）。
+    #154 r3-C：另计 effective oracle / 全门控方法 / assumeTrue 门控点数。"""
     stats = TEST_GREENLIGHT.setdefault(kind, {
         "verified": 0, "unverified_disabled": 0,
-        "asserted": 0, "not_asserted": 0, "not_asserted_items": []})
+        "asserted": 0, "not_asserted": 0, "not_asserted_items": [],
+        "oracle_methods": 0, "oracle_asserts": 0, "gated_methods": 0,
+        "assumption_gates": 0, "gated_items": []})
     for m in test_methods:
+        stats["assumption_gates"] += len(re.findall(r'Assumptions\.assumeTrue\s*\(', m))
         # mock 侧用全限定 @org.junit.jupiter.api.Disabled(...)，itest 侧用
         # import 后的 @Disabled(...)——两种形态都要识别为 unverified。
         if re.search(r'@(?:[\w.]+\.)?Disabled\s*\(', m):
@@ -616,6 +805,17 @@ def _greenlight_account(test_methods: list, kind: str) -> None:
             _mn = next((l.strip().split("void ")[1].split("(")[0]
                         for l in m.split("\n") if "void " in l), "?")
             stats["not_asserted_items"].append(_mn)
+        _ung, _has = _ungated_assert_stats(m)
+        stats["oracle_asserts"] += _ung
+        if _has:
+            stats["oracle_methods"] += 1
+        elif _GREENLIGHT_ASSERT_RE.search(m) or re.search(r'\bverify\(', m):
+            stats["gated_methods"] += 1
+            _mn = next((l.strip().split("void ")[1].split("(")[0]
+                        for l in m.split("\n") if "void " in l), "?")
+            _gm = re.search(r'assumeTrue\([^,]+,\s*"([^"]*)"', m)
+            stats["gated_items"].append(
+                f"{_mn} → {_gm.group(1) if _gm else 'assumption gate'}")
 
 
 def _proc_fidelity_signals(proc: "ProcedureInfo") -> list:
@@ -16793,6 +16993,9 @@ def generate_project(output_dir: str, packages: list, changed_packages: set = No
     base_path = Path(output_dir)
     base_path.mkdir(parents=True, exist_ok=True)
 
+    global _ON_DIV_ZERO_MODE
+    _ON_DIV_ZERO_MODE = str((config or {}).get("on_div_zero", "error")).strip().lower() or "error"
+
     if not (base_path / "pom.xml").exists():
         _write_pom_xml(base_path, config)
         _write_application_yml(base_path, config)
@@ -17668,25 +17871,88 @@ def _find_top_level_keyword(sql: str, keyword: str):
     return None
 
 
-def _stub_unresolved_dyn_tables(sql_text: str, proc: ProcedureInfo) -> str:
-    """#154 r2：表名位置的未解析动态占位符 `${var}`（可带 `_suffix`）在
-    运行时变量为空时会拼出 `from null` 字面 SQL（errorBranch 路径）。
-    升级为 fidelityStub：占位表名整体替换为不存在的哨兵 relation，
-    由 DB 显式报 relation-does-not-exist，而不是产生 `from null`。"""
-    stub_vars = []
+# #154 r3-A：mapper SQL 中 `${var}` 插值的运行期绑定分级报告。
+# 每项 = (proc_id, method_id, var, position, status, source_file)；
+# position ∈ {"table","fragment"}，status ∈ {"runnable-with-binding","stubbed"}。
+DYNAMIC_SQL_VARS: list = []
 
-    def _repl(m):
-        stub_vars.append(m.group(3))
+
+def _dyn_sql_bound_names(proc: ProcedureInfo, dml) -> set:
+    """本 dml 的 mapper 方法会绑定的参数名集合（对齐 _build_mapper_method）。"""
+    names = set()
+    for p in getattr(proc, "parameters", []) or []:
+        if p.mode and p.mode.upper() == "OUT":
+            continue
+        names.add(p.java_name)
+    if dml is not None:
+        names.update(jn for jn, _ in _dml_used_local_vars(proc, dml))
+        names.update(jn for jn, _ in (dml.extra_params or []))
+    return names
+
+
+def _dyn_sql_assigned_names(proc: ProcedureInfo) -> set:
+    """Service 方法体内被赋过非 null 值的标识符集合。"""
+    assigned = set()
+    for line in getattr(proc, "java_logic_lines", []) or []:
+        for m in re.finditer(r'\b([A-Za-z_]\w*)\s*=(?!=)\s*([^;=\n]+)', line):
+            rhs = m.group(2).strip()
+            if rhs and rhs.lower() != "null":
+                assigned.add(m.group(1))
+    return assigned
+
+
+def _stub_unresolved_dyn_tables(sql_text: str, proc: ProcedureInfo,
+                                dml=None, method_id: str = "") -> str:
+    """#154 r3-A：扫描最终 mapper SQL 的全部 `${var}` 插值并分级：
+
+    - 表名位置（FROM/INTO/UPDATE/JOIN/TABLE）：仅当该 var 在所属 Service
+      方法内无任何非空赋值 且 mapper 接口无对应 @Param 绑定时才替换为
+      哨兵 relation（显式 relation-not-exist）；有绑定的保留 `${}` 并在
+      报告标 runnable-with-binding（如 vTableName 由 par_*_model 运行期
+      解析，GOTO 守卫保证非空）。
+    - 片段位 `${var}`：有绑定保留并列风险；无绑定替换为 fidelityStub
+      注释（不再拼出 "null" 字面片段）。
+    全部条目登记 DYNAMIC_SQL_VARS 供转换报告分级列出。"""
+    bound_names = _dyn_sql_bound_names(proc, dml)
+    assigned_names = _dyn_sql_assigned_names(proc)
+    proc_id = f"{proc.package}.{proc.proc_name}" if proc else "unknown"
+    src = proc.source_file if proc else ""
+
+    def _record(var: str, position: str, status: str):
+        entry = (proc_id, method_id, var, position, status, src)
+        if entry not in DYNAMIC_SQL_VARS:
+            DYNAMIC_SQL_VARS.append(entry)
+
+    _seen_table = set()
+
+    def _repl_table(m):
+        var = m.group(3)
+        _seen_table.add(var)
+        if var in bound_names or var in assigned_names:
+            _record(var, "table", "runnable-with-binding")
+            return m.group(0)
+        _record(var, "table", "stubbed")
+        _record_fidelity_stub(var, proc, "dynamic table name")
         return (f"{m.group(1)} __fluxgauss_unresolved_table_name__"
-                f" /* fidelityStub: unresolved dynamic table name {m.group(3)} */")
+                f" /* fidelityStub: unresolved dynamic table name {var} */")
 
     out = re.sub(
         r'\b(from|into|update|join|table)\s+(\$\{(\w+)\}\w*)',
-        _repl, sql_text, flags=re.IGNORECASE,
+        _repl_table, sql_text, flags=re.IGNORECASE,
     )
-    for _v in stub_vars:
-        _record_fidelity_stub(_v, proc, "dynamic table name")
-    return out
+
+    def _repl_frag(m):
+        var = m.group(1)
+        if var in _seen_table:
+            return m.group(0)
+        if var in bound_names or var in assigned_names:
+            _record(var, "fragment", "runnable-with-binding")
+            return m.group(0)
+        _record(var, "fragment", "stubbed")
+        _record_fidelity_stub(var, proc, "unbound dynamic sql fragment")
+        return f"/* fidelityStub: unbound dynamic fragment ${{{var}}} */"
+
+    return re.sub(r'\$\{(\w+)\}', _repl_frag, out)
 
 
 def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
@@ -17909,7 +18175,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
     # literal "null" when the runtime var is unset (errorBranch paths). Upgrade
     # the table reference to an explicit fidelityStub marker — a bogus
     # relation name that fails fast at the DB instead of emitting `from null`.
-    sql = _stub_unresolved_dyn_tables(sql, proc)
+    sql = _stub_unresolved_dyn_tables(sql, proc, dml, dml.method_id)
 
     effective_local_vars = dict(proc.local_vars) if proc.local_vars else {}
     for ep_java_name, ep_java_type in dml.extra_params:
@@ -18145,7 +18411,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
         base_sql = dml.base_sql
         if base_sql:
             base_sql = _convert_params_to_mybatis(base_sql, proc.parameters, effective_local_vars)
-            base_sql = _stub_unresolved_dyn_tables(base_sql, proc)
+            base_sql = _stub_unresolved_dyn_tables(base_sql, proc, dml, dml.method_id)
             base_sql = base_sql.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             base_sql = base_sql.rstrip()
             if base_sql.endswith(";"):
@@ -18811,7 +19077,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
         lines.append("    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
         lines.append("    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
-        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }")
+        lines.extend(_d_div_mod_java_lines("_dDiv", "/"))
     if "_dUnary(" in all_body_text or "_dBin(" in all_body_text:
         lines.append("")
         lines.append("    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
@@ -18821,7 +19087,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
     if "_dMod(" in all_body_text:
         lines.append("")
-        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a % b; }")
+        lines.extend(_d_div_mod_java_lines("_dMod", "%"))
     if "_dTrunc(" in all_body_text or "_dSign(" in all_body_text:
         lines.append("")
         lines.append("    private static Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
@@ -18834,7 +19100,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
         lines.append("    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
         lines.append("    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
-        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null || b.signum() == 0) ? null : a.divide(b, java.math.MathContext.DECIMAL128); }")
+        lines.extend(_bd_div_java_lines())
     if "_bdRound(" in all_body_text or "_bdAbs(" in all_body_text or "_bdCeil(" in all_body_text:
         lines.append("")
         lines.append("    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
@@ -19098,7 +19364,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }")
         lines.append("    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }")
         lines.append("    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }")
-        lines.append("    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }")
+        lines.extend(_d_div_mod_java_lines("_dDiv", "/"))
     if _post_need("_dUnary(") or _post_need("_dBin("):
         lines.append("")
         lines.append("    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }")
@@ -19108,7 +19374,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }")
     if _post_need("_dMod("):
         lines.append("")
-        lines.append("    private static Double _dMod(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a % b; }")
+        lines.extend(_d_div_mod_java_lines("_dMod", "%"))
     if _post_need("_dTrunc(") or _post_need("_dSign("):
         lines.append("")
         lines.append("    private static Integer _dTrunc(Double v) { return v == null ? null : (int) Math.floor(v); }")
@@ -19121,7 +19387,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }")
         lines.append("    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }")
         lines.append("    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }")
-        lines.append("    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null || b.signum() == 0) ? null : a.divide(b, java.math.MathContext.DECIMAL128); }")
+        lines.extend(_bd_div_java_lines())
     if _post_need("_bdRound(") or _post_need("_bdAbs(") or _post_need("_bdCeil("):
         lines.append("")
         lines.append("    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }")
@@ -19194,6 +19460,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
             lines.append(mline)
     lines.append("}")
     content = "\n".join(lines) + "\n"
+    _record_div_zero_null_procs(pkg)
     _write_source_file(java_dir / f"{class_name}.java", content)
 
 
@@ -21056,12 +21323,16 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
     # 1. Validation literal sampling — 首个在函数体中与该参做相等性比较的
     # 字面量（#144 batch7：补 Objects.equals/.equals 形态，原仅覆盖
     # Arrays.asList.contains；CASE/三元枚举守卫同样需要域内取值）。
+    # #154 r3-B/D：equals 形态收集全部字面量后按出现频次取最模式值——
+    # 「0/1/2」型 flag 参中高频值通常对应主路径分支（fncGetBondYjlx 的
+    # pIFlag="2" 是唯一能让 vActdays=360、避开除零 ERROR 的域值）。
     _esc_jn = re.escape(jn)
     # #144 batch7 续：`"string" in java_type.lower()` 会把
     # `Map<String, Object>` 误判为 String（demo MapperParamTest 族）——
     # 按去泛型后的基类型精确判定。
     _jt_base = param.java_type.split("<", 1)[0].strip()
     _is_str_param = _jt_base in ("String", "Object", "java.lang.String")
+    _eq_lit_counts = {}
     for line in proc.java_logic_lines:
         m = re.search(r'Arrays\.asList\(([^)]*)\)\s*\.contains\(\s*(?:String\.valueOf\(\s*)?' + _esc_jn + r'\s*\)?\s*\)', line)
         if m:
@@ -21069,13 +21340,17 @@ def _domain_test_value(proc: ProcedureInfo, param, pkg=None) -> str:
             if lits and _is_str_param:
                 return f'"{lits[0]}"'
         _bjn = r'\b' + _esc_jn
-        _eq = (re.search(r'Objects\.equals\(\s*' + _bjn + r'\s*,\s*"([^"]+)"\s*\)', line)
-               or re.search(r'Objects\.equals\(\s*"([^"]+)"\s*,\s*' + _bjn + r'\s*\)', line)
-               or re.search(r'String\.valueOf\(\s*' + _bjn + r'\s*\)\.equals\(\s*"([^"]+)"\s*\)', line)
-               or re.search(_bjn + r'\.equals\(\s*"([^"]+)"\s*\)', line)
-               or re.search(r'"([^"]+)"\.equals\(\s*' + _bjn + r'\s*\)', line))
-        if _eq and _is_str_param:
-            return f'"{_eq.group(1)}"'
+        for _em in re.finditer(
+                r'Objects\.equals\(\s*' + _bjn + r'\s*,\s*"([^"]+)"\s*\)'
+                r'|Objects\.equals\(\s*"([^"]+)"\s*,\s*' + _bjn + r'\s*\)'
+                r'|String\.valueOf\(\s*' + _bjn + r'\s*\)\.equals\(\s*"([^"]+)"\s*\)'
+                r'|' + _bjn + r'\.equals\(\s*"([^"]+)"\s*\)'
+                r'|"([^"]+)"\.equals\(\s*' + _bjn + r'\s*\)', line):
+            _lit = next(g for g in _em.groups() if g is not None)
+            _eq_lit_counts[_lit] = _eq_lit_counts.get(_lit, 0) + 1
+    if _eq_lit_counts and _is_str_param:
+        # max 对平票取先插入者（dict 保序）——与旧「取首个」行为一致
+        return f'"{max(_eq_lit_counts, key=_eq_lit_counts.get)}"'
     # 2. Date-prefix usage: `to_date(x || '-01')` appears in declaration
     # defaults (local_var_defaults) or arithmetic lines. Scan the whole pkg:
     # a param may be validated inside a cross-called method (verifyFingerprint
@@ -21312,6 +21587,12 @@ def _default_test_value(java_type: str, param_name: str, pkg=None) -> str:
                 return f"new {svc_class}Service.{java_type}()"
     if "string" in lower or lower == "object":
         if "date" in name_lower:
+            # #154 r3-B：到期/结束类日期字段给晚于起始日的值——统一
+            # "20240101" 会让 `maturityDate - startDate` 类差值除数为 0，
+            # 触发 ArithmeticException（openGauss 同样 ERROR，测试数据
+            # 需给非零分母，而非靠引擎吞掉）。
+            if re.search(r'maturity|expir|deadline|end_?date|_end\b|due_?date', name_lower):
+                return "\"20241231\""
             # #144 batch7: Oracle VARCHAR2 日期参数语料惯例为 YYYYMMDD——
             # 过程体普遍 substr(x,5,2)/to_date(x,'YYYYMMDD')，ISO 形态
             # "2024-01-01" 会让 substr(5,2)="-0"/parseLong 崩溃。
@@ -21592,15 +21873,43 @@ _OUT_DIVERSION_RE = re.compile(
 _OUT_LITERAL_NONNULL_RE = re.compile(
     r'^\s*("(?:[^"\\]|\\.)*"|-?\d[\d.]*[dDfFlL]?|true|false)\s*$')
 
+# #154 r3-D：同级复合语句开头（if/for/while/do/switch/try/catch/finally/
+# else/case）——块正常完成后控制流继续，仅当块内含 return 才分流。
+_OUT_COMPOUND_RE = re.compile(
+    r'\b(?:if|else|for|while|do|switch|case|try|catch|finally)\b|\?\s*[^:]')
+# 同级裸分流语句（无条件离开方法/循环）。
+_OUT_SIBLING_EXIT_RE = re.compile(r'\b(?:return|throw|goto)\b')
+
 
 def _out_call_arg_sites(proc: ProcedureInfo, java_name: str) -> bool:
-    """OUT 是否被作为实参传给某个调用（this.m / xService.m）——被调方
-    在 mock/stub 下可能不回写或回写失败值，载体值不可信。"""
+    """OUT 是否被作为实参传给「mock/stub 下不回写」的调用。
+
+    #154 r3-D：同服务 `this.m(...)` 在 mock 单测里是真实执行（非 mock），
+    #其内部按同一 retcode 约定会回写 OUT 载体，不算不可证通路；只有
+    #跨服务注入调用 / mapper 调用 / 裸调用 / 未解析调用透传才视为
+    # 不可信。按括号栈定位每个实参的最内层被调者判定。"""
     jn = re.escape(java_name)
-    pat = re.compile(r'[(,]\s*' + jn + r'\s*[,)]')
+    argpat = re.compile(r'[(,]\s*' + jn + r'\s*[,)]')
+    callopen = re.compile(r'([A-Za-z_][\w.]*)\s*\(')
+    stack = []
     for line in getattr(proc, "java_logic_lines", []) or []:
-        if pat.search(line):
-            return True
+        line2 = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+        events = []
+        for cm in callopen.finditer(line2):
+            events.append((cm.start(), 0, cm.group(1)))
+        for pm in argpat.finditer(line2):
+            events.append((pm.start(), 1, None))
+        for i, ch in enumerate(line2):
+            if ch == ')':
+                events.append((i, 2, None))
+        for _pos, kind, callee in sorted(events, key=lambda e: e[0]):
+            if kind == 0:
+                stack.append(callee)
+            elif kind == 2:
+                if stack:
+                    stack.pop()
+            elif stack and not stack[-1].startswith(("this.", "super.")):
+                return True
     return False
 
 
@@ -21625,7 +21934,11 @@ def _out_mainline_nonnull_set(proc: ProcedureInfo, java_name: str) -> bool:
         arg = m.group(1).strip()
         if arg == "null" or "__out_arg" in arg or not _OUT_LITERAL_NONNULL_RE.match(arg):
             continue
-        # 候选主线写入点：回扫此前是否存在同级/更外层分支语句
+        # 候选主线写入点：回扫此前是否存在分流语句。
+        # #154 r3-D：只有「严格外层」的包裹结构（dj < d）才可能让候选
+        # 写入不可达（候选在 if/for 体内即条件执行）；同级（dj == d）
+        # 的复合语句块正常完成后控制流继续，只有块内含 return 才分流；
+        # 同级裸 return/throw 才直接判死。最外层 try 边界透明。
         reliable = True
         first_outer_try = True
         for j in range(i):
@@ -21636,6 +21949,21 @@ def _out_mainline_nonnull_set(proc: ProcedureInfo, java_name: str) -> bool:
             if dj == 0 and first_outer_try and re.match(r'^\s*try\s*\{', lj):
                 first_outer_try = False
                 continue  # 最外层 try 边界透明
+            if dj == d:
+                if _OUT_COMPOUND_RE.search(lj):
+                    # 复合块：扫描其整个 extent（至深度回落到 dj）内
+                    # 是否有 return——有则该路径绕过候选写入。
+                    k = j + 1
+                    while k < len(lines) and depths[k] > dj:
+                        k += 1
+                    if re.search(r'\breturn\b', "\n".join(lines[j:k])):
+                        reliable = False
+                        break
+                    continue
+                if _OUT_SIBLING_EXIT_RE.search(lj):
+                    reliable = False
+                    break
+                continue
             if _OUT_DIVERSION_RE.search(lj):
                 reliable = False
                 break
@@ -25428,12 +25756,41 @@ def _render_report_markdown(report: ConversionReport) -> str:
     _gl_not_asserted = _gl["mock"]["not_asserted"] + _gl["itest"]["not_asserted"]
     _gl_fidelity = len(FIDELITY_STUBS)
     lines.append(f"| ✅ 测试 verified | {_gl_verified} |")
-    lines.append(f"| ⏭ 测试 unverified (disabled) | {_gl_disabled} |")
+    lines.append(f"| ⏭ 测试 unverified (@Disabled) | {_gl_disabled} |")
     lines.append(f"| 🧪 测试 asserted | {_gl_asserted} |")
     _na_flag = "⚠️" if _gl_not_asserted else ""
     lines.append(f"| {_na_flag} 测试 not-asserted | {_gl_not_asserted} |")
+    # #154 r3-C：effective oracle —— 含未门控断言的 enabled 方法数；
+    # 全门控（断言全被 assumeTrue 覆盖）方法单独计数，与 @Disabled 区分。
+    _gl_oracle = (_gl["mock"]["oracle_methods"] + _gl["itest"]["oracle_methods"])
+    _gl_oracle_asserts = (_gl["mock"]["oracle_asserts"] + _gl["itest"]["oracle_asserts"])
+    _gl_gated = (_gl["mock"]["gated_methods"] + _gl["itest"]["gated_methods"])
+    _gl_gates = (_gl["mock"]["assumption_gates"] + _gl["itest"]["assumption_gates"])
+    lines.append(f"| 🎯 有效 oracle 方法（enabled 且含未门控断言） | {_gl_oracle} |")
+    lines.append(f"| 🔒 全门控方法（断言全被 assumeTrue 覆盖，运行时 abort） | {_gl_gated} |")
+    lines.append(f"| 🧷 assumeTrue 门控点数 | {_gl_gates} |")
     if _gl_fidelity:
         lines.append(f"| ⚠️ SQL 保真 stub（无法忠实改写的函数） | {_gl_fidelity} |")
+    lines.append("")
+    # #154 r3-C：oracle 口径明细（unit / itest 分列）
+    lines.append("**有效 oracle 口径**（#154 r3-C）：enabled 测试方法中，"
+                 "至少存在 1 条未被 `Assumptions.assumeTrue` 门控覆盖的断言"
+                 "（JUnit assert* / Mockito verify）才计入 oracle；"
+                 "断言全部被门控的方法在运行时以 assumption-abort 计入 Skipped，"
+                 "与 @Disabled 的 unverified(disabled) 是两类不同原因，"
+                 "已在上表分列。")
+    lines.append("")
+    lines.append("| 口径 | unit(mock) | itest | 合计 |")
+    lines.append("|------|------------|-------|------|")
+    for _lbl, _key in (("verified", "verified"), ("asserted", "asserted"),
+                       ("not-asserted", "not_asserted"),
+                       ("oracle 方法", "oracle_methods"),
+                       ("oracle 未门控断言数", "oracle_asserts"),
+                       ("全门控方法", "gated_methods"),
+                       ("assumeTrue 门控点", "assumption_gates")):
+        lines.append(f"| {_lbl} | {_gl['mock'].get(_key, 0)} | "
+                     f"{_gl['itest'].get(_key, 0)} | "
+                     f"{_gl['mock'].get(_key, 0) + _gl['itest'].get(_key, 0)} |")
     lines.append("")
 
     # #152 B1：not-asserted 非零 → 输出风险汇总
@@ -25445,6 +25802,21 @@ def _render_report_markdown(report: ConversionReport) -> str:
             _items = _gl[_kind].get("not_asserted_items") or []
             if _items:
                 lines.append(f"- {_kind}: " + ", ".join(f"`{i}`" for i in _items))
+        lines.append("")
+
+    # #154 r3-D：全门控方法清单（方法 → 门控原因），供逐条人工复核
+    _gated_all = (_gl["mock"].get("gated_items") or []) + \
+        (_gl["itest"].get("gated_items") or [])
+    if _gated_all:
+        lines.append("**🔒 全门控方法清单**（断言全部被 `Assumptions.assumeTrue` "
+                     "覆盖，运行时 assumption-abort 计 Skipped）：")
+        lines.append("")
+        for _kind in ("mock", "itest"):
+            _items = _gl[_kind].get("gated_items") or []
+            if _items:
+                lines.append(f"- {_kind}:")
+                for _it in _items:
+                    lines.append(f"  - {_it}")
         lines.append("")
 
 
@@ -25771,6 +26143,53 @@ def _render_report_markdown(report: ConversionReport) -> str:
             lines.append(f"| `{proc_id}` | `{fn}` | {ctx or '—'} | {src} |")
         lines.append("")
 
+    # ── #154 r3-A：动态 SQL `${var}` 插值绑定分级 ──
+    if DYNAMIC_SQL_VARS:
+        lines.append("---")
+        lines.append("")
+        lines.append("## 🔧 动态 SQL `${var}` 插值绑定分级")
+        lines.append("")
+        lines.append("mapper SQL 中的 `${var}` 按运行期可解析性分级："
+                     "`runnable-with-binding` = mapper @Param 绑定或 Service 内有赋值"
+                     "（保留 `${}`，由运行期真值注入，属风险项需人工确认）；"
+                     "`stubbed` = 无任何绑定/赋值，已替换为 fidelityStub 哨兵"
+                     "（表名位 → 不存在 relation 显式报错；片段位 → 空注释）。")
+        lines.append("")
+        lines.append("| 过程 | 语句 | 变量 | 位置 | 状态 | 源文件 |")
+        lines.append("|------|------|------|------|------|--------|")
+        for proc_id, mid, var, pos, status, src in DYNAMIC_SQL_VARS:
+            lines.append(f"| `{proc_id}` | `{mid}` | `${{{var}}}` | {pos} | {status} | {src} |")
+        lines.append("")
+
+    # ── #154 r3-B：除法 helper 语义披露 ──
+    if DIV_HELPER_PROCS:
+        lines.append("---")
+        lines.append("")
+        lines.append("## ➗ 除法 helper 语义（on_div_zero="
+                     f"{_ON_DIV_ZERO_MODE}）")
+        lines.append("")
+        if _ON_DIV_ZERO_MODE == "null":
+            lines.append("⚠️ `on_div_zero: null`：以下过程的除法 helper 在零分母时"
+                         "返回 NULL（偏离 openGauss `division by zero` ERROR 语义），"
+                         "需人工复核：")
+            lines.append("")
+            lines.append("| 存储过程 | 源文件 |")
+            lines.append("|----------|--------|")
+            for proc_id, src in DIV_ZERO_NULL_PROCS:
+                lines.append(f"| `{proc_id}` | {src} |")
+        else:
+            lines.append("默认 `error` 模式：`_dDiv/_dMod`（Double）与 `_bdDiv`"
+                         "（BigDecimal）的零分母均抛 ArithmeticException"
+                         "「division by zero」，对齐 openGauss `division by zero`"
+                         " ERROR 语义（r2 的零分母→NULL 守卫已全部回退）。"
+                         "**非终止小数**无法精确表示时 `_bdDiv` 按 "
+                         "`MathContext(40, HALF_UP)` 舍入（PG numeric 同样总是"
+                         "产出有限精度结果，不会抛 non-terminating）——此为"
+                         "对 `a.divide(b)` 精确语义的显式舍入披露。")
+            lines.append("")
+            lines.append(f"本次转换共 {len(DIV_HELPER_PROCS)} 个过程调用除法 "
+                         "helper（明细从略，按包检索 `_bdDiv(`/`_dDiv(`/`_dMod(`）：")
+        lines.append("")
 
     if TODO_SUMMARY:
         lines.append("---")
@@ -26204,9 +26623,15 @@ def _run_mcp_server():
         UNSUPPORTED_FUNCTIONS.clear()
         TODO_SUMMARY.clear()
         FIDELITY_STUBS.clear()
+        DYNAMIC_SQL_VARS.clear()
+        DIV_ZERO_NULL_PROCS.clear()
+        DIV_HELPER_PROCS.clear()
         for _glk in TEST_GREENLIGHT.values():
             _glk.update({"verified": 0, "unverified_disabled": 0,
-                         "asserted": 0, "not_asserted": 0, "not_asserted_items": []})
+                         "asserted": 0, "not_asserted": 0, "not_asserted_items": [],
+                         "oracle_methods": 0, "oracle_asserts": 0,
+                         "gated_methods": 0, "assumption_gates": 0,
+                         "gated_items": []})
 
         if resolved_config.get("type_aliases"):
             _user_aliases = resolved_config["type_aliases"]
@@ -26997,9 +27422,15 @@ def main():
     _fidelity_stubs_snapshot = list(FIDELITY_STUBS)
     _greenlight_snapshot = {k: dict(v) for k, v in TEST_GREENLIGHT.items()}
     FIDELITY_STUBS.clear()
+    DYNAMIC_SQL_VARS.clear()
+    DIV_ZERO_NULL_PROCS.clear()
+    DIV_HELPER_PROCS.clear()
     for _glk in TEST_GREENLIGHT.values():
         _glk.update({"verified": 0, "unverified_disabled": 0,
-                     "asserted": 0, "not_asserted": 0, "not_asserted_items": []})
+                     "asserted": 0, "not_asserted": 0, "not_asserted_items": [],
+                     "oracle_methods": 0, "oracle_asserts": 0,
+                     "gated_methods": 0, "assumption_gates": 0,
+                     "gated_items": []})
 
     # ── Summary ──
     total_procs = sum(len(pkg.procedures) for pkg in packages)
@@ -27035,6 +27466,10 @@ def main():
     _na = _gl["mock"]["not_asserted"] + _gl["itest"]["not_asserted"]
     _log(f"    Test green-light: verified {_v} / unverified(disabled) {_d} / "
          f"asserted {_a} / not-asserted {_na}")
+    _om = (_gl["mock"]["oracle_methods"] + _gl["itest"]["oracle_methods"])
+    _og = (_gl["mock"]["gated_methods"] + _gl["itest"]["gated_methods"])
+    _log(f"    Effective oracle (#154 r3-C): oracle-methods {_om} / "
+         f"fully-gated {_og} (assumption-abort, distinct from @Disabled {_d})")
     if _fidelity_stubs_snapshot:
         _log(f"    Fidelity stubs: {len(_fidelity_stubs_snapshot)} (无法忠实改写的 SQL 函数, 详见转换报告)")
     if _na:

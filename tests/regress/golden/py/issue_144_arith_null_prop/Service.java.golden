@@ -38,14 +38,22 @@ public class Issue144ArithNullPropService {
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
+    }
 
     private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }
     private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }
 
     private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
 
-    private static Double _dMod(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a % b; }
+    private static Double _dMod(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a % b;
+    }
     // Source: pkg_null_arith.fnc_add_str (FUNCTION) — issue_144_arith_null_prop.sql:20-23
     public Long fncAddStr(String pS) {
         return _toLong(_dAdd(_toDouble(pS), _toDouble(1)));

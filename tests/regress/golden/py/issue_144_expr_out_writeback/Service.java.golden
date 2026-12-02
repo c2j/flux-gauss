@@ -39,7 +39,11 @@ public class Issue144ExprOutWritebackService {
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
+    }
     // Source: pkg_wb_helper.bump (FUNCTION) — issue_144_expr_out_writeback.sql:16-20
     public Long bump(AtomicReference<Long> pX) {
         pX.set(_toLong(_dAdd(_toDouble(((Number) (pX.get() != null ? pX.get() : 0L)).longValue()), _toDouble(1))));

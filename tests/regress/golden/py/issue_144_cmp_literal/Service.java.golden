@@ -40,7 +40,11 @@ public class Issue144CmpLiteralService {
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
+    }
 
     private static boolean _sqlNullish(Object v) {
         if (v == null) return true;

@@ -18,7 +18,7 @@
     <select id="selectPrcModelLoop_1" resultType="java.util.LinkedHashMap">
         SELECT
           xmlforest(: element_name)
-        FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name vTableName */
+        FROM ${vTableName}
         WHERE SEQ_NO = : seq_no${vSqlDiff}
                 LIMIT 1
     </select>

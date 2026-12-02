@@ -39,7 +39,11 @@ public class Issue108CrossPkgCalleeService {
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null || b == 0.0) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
+    }
     // Source: fn_calc_bonus (FUNCTION) — issue_108_cross_pkg_callee.sql:1-6
     public Long fnCalcBonus(Long pBase, Long pPct, Long pYears) {
         return _toLong(_dMul(_dMul(_toDouble(pBase), _toDouble(pPct)), _toDouble(pYears)));

@@ -292,7 +292,6 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.insertSpSavepointHell(any())).thenReturn(1);
         when(warpdriverStressTestMapper.selectAccounts_1(any(), any())).thenReturn(null);
         service.spGotoCleanupMaster(pOrderId, pResult);
-        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT not written back on mocked path (pResult)");
         assertNotNull(pResult.get());
     }
 

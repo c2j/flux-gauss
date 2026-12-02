@@ -85,7 +85,7 @@
 
     <!-- Source: gauss_complete_examples.sql:278-278 — pkg_open_cursor.proc_process_dynamic_query.selectProcProcessDynamicQuery_2 -->
     <select id="selectProcProcessDynamicQuery_2" parameterType="string" resultType="java.util.LinkedHashMap">
-        SELECT id, name, amount, status, create_time FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */
+        SELECT id, name, amount, status, create_time FROM ${pTableName}
         <where>
             <if test="pWhereClause != null">AND ${pWhereClause}</if>
         </where>
@@ -94,12 +94,12 @@
 
     <!-- Source: gauss_complete_examples.sql:289-289 — pkg_open_cursor.proc_process_dynamic_query.updateProcProcessDynamicQuery -->
     <update id="updateProcProcessDynamicQuery">
-        update __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ set status = 'PROCESSING', process_time = current_timestamp where id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
+        update ${pTableName} set status = 'PROCESSING', process_time = current_timestamp where id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: gauss_complete_examples.sql:296-296 — pkg_open_cursor.proc_process_dynamic_query.updateProcProcessDynamicQuery_1 -->
     <update id="updateProcProcessDynamicQuery_1">
-        update __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ set status = 'TIMEOUT', retry_count = nvl(retry_count, 0) + 1 where id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
+        update ${pTableName} set status = 'TIMEOUT', retry_count = nvl(retry_count, 0) + 1 where id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: gauss_complete_examples.sql:303-303 — pkg_open_cursor.proc_process_dynamic_query.insertArchiveTable -->
@@ -109,7 +109,7 @@
 
     <!-- Source: gauss_complete_examples.sql:306-306 — pkg_open_cursor.proc_process_dynamic_query.deleteProcProcessDynamicQuery -->
     <delete id="deleteProcProcessDynamicQuery">
-        delete from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ where id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
+        delete from ${pTableName} where id = #{vRecId, jdbcType=INTEGER, javaType=Integer}
     </delete>
 
     <!-- Source: gauss_complete_examples.sql:311-311 — pkg_open_cursor.proc_process_dynamic_query.insertExceptionLog -->
@@ -167,7 +167,7 @@
 
     <!-- Source: gauss_complete_examples.sql:435-435 — pkg_dynamic_for_loop.proc_dynamic_for_processing.selectProcDynamicForProcessing_5 -->
     <select id="selectProcDynamicForProcessing_5" resultType="java.util.LinkedHashMap">
-        SELECT ${vFuncExpr0} FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */
+        SELECT ${vFuncExpr0} FROM ${pTableName}
         <where>
             <if test="pWhereClause != null">AND ${pWhereClause}</if>
         </where>
@@ -176,17 +176,17 @@
 
     <!-- Source: gauss_complete_examples.sql:448-448 — pkg_dynamic_for_loop.proc_dynamic_for_processing.insertProcDynamicForProcessing -->
     <insert id="insertProcDynamicForProcessing">
-        insert into __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ select *, #{CURRENT_TIMESTAMP}, 'ARCHIVED' from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
+        insert into ${pTableName}_hist select *, #{CURRENT_TIMESTAMP}, 'ARCHIVED' from ${pTableName} where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </insert>
 
     <!-- Source: gauss_complete_examples.sql:449-449 — pkg_dynamic_for_loop.proc_dynamic_for_processing.updateProcDynamicForProcessing_2 -->
     <update id="updateProcDynamicForProcessing_2">
-        update __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ set status = 'ARCHIVED', archive_time = current_timestamp where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
+        update ${pTableName} set status = 'ARCHIVED', archive_time = current_timestamp where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: gauss_complete_examples.sql:454-454 — pkg_dynamic_for_loop.proc_dynamic_for_processing.updateProcDynamicForProcessing_3 -->
     <update id="updateProcDynamicForProcessing_3">
-        UPDATE __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */
+        UPDATE ${pTableName}
           SET
             status =(java.util.Objects.equals(vStatus,
                 PENDING) ? PROCESSING :(java.util.Objects.equals(vStatus,
@@ -199,7 +199,7 @@
 
     <!-- Source: gauss_complete_examples.sql:464-464 — pkg_dynamic_for_loop.proc_dynamic_for_processing.updateProcDynamicForProcessing_4 -->
     <update id="updateProcDynamicForProcessing_4">
-        update __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ set is_deleted = 1, delete_time = current_timestamp where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
+        update ${pTableName} set is_deleted = 1, delete_time = current_timestamp where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </update>
 
     <!-- Source: gauss_complete_examples.sql:469-469 — pkg_dynamic_for_loop.proc_dynamic_for_processing.insertScanLog -->
@@ -224,7 +224,7 @@
                             c.customer_name,
                             CASE WHEN t.amount &gt; : THEN 'HIGH' ELSE 'NORMAL' END AS amount_level,
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
-                          FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ t
+                          FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
                           WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
                             AND t.amount &gt;= :
@@ -245,7 +245,7 @@
                             c.customer_name,
                             CASE WHEN t.amount &gt; : THEN 'HIGH' ELSE 'NORMAL' END AS amount_level,
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
-                          FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ t
+                          FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
                           WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
                             AND t.amount &gt;= :
@@ -266,7 +266,7 @@
                             c.customer_name,
                             CASE WHEN t.amount &gt; : THEN 'HIGH' ELSE 'NORMAL' END AS amount_level,
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
-                          FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ t
+                          FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
                           WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
                             AND t.amount &gt;= :
@@ -287,7 +287,7 @@
                             c.customer_name,
                             CASE WHEN t.amount &gt; : THEN 'HIGH' ELSE 'NORMAL' END AS amount_level,
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
-                          FROM __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pTableName */ t
+                          FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
                           WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
                             AND t.amount &gt;= :
@@ -347,7 +347,7 @@
     <!-- Source: gauss_complete_examples.sql:669-669 — pkg_cursor_advanced.proc_paginate_with_using.selectProcPaginateWithUsing_13 -->
     <select id="selectProcPaginateWithUsing_13" resultType="java.util.LinkedHashMap">
         select *
-        from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pBaseSql */ AS t
+        from ${pBaseSql} AS t
         limit #{pPageSize, jdbcType=INTEGER, javaType=Integer}
         offset #{vOffset, jdbcType=INTEGER, javaType=Integer}
     </select>
@@ -355,7 +355,7 @@
     <!-- Source: gauss_complete_examples.sql:670-670 — pkg_cursor_advanced.proc_paginate_with_using.selectProcPaginateWithUsing_14 -->
     <select id="selectProcPaginateWithUsing_14" resultType="java.util.LinkedHashMap">
         select COUNT(*)
-        from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name pBaseSql */ AS t
+        from ${pBaseSql} AS t
     </select>
 
     <!-- Source: gauss_complete_examples.sql:709-709 — pkg_cursor_lifecycle.proc_get_raw_cursor.selectProcGetRawCursor_15 -->
@@ -374,12 +374,12 @@
 
     <!-- Source: gauss_complete_examples.sql:728-728 — pkg_cursor_lifecycle.proc_enhance_cursor.updateProcEnhanceCursor_5 -->
     <update id="updateProcEnhanceCursor_5">
-        create table __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name vTemp */ (employee_id INTEGER, employee_name varchar2(100), salary NUMERIC(18, 2), department_id INTEGER, hire_date DATE, years_of_service NUMERIC(5, 2), salary_level varchar2(20), bonus_eligible INTEGER)
+        create table ${vTemp} (employee_id INTEGER, employee_name varchar2(100), salary NUMERIC(18, 2), department_id INTEGER, hire_date DATE, years_of_service NUMERIC(5, 2), salary_level varchar2(20), bonus_eligible INTEGER)
     </update>
 
     <!-- Source: gauss_complete_examples.sql:738-738 — pkg_cursor_lifecycle.proc_enhance_cursor.insertProcEnhanceCursor_1 -->
     <insert id="insertProcEnhanceCursor_1">
-        insert into __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table name vTemp */ values (#{vId, jdbcType=INTEGER, javaType=Integer}, #{vName, jdbcType=VARCHAR, javaType=String}, #{vSalary, jdbcType=NUMERIC, javaType=java.math.BigDecimal}, #{vDeptId, jdbcType=INTEGER, javaType=Integer}, #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}, extract(year from current_date) - extract(year from #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}), case when #{vSalary, jdbcType=NUMERIC, javaType=java.math.BigDecimal} &gt; 80000 then 'SENIOR' else 'JUNIOR' end, case when extract(year from current_date) - extract(year from #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}) &gt;= 2 then 1 else 0 end)
+        insert into ${vTemp} values (#{vId, jdbcType=INTEGER, javaType=Integer}, #{vName, jdbcType=VARCHAR, javaType=String}, #{vSalary, jdbcType=NUMERIC, javaType=java.math.BigDecimal}, #{vDeptId, jdbcType=INTEGER, javaType=Integer}, #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}, extract(year from current_date) - extract(year from #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}), case when #{vSalary, jdbcType=NUMERIC, javaType=java.math.BigDecimal} &gt; 80000 then 'SENIOR' else 'JUNIOR' end, case when extract(year from current_date) - extract(year from #{vHireDate, jdbcType=DATE, javaType=java.sql.Date}) &gt;= 2 then 1 else 0 end)
     </insert>
 
     <!-- Source: gauss_complete_examples.sql:748-748 — pkg_cursor_lifecycle.proc_enhance_cursor.selectProcEnhanceCursor_16 -->
