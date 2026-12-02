@@ -1125,30 +1125,10 @@ pub(crate) fn should_stub_procedure(proc: &crate::types::ProcedureInfo, _object_
     has_dynamic_sql
 }
 
-fn build_service_method(
-    proc: &crate::types::ProcedureInfo,
-    mapper_name: &str,
-    object_pkg_var_names: &[String],
-    package_vars: &std::collections::HashMap<String, crate::types::VarInfo>,
-    debug: bool,
-) -> String {
-    let mut params: Vec<String> = Vec::new();
-    let mut out_params: Vec<&crate::types::Parameter> = Vec::new();
-
-    for p in &proc.parameters {
-        if p.is_out() {
-            if p.is_refcursor() {
-                continue;
-            }
-            params.push(format!("AtomicReference<{}> {}", p.java_type, snake_to_camel(&p.name)));
-            out_params.push(p);
-        } else {
-            params.push(format!("{} {}", in_param_signature_type(p, proc), snake_to_camel(&p.name)));
-        }
-    }
-
-    let params_str = params.join(", ");
-
+/// Effective Java return type of the generated service method — shared by
+/// `build_service_method` and the unit-test oracle guard (#153 r4-B) so the
+/// test side sees the same `return null` fallback decision the writer uses.
+pub(crate) fn effective_return_type(proc: &crate::types::ProcedureInfo) -> String {
     let mut ret_type = if proc.is_function {
         match &proc.return_type {
             Some(rt) => {
@@ -1192,15 +1172,44 @@ fn build_service_method(
         }
     }
 
+    if proc.java_logic_lines.iter().any(|line| line.contains("_returnResults.add(")) {
+        ret_type = "List<Object>".to_string();
+    }
+    ret_type
+}
+
+fn build_service_method(
+    proc: &crate::types::ProcedureInfo,
+    mapper_name: &str,
+    object_pkg_var_names: &[String],
+    package_vars: &std::collections::HashMap<String, crate::types::VarInfo>,
+    debug: bool,
+) -> String {
+    let mut params: Vec<String> = Vec::new();
+    let mut out_params: Vec<&crate::types::Parameter> = Vec::new();
+
+    for p in &proc.parameters {
+        if p.is_out() {
+            if p.is_refcursor() {
+                continue;
+            }
+            params.push(format!("AtomicReference<{}> {}", p.java_type, snake_to_camel(&p.name)));
+            out_params.push(p);
+        } else {
+            params.push(format!("{} {}", in_param_signature_type(p, proc), snake_to_camel(&p.name)));
+        }
+    }
+
+    let params_str = params.join(", ");
+
+    let ret_type = effective_return_type(proc);
+
     let method_name = java_method_name(&proc.proc_name);
     let has_dml =
         proc.dml_statements.iter().any(|d| matches!(d.sql_type, DmlType::Insert | DmlType::Update | DmlType::Delete));
 
     let mut body_lines: Vec<String> = Vec::new();
     let has_return_next = proc.java_logic_lines.iter().any(|line| line.contains("_returnResults.add("));
-    if has_return_next {
-        ret_type = "List<Object>".to_string();
-    }
 
     // Object-typed locals that the declaration pass below promotes to
     // List/Map (collection usage in generated logic). Collected up-front so
@@ -2626,7 +2635,7 @@ fn try_stmt_cannot_complete(stmt: &[&str]) -> bool {
 /// True when control cannot reach the end of the (comment-free, trimmed)
 /// statement sequence `ls`: its last top-level statement cannot complete
 /// normally.
-fn seq_cannot_fall_through(ls: &[&str]) -> bool {
+pub(crate) fn seq_cannot_fall_through(ls: &[&str]) -> bool {
     let trimmed: Vec<&str> = ls.iter().map(|l| l.trim()).collect();
     stmt_cannot_complete(&trimmed)
 }

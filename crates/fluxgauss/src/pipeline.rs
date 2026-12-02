@@ -1280,9 +1280,14 @@ fn phase3_generate(
         // time instead of as runtime BindingExceptions.
         analyzed.warnings.extend(crate::generate::mapper::mapper_param_mismatches(pkg, &mapper_stmts));
 
-        if let Err(e) =
-            crate::generate::test::write_service_test(output_dir, pkg, &base_package, service_injections, encoding)
-        {
+        if let Err(e) = crate::generate::test::write_service_test(
+            output_dir,
+            pkg,
+            &base_package,
+            service_injections,
+            &all_packages,
+            encoding,
+        ) {
             errors.push(ConversionError::Io {
                 path: pkg.package_name.clone(),
                 message: format!("write_service_test: {}", e),

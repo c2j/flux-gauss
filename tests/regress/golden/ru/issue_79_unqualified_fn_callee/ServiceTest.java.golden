@@ -32,5 +32,6 @@ class Issue79UnqualifiedFnCalleeServiceTest {
         Long pIOffset = 100L;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncComGetday(pIScdm, pIDate, pIOffset);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

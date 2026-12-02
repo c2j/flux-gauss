@@ -32,5 +32,6 @@ class Issue64BdInitServiceTest {
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.procEmptyStringDefaults(pId, pResult);
+        assertNotNull(pResult.get(), "OUT param pResult must be written back");
     }
 }

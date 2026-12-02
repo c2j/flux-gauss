@@ -33,6 +33,7 @@ class CalleeServiceTest {
         AtomicReference<Long> pIdTo = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.planIncrement(pSource, pIdFrom, pIdTo);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pIdFrom.get() != null && pIdTo.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pIdFrom, pIdTo");
     }
 
     @Test
@@ -43,6 +44,7 @@ class CalleeServiceTest {
         AtomicReference<Long> pMonths = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.buildIncremental(pRunId, pRows, pMonths);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pRows.get() != null && pMonths.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pRows, pMonths");
     }
 
     @Test

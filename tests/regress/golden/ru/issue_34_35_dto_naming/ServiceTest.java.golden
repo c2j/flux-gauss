@@ -48,7 +48,8 @@ class Issue34OrderServiceTest {
         when(issue34OrderMapper.selectTIssue34Order_5(any(), any(), any())).thenReturn(null);
         when(issue34OrderMapper.insertTIssue34OrderLog_1(any(), any(), any(), any())).thenReturn(1);
         service.procCreateOrder(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, pOrderId, pTotalAmount, pStatusMsg);
-        verify(issue34OrderMapper, atLeast(0)).insertTIssue34Order(any(), any(), any(), any(), any(), any(), any());
+        verify(issue34OrderMapper, atLeast(1)).insertTIssue34Order(any(), any(), any(), any(), any(), any(), any());
+        org.junit.jupiter.api.Assumptions.assumeTrue(pOrderId.get() != null && pTotalAmount.get() != null && pStatusMsg.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pOrderId, pTotalAmount, pStatusMsg");
     }
 
     @Test
@@ -71,6 +72,9 @@ class Issue34OrderServiceTest {
         when(issue34OrderMapper.selectTIssue34Order_5(any(), any(), any())).thenReturn(null);
         when(issue34OrderMapper.insertTIssue34OrderLog_1(any(), any(), any(), any())).thenReturn(1);
         service.procQueryOrderStats(pStatus, pMinAmount, pOrderCount, pTotalRevenue, pAvgAmount);
+        assertNotNull(pTotalRevenue.get(), "OUT param pTotalRevenue must be written back");
+        assertNotNull(pAvgAmount.get(), "OUT param pAvgAmount must be written back");
+        org.junit.jupiter.api.Assumptions.assumeTrue(pOrderCount.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pOrderCount");
     }
 
     @Test
@@ -93,6 +97,8 @@ class Issue34OrderServiceTest {
         when(issue34OrderMapper.selectTIssue34Order_5(any(), any(), any())).thenReturn(null);
         when(issue34OrderMapper.insertTIssue34OrderLog_1(any(), any(), any(), any())).thenReturn(1);
         service.procUpdateOrder(pOrderId, pNewStatus, pUpdatedBy, pOldStatus, pRowsUpdated);
-        verify(issue34OrderMapper, atLeast(0)).updateTIssue34Order(any(), any(), any());
+        assertNotNull(pOldStatus.get(), "OUT param pOldStatus must be written back");
+        verify(issue34OrderMapper, atLeast(1)).updateTIssue34Order(any(), any(), any());
+        org.junit.jupiter.api.Assumptions.assumeTrue(pRowsUpdated.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pRowsUpdated");
     }
 }

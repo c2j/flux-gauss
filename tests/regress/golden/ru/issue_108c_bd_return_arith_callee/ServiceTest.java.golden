@@ -30,5 +30,6 @@ class Issue108cBdReturnArithCalleeServiceTest {
         Integer pId = 1;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fnAvgAmount(pId);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

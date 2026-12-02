@@ -56,17 +56,22 @@ pub struct ConversionReport {
     pub test_oracle: Option<crate::test_oracle::TestOracleScan>,
     /// Issue #153 r3-B: per-seed IT enabled/disabled status rows.
     pub itest_seed_status: Vec<ItestSeedStatus>,
+    /// Issue #153 r4-E: per-seed unit-test oracle status rows.
+    pub unit_seed_status: Vec<ItestSeedStatus>,
 }
 
-/// Issue #153 r3-B: one `procedure_filter` target's IT gate status.
+/// Issue #153 r3-B/r4-E: one `procedure_filter` target's test gate status
+/// (shared shape for the IT and unit status tables).
 #[derive(Debug, Clone)]
 pub struct ItestSeedStatus {
     pub seed: String,
     pub proc: String,
-    /// matched generated IT method names (empty = no IT emitted)
+    /// matched generated test method names (empty = none emitted)
     pub methods: Vec<String>,
     pub enabled: usize,
     pub disabled: usize,
+    /// enabled methods carrying ≥1 unguarded assertion (unit oracle)
+    pub unguarded_methods: usize,
     /// "method → reason → unblock" detail rows for gated/disabled methods
     pub gate_details: Vec<String>,
 }
@@ -100,6 +105,7 @@ impl ConversionReport {
             severity_items: Vec::new(),
             test_oracle: None,
             itest_seed_status: Vec::new(),
+            unit_seed_status: Vec::new(),
         }
     }
 
@@ -402,6 +408,27 @@ impl ConversionReport {
             lines.push(String::new());
         }
 
+        // Per-seed unit oracle status (#153 r4-E).
+        if !self.unit_seed_status.is_empty() {
+            lines.push("### 每 seed unit oracle 状态（procedure_filter 目标）".into());
+            lines.push(String::new());
+            lines.push("| seed | proc | unit 方法 | enabled | 未门控断言方法 | disabled | 门控明细 |".into());
+            lines.push("|---|---|---|---|---|---|---|".into());
+            for s in &self.unit_seed_status {
+                lines.push(format!(
+                    "| `{}` | `{}` | {} | {} | {} | {} | {} |",
+                    s.seed,
+                    s.proc,
+                    if s.methods.is_empty() { "—".into() } else { s.methods.join(", ") },
+                    s.enabled,
+                    s.unguarded_methods,
+                    s.disabled,
+                    if s.gate_details.is_empty() { "—".into() } else { s.gate_details.join("<br>") },
+                ));
+            }
+            lines.push(String::new());
+        }
+
         // 逐条门控清单：disabled 或含门控断言的 itest 方法 → 原因 → 解除条件。
         let gated: Vec<&crate::test_oracle::TestMethodGate> = oracle
             .methods
@@ -516,6 +543,7 @@ pub fn build_report(
         severity_items,
         test_oracle: None,
         itest_seed_status: Vec::new(),
+        unit_seed_status: Vec::new(),
     }
 }
 

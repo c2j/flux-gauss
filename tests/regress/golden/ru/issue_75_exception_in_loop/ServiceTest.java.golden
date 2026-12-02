@@ -33,6 +33,7 @@ class Issue75ExceptionInLoopServiceTest {
         when(issue75ExceptionInLoopMapper.deleteTIssue75()).thenReturn(1);
         when(issue75ExceptionInLoopMapper.insertTIssue75(anyInt())).thenReturn(1);
         service.issue75DeadReturn(pOSucceed);
+        assertEquals("0", pOSucceed.get(), "OUT param pOSucceed must be written back with the success value");
         verify(issue75ExceptionInLoopMapper, atLeast(0)).deleteTIssue75();
     }
 }

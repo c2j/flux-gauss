@@ -309,7 +309,7 @@ pub fn write_itest_class(
         } else {
             None
         };
-        if let Some(reason) = disabled_reason.as_deref() {
+        if let Some(reason) = disabled_reason {
             lines.push(format!("    @org.junit.jupiter.api.Disabled(\"{}\")", reason));
         }
         if !sql_script.is_empty() && !is_remote_itest {
@@ -1082,7 +1082,7 @@ mod tests_148 {
 /// NOT guaranteed — the IT must gate on `assumeTrue` instead of asserting
 /// `OUT param ... must be produced` unconditionally (59 false failures on
 /// the 16-seed corpus came from exactly this assumption).
-fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &str) -> bool {
+pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &str) -> bool {
     if java_name.is_empty() {
         return false;
     }
@@ -2175,7 +2175,7 @@ fn add_transitive_tables(
 /// procs are @Disabled (fail-closed): the stub throws by design, so
 /// running the test would only produce a deterministic
 /// UnsupportedOperationException error.
-fn proc_reaches_unresolved_stub(
+pub(crate) fn proc_reaches_unresolved_stub(
     proc: &ProcedureInfo,
     pkg: &PackageInfo,
     all_packages: &[PackageInfo],
@@ -2190,7 +2190,19 @@ fn proc_reaches_unresolved_stub(
     if !visited.insert(format!("{}:{}", pkg.package_name, proc.proc_name)) {
         return false;
     }
-    if proc.java_logic_lines.iter().any(|l| l.contains("fluxgaussUnresolvedFn(")) {
+    // Issue #153 r4: the `fluxgaussUnresolvedFn` stub can also sit in
+    // declare-section initializers (`local_var_defaults`), assignment RHS
+    // (`var_assignments`) and cursor declarations — all rendered into the
+    // service body unconditionally. Same union analyze.rs uses for
+    // cross-service call scanning.
+    let own_has_stub = proc
+        .java_logic_lines
+        .iter()
+        .chain(proc.local_var_defaults.values())
+        .chain(proc.var_assignments.values())
+        .chain(proc.cursor_decls.values())
+        .any(|l| l.contains("fluxgaussUnresolvedFn("));
+    if own_has_stub {
         return true;
     }
     let self_call_re = regex::Regex::new(r"\bthis\.(\w+)\s*\(").unwrap();

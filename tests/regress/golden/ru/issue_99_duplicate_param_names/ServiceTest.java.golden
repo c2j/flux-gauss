@@ -31,5 +31,6 @@ class Issue99DuplicateParamNamesServiceTest {
         Object text2 = "test_text2";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.GroupConcat(text, text2);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

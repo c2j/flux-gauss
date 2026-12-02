@@ -30,6 +30,7 @@ class Issue143xmlServiceTest {
         String pValue = "test_pValue";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fXmlforest(pValue);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -38,6 +39,7 @@ class Issue143xmlServiceTest {
         String pXml = "test_pXml";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fExtractvalue(pXml);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -45,5 +47,6 @@ class Issue143xmlServiceTest {
     void test_fXmlconcatInit_success() {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fXmlconcatInit();
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

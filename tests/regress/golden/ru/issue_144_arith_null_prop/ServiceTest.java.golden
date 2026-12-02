@@ -30,6 +30,7 @@ class NullArithServiceTest {
         String pS = "20240101";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncAddStr(pS);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -38,6 +39,7 @@ class NullArithServiceTest {
         Long pX = 100L;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncAddNum(pX);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -47,6 +49,7 @@ class NullArithServiceTest {
         Long pB = 100L;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncChain(pA, pB);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -55,6 +58,7 @@ class NullArithServiceTest {
         String pS = "20240101";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncRound(pS);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -63,6 +67,7 @@ class NullArithServiceTest {
         Long pX = 100L;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncAbs(pX);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -72,5 +77,6 @@ class NullArithServiceTest {
         Long pB = 100L;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncMod(pA, pB);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

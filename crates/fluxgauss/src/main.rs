@@ -507,6 +507,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // per-seed IT gate status — both feed the report's 测试有效性 section.
     // `test_oracle` was already computed for the banner above.
     report.itest_seed_status = build_itest_seed_status(&result.packages, &filter_entries, &test_oracle);
+    report.unit_seed_status = build_unit_seed_status(&result.packages, &filter_entries, &test_oracle);
     report.test_oracle = Some(test_oracle);
 
     let report_paths = report.save_auto(std::path::Path::new(&output_dir));
@@ -601,6 +602,26 @@ fn build_itest_seed_status(
     filter_entries: &[String],
     oracle: &fluxgauss::test_oracle::TestOracleScan,
 ) -> Vec<fluxgauss::report::ItestSeedStatus> {
+    build_seed_status(packages, filter_entries, oracle, false)
+}
+
+/// Issue #153 r4-E: per-seed unit-test oracle status — same seed→proc
+/// resolution, matched against `*ServiceTest` methods (`test_<m>_success*`
+/// and `test_<m>_errorBranch*`).
+fn build_unit_seed_status(
+    packages: &[fluxgauss::types::PackageInfo],
+    filter_entries: &[String],
+    oracle: &fluxgauss::test_oracle::TestOracleScan,
+) -> Vec<fluxgauss::report::ItestSeedStatus> {
+    build_seed_status(packages, filter_entries, oracle, true)
+}
+
+fn build_seed_status(
+    packages: &[fluxgauss::types::PackageInfo],
+    filter_entries: &[String],
+    oracle: &fluxgauss::test_oracle::TestOracleScan,
+    unit: bool,
+) -> Vec<fluxgauss::report::ItestSeedStatus> {
     let mut out = Vec::new();
     for entry in filter_entries {
         let e = entry.trim();
@@ -619,6 +640,7 @@ fn build_itest_seed_status(
         let mut methods: Vec<String> = Vec::new();
         let mut enabled = 0usize;
         let mut disabled = 0usize;
+        let mut unguarded_methods = 0usize;
         let mut gate_details: Vec<String> = Vec::new();
         for pkg in packages {
             let pkg_l = pkg.package_name.to_lowercase();
@@ -632,19 +654,31 @@ fn build_itest_seed_status(
                 if !proc.proc_name.eq_ignore_ascii_case(proc_part) {
                     continue;
                 }
-                let class =
-                    format!("{}ServiceIntegrationTest", fluxgauss::naming::package_to_classname(&pkg.package_name));
-                let prefix = format!("test_{}_integration", fluxgauss::naming::java_method_name(&proc.proc_name));
+                let java_m = fluxgauss::naming::java_method_name(&proc.proc_name);
+                let (class, prefix) = if unit {
+                    (
+                        format!("{}ServiceTest", fluxgauss::naming::package_to_classname(&pkg.package_name)),
+                        format!("test_{}_", java_m),
+                    )
+                } else {
+                    (
+                        format!("{}ServiceIntegrationTest", fluxgauss::naming::package_to_classname(&pkg.package_name)),
+                        format!("test_{}_integration", java_m),
+                    )
+                };
                 for m in oracle
                     .methods
                     .iter()
-                    .filter(|m| m.is_itest && m.class_name == class && m.method.starts_with(&prefix))
+                    .filter(|m| m.is_itest != unit && m.class_name == class && m.method.starts_with(&prefix))
                 {
                     methods.push(m.method.clone());
                     if m.disabled_reason.is_some() {
                         disabled += 1;
                     } else {
                         enabled += 1;
+                        if m.unguarded_asserts > 0 {
+                            unguarded_methods += 1;
+                        }
                     }
                     if m.disabled_reason.is_some() || m.gating_assumes > 0 || m.gated_asserts > 0 {
                         let reason = m
@@ -668,6 +702,7 @@ fn build_itest_seed_status(
             methods,
             enabled,
             disabled,
+            unguarded_methods,
             gate_details,
         });
     }

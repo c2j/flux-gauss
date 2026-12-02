@@ -43,6 +43,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service._unnamed(pInput);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
@@ -62,6 +63,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.calcFee((java.math.BigDecimal) pAmount);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -81,6 +83,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.calcFee((java.math.BigDecimal) pAmount, (int) pVipLevel);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -101,6 +104,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.calcFee((java.math.BigDecimal) pAmount, (java.math.BigDecimal) pDiscountRate, (boolean) pApplyCeil);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -120,7 +124,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.logAuditAutonomous(pMsg, pSeverity);
-        verify(complexClearingPkgMapper, atLeast(0)).insertAuditLog(any(), any());
+        verify(complexClearingPkgMapper, atLeast(1)).insertAuditLog(any(), any());
     }
 
     @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
@@ -141,6 +145,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.recursiveValidate(pTradeId, pDepth);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -160,6 +165,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.checkCrossTableConsistency(pAccountId, pCheckMode);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -183,6 +189,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.handleTradeChange(pOp, pOldRec, pNewRec, pTriggerName, oSkipDefault);
         verify(complexClearingPkgMapper, atLeast(0)).updateTradeRecord_1(any(), any(), any(), any());
+        org.junit.jupiter.api.Assumptions.assumeTrue(oSkipDefault.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: oSkipDefault");
     }
 
     @Test
@@ -249,6 +256,7 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         service.runClearing(pBatchDate, pParallelDegree, pDryRun, oSummary, oStatus);
+        org.junit.jupiter.api.Assumptions.assumeTrue(oSummary.get() != null && oStatus.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: oSummary, oStatus");
     }
 
     @Test
@@ -267,5 +275,6 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.getSuspiciousTrades(pThreshold);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

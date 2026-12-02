@@ -76,6 +76,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.stringSplit(pString, pDelimiter);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -126,6 +127,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.arrayLength(pArray);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -176,6 +178,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.funcGetBonusRate(pDeptId);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -225,7 +228,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procSyncEmployeeBonus();
-        verify(gaussCompleteExamplesMapper, atLeast(0)).insertBatchLog(any());
+        verify(gaussCompleteExamplesMapper, atLeast(1)).insertBatchLog(any());
     }
 
     @Test
@@ -331,7 +334,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procProcessDynamicQuery(pTableName, pWhereClause, pOrderBy);
-        verify(gaussCompleteExamplesMapper, atLeast(0)).insertAuditLog(any(), any(), any(), any());
+        verify(gaussCompleteExamplesMapper, atLeast(1)).insertAuditLog(any(), any(), any(), any());
     }
 
     @Test
@@ -439,7 +442,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procDynamicForProcessing(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType);
-        verify(gaussCompleteExamplesMapper, atLeast(0)).insertAuditLog_1(any(), any(), any(), any(), any(), any());
+        verify(gaussCompleteExamplesMapper, atLeast(1)).insertAuditLog_1(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -494,7 +497,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procCursorDynamicUsing(pTableName, pStatusList, pMinAmount, pStartDate, pResult);
-        verify(gaussCompleteExamplesMapper, atLeast(0)).insertAuditLog_2(any(), any(), any(), any(), any());
+        verify(gaussCompleteExamplesMapper, atLeast(1)).insertAuditLog_2(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -547,6 +550,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         var result = service.funcGetOrderCursor(pCustomerId, pDateFrom, pDateTo);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -757,7 +761,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procEnhanceCursor(pInCursor, pOutCursor);
-        verify(gaussCompleteExamplesMapper, atLeast(0)).updateProcEnhanceCursor(any(), any());
+        verify(gaussCompleteExamplesMapper, atLeast(1)).updateProcEnhanceCursor(any(), any());
     }
 
     @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
@@ -811,6 +815,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procConsumeCursor(pCursor, pMap, pSummary);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pMap.get() != null && pSummary.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pMap, pSummary");
     }
 
     @Test
