@@ -1828,7 +1828,18 @@ fn process_sql_statement(
                                             | "BigDecimal"
                                     )
                                 {
-                                    format!("{{ Object _strResult = mapper.{}({}); if (_strResult != null) {{ /* concatenated string assigned to {} var */ }} }}", method_id, args, declared_type)
+                                    // Issue #156: the mapper scalar arrives as a
+                                    // string/number Object; route it through the
+                                    // null-preserving _toX helpers instead of
+                                    // silently dropping the assignment.
+                                    let helper = match declared_type.as_str() {
+                                        "Long" | "long" => "_toLong",
+                                        "Integer" | "int" => "_toInteger",
+                                        "Double" | "double" => "_toDouble",
+                                        "Float" | "float" => "_toFloat",
+                                        _ => "_toBigDecimal",
+                                    };
+                                    format!("{{ Object _strResult = mapper.{}({}); if (_strResult != null) {{ {} = {}(_strResult); }} }}", method_id, args, var_java, helper)
                                 } else if declared_type == "Long" || declared_type == "long" {
                                     format!("{{ Object _val = mapper.{}({}); if (_val != null) {} = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }}", method_id, args, var_java)
                                 } else if declared_type == "Integer" || declared_type == "int" {
@@ -3228,6 +3239,22 @@ pub fn process_statement(
                 None => "info",
             };
             let raw_msg = raise_stmt.node.message.as_deref().unwrap_or("");
+            // Issue #157: bare `RAISE;` (no level/message/params) re-throws the
+            // exception being handled — previously degraded to `log.info("")`,
+            // silently swallowing the failure and letting execution continue.
+            let is_bare_reraise =
+                raise_stmt.node.level.is_none() && raise_stmt.node.params.is_empty() && raw_msg.trim().is_empty();
+            if is_bare_reraise {
+                proc.bare_raise_count += 1;
+                match proc.current_catch_var.clone() {
+                    // Wrap the caught exception — `throw __eN` would require a
+                    // `throws Exception` clause (checked exception); BusinessException
+                    // is unchecked and preserves message + cause.
+                    Some(evar) => push_logic_line(proc, format!("throw new BusinessException(__SQLERRM__, {evar});")),
+                    None => push_logic_line(proc, "throw new BusinessException(__SQLERRM__);".into()),
+                }
+                return Ok(());
+            }
             let msg_for_format = raw_msg.replace('%', "%s");
             let msg_for_slf4j = raw_msg.replace('%', "{}");
             let params_java: Vec<String> =
@@ -3382,6 +3409,7 @@ pub fn process_statement(
             if has_exceptions && !ended_with_terminal {
                 if let Some(exc_block) = &block_stmt.node.exception_block {
                     let mut has_business = false;
+                    let saved_catch_var = proc.current_catch_var.take();
                     for handler in &exc_block.handlers {
                         let is_others = handler.conditions.is_empty()
                             || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
@@ -3390,6 +3418,9 @@ pub fn process_statement(
                             // Append body to previous catch (no new header)
                             for s in &handler.statements {
                                 process_statement(s, proc, ctx)?;
+                                if is_unreachable_after_terminal(&proc.java_logic_lines) {
+                                    break;
+                                }
                             }
                             continue;
                         }
@@ -3409,13 +3440,23 @@ pub fn process_statement(
                         }
                         push_logic_line(proc, format!("    __SQLERRM__ = {evar}.getMessage();"));
                         push_logic_line(proc, "    __SQLCODE__ = -1;".into());
+                        // Issue #157: bare `RAISE;` inside this handler rethrows
+                        // `evar`; restore the outer catch var afterwards.
+                        proc.current_catch_var = Some(evar.clone());
                         for s in &handler.statements {
                             process_statement(s, proc, ctx)?;
+                            // A terminal statement (return/throw/break/continue)
+                            // makes the rest of the handler unreachable — javac
+                            // rejects dead code, and PL/pgSQL semantics stop here.
+                            if is_unreachable_after_terminal(&proc.java_logic_lines) {
+                                break;
+                            }
                         }
                         if is_unreachable_after_terminal(&proc.java_logic_lines) {
                             break;
                         }
                     }
+                    proc.current_catch_var = saved_catch_var;
                 }
                 push_logic_line(proc, "}".into());
             }

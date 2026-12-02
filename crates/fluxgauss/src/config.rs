@@ -24,6 +24,12 @@ pub struct AppConfig {
     /// List field reads, array-append assignment lowering, and 1-based
     /// subscript/indexOf semantics.
     pub composite_type_shims: Option<Vec<CompositeTypeShim>>,
+    /// Transaction granularity for generated services (issue #159):
+    /// `segment` (default) wraps COMMIT-delimited regions in
+    /// `TransactionTemplate.executeWithoutResult` so source-level batch
+    /// commits are honored; `single` keeps one transaction per method and
+    /// is declared as a degradation in the report.
+    pub transaction_mode: Option<String>,
     pub encoding: Option<String>,
     /// Directory of the yaml file this config was loaded from. Relative
     /// `sources`/`source_dirs`/`ddl_sources`/`ddl_source_dirs` entries resolve
@@ -63,6 +69,14 @@ impl AppConfig {
 
     pub fn encoding_or_default(&self) -> String {
         self.encoding.clone().unwrap_or_else(|| "utf-8".to_string())
+    }
+
+    /// `transaction_mode`: `segment` (default) | `single` (issue #159).
+    pub fn transaction_mode_or_default(&self) -> String {
+        match self.transaction_mode.as_deref() {
+            Some(m) if m.eq_ignore_ascii_case("single") => "single".to_string(),
+            _ => "segment".to_string(),
+        }
     }
 
     /// Routine files: `sources` + `source_dirs`, with dir/glob expansion (#120).

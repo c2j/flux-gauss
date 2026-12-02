@@ -300,6 +300,13 @@ pub struct ProcedureInfo {
     pub for_loop_counter: usize,
     pub plain_loop_counter: usize,
     pub catch_counter: usize,
+    /// Innermost active catch variable (`__eN`) while processing an EXCEPTION
+    /// handler body — bare `RAISE;` rethrows it (issue #157). `None` outside
+    /// any handler → bare RAISE falls back to `BusinessException(__SQLERRM__)`.
+    pub current_catch_var: Option<String>,
+    /// Count of bare `RAISE;` statements encountered during analysis —
+    /// report-side source count for the raise_rethrow metric (issue #157).
+    pub bare_raise_count: usize,
     /// Monotonic counter for `_outTmpN` typed temp carriers emitted when a
     /// statement-level CALL's OUT arg carrier inner type mismatches the
     /// callee's OUT param inner type (issue #144 batch4b).
@@ -412,6 +419,8 @@ impl ProcedureInfo {
             for_loop_counter: 0,
             plain_loop_counter: 0,
             catch_counter: 0,
+            current_catch_var: None,
+            bare_raise_count: 0,
             call_out_tmp_counter: 0,
             range_loop_counters: HashSet::new(),
             active_range_fors: Vec::new(),

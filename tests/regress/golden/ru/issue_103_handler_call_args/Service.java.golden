@@ -38,7 +38,6 @@ public class CalleeService {
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
             // UNREACHABLE: this.simpleLog(pX);
-            // UNREACHABLE: this.simpleLog(pX, "detail");
         }
     }
 }

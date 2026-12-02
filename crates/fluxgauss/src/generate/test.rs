@@ -14,6 +14,7 @@ pub fn write_service_test(
     service_injections: &std::collections::HashMap<String, String>,
     all_packages: &[PackageInfo],
     encoding: &'static Encoding,
+    tx_mode: &str,
 ) -> std::io::Result<String> {
     let mut sorted_injections: Vec<(&String, &String)> = service_injections.iter().collect();
     sorted_injections.sort_by_key(|(k, _)| k.as_str());
@@ -59,6 +60,21 @@ pub fn write_service_test(
         imports.insert("import java.util.HashMap;".to_string());
     }
 
+    // Issue #159: services with COMMIT segmentation take a TransactionTemplate
+    // constructor arg; stub it to run the callback synchronously so unit tests
+    // exercise the real segment bodies.
+    let needs_tx_mock = tx_mode == "segment"
+        && pkg.procedures.iter().any(|p| {
+            p.java_logic_lines.iter().any(|l| l.contains("// COMMIT;"))
+                || p.local_var_defaults.values().any(|l| l.contains("// COMMIT;"))
+                || p.var_assignments.values().any(|l| l.contains("// COMMIT;"))
+                || p.cursor_decls.values().any(|l| l.contains("// COMMIT;"))
+        });
+    if needs_tx_mock {
+        imports.insert("import org.junit.jupiter.api.BeforeEach;".to_string());
+        imports.insert("import org.springframework.transaction.support.TransactionTemplate;".to_string());
+    }
+
     let mut w = CodeWriter::new();
     w.line(&format!("package {};", java_pkg));
     w.blank();
@@ -95,6 +111,24 @@ pub fn write_service_test(
     w.blank();
     w.line("@InjectMocks");
     w.line(&format!("private {} service;", class_name));
+
+    if needs_tx_mock {
+        w.blank();
+        w.line("@Mock");
+        w.line("private TransactionTemplate transactionTemplate;");
+        w.blank();
+        w.line("@BeforeEach");
+        w.line("void stubTransactionTemplate() {");
+        w.push_indent();
+        w.line("doAnswer(inv -> {");
+        w.push_indent();
+        w.line("((java.util.function.Consumer<org.springframework.transaction.TransactionStatus>) inv.getArgument(0)).accept(null);");
+        w.line("return null;");
+        w.pop_indent();
+        w.line("}).when(transactionTemplate).executeWithoutResult(any());");
+        w.pop_indent();
+        w.line("}");
+    }
 
     let overload_counts: std::collections::HashMap<String, usize> = pkg
         .procedures
@@ -2413,7 +2447,16 @@ mod tests {
         let proc = make_proc("do_work");
         let pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), &[], encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/OrderServiceTest.java"))
                 .unwrap();
@@ -2438,7 +2481,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), &[], encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/OrderServiceTest.java"))
                 .unwrap();
@@ -2457,7 +2509,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_data", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), &[], encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/DataServiceTest.java"))
                 .unwrap();
@@ -2478,7 +2539,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_data", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), &[], encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/DataServiceTest.java"))
                 .unwrap();
@@ -2497,7 +2567,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_inventory", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), &[], encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content = std::fs::read_to_string(
             dir.path().join("src/test/java/com/example/demo/service/InventoryServiceTest.java"),
         )
@@ -2522,7 +2601,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), &[], encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/OrderServiceTest.java"))
                 .unwrap();

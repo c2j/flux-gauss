@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 // Source: {FIXTURES_ROOT}/complex_clearing_pkg.sql
@@ -20,6 +21,7 @@ public class ComplexClearingPkgService {
     private static final Logger log = LoggerFactory.getLogger(ComplexClearingPkgService.class);
 
     private final ComplexClearingPkgMapper complexClearingPkgMapper;
+    private final TransactionTemplate transactionTemplate;
     private static final java.math.BigDecimal cEpsilon = new java.math.BigDecimal("1e-9");
     private static final Integer cMaxRetry = 3;
     private static final String constant = "测试Unicode标识符";
@@ -39,8 +41,9 @@ public class ComplexClearingPkgService {
     private static Integer gTriggerDepth = 0;
     private static final Object _return = null;
 
-    public ComplexClearingPkgService(ComplexClearingPkgMapper complexClearingPkgMapper) {
+    public ComplexClearingPkgService(ComplexClearingPkgMapper complexClearingPkgMapper, TransactionTemplate transactionTemplate) {
         this.complexClearingPkgMapper = complexClearingPkgMapper;
+        this.transactionTemplate = transactionTemplate;
     }
 
     public static class TradeRec {
@@ -78,18 +81,34 @@ public class ComplexClearingPkgService {
     }
 
     // Source: complex_clearing_pkg.log_audit_autonomous (PROCEDURE) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:109-116
-    @Transactional
     public void logAuditAutonomous(String pMsg, String pSeverity) {
-        String __SQLERRM__ = "";
-        int __SQLCODE__ = 0;
-        try {
-            complexClearingPkgMapper.insertAuditLog(pMsg,  pSeverity);
-            // COMMIT;
-        } catch (Exception __e1) {
-            __SQLERRM__ = __e1.getMessage();
-            __SQLCODE__ = -1;
-            try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (Exception _tx) {}
+        class __TxState_logAuditAutonomous {
+            int __SQLCODE__;
+            String __SQLERRM__;
+            String pMsg;
+            String pSeverity;
+            boolean txDone;
+            Object txRet;
         }
+        __TxState_logAuditAutonomous __st = new __TxState_logAuditAutonomous();
+        __st.pMsg = pMsg;
+        __st.pSeverity = pSeverity;
+        transactionTemplate.executeWithoutResult(txStatus -> {
+            __st.__SQLERRM__ = "";
+            __st.__SQLCODE__ = 0;
+            transactionTemplate.executeWithoutResult(txStatus1 -> {
+                try {
+                    complexClearingPkgMapper.insertAuditLog(__st.pMsg,  __st.pSeverity);
+                    // COMMIT → tx segment
+                } catch (Exception __e1) {
+                    __st.__SQLERRM__ = __e1.getMessage();
+                    __st.__SQLCODE__ = -1;
+                    try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (Exception _tx) {}
+                }
+            });
+            if (__st.txDone) { return; }
+        });
+        if (__st.txDone) { return; }
     }
 
     // Source: complex_clearing_pkg.recursive_validate (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:121-150
@@ -102,7 +121,7 @@ public class ComplexClearingPkgService {
         }
         { Object _val = complexClearingPkgMapper.selectTradeRecord(pTradeId,  pDepth); if (_val != null) vParentId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
         if (vParentId != null) {
-            vResult = String.valueOf(this.recursiveValidate(Long.valueOf(vParentId), pDepth + 1));
+            vResult = _strOrNull(this.recursiveValidate(Long.valueOf(vParentId), pDepth + 1));
             vChain = String.valueOf(String.valueOf(pTradeId).concat(String.valueOf("->"))).concat(String.valueOf(vResult));
         } else {
             vChain = String.valueOf(pTradeId).concat(String.valueOf("(root)"));
@@ -209,5 +228,9 @@ public class ComplexClearingPkgService {
               AND EXISTS (SELECT 1 FROM audit_log al WHERE al.message LIKE '%' || t.trade_id || '%' AND al.severity = 'WARN' AND al.log_time > CURRENT_TIMESTAMP - INTERVAL '7 days')
             ORDER BY t.amount DESC — dynamic SQL, not materializable */
         return vCur;
+    }
+
+    private static String _strOrNull(Object v) {
+        return v == null ? null : String.valueOf(v);
     }
 }

@@ -167,6 +167,11 @@ pub fn analyze_procedure(
     ddl_schema: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     debug: bool,
 ) -> Result<(), ConversionError> {
+    // Issue #157: analyze_procedure may run more than once per proc (AST→file
+    // closure fallback re-analyzes the whole corpus) — keep the bare-RAISE
+    // source count idempotent.
+    proc.bare_raise_count = 0;
+    proc.current_catch_var = None;
     resolve_custom_typed_symbols(proc);
     // Review #129 B3: %ROWTYPE params lower to Map<String,Object>; resolve
     // their field types from the DDL cache so generated unit/integration
@@ -344,6 +349,7 @@ pub fn analyze_procedure(
             proc.dml_statements.clear();
             proc.select_counter = 0;
             proc.for_loop_counter = 0;
+            proc.bare_raise_count = 0;
             let rewrite_result =
                 crate::statements::goto::rewrite_with_pattern(&body_inner.body, &analysis, proc, &mut stmt_ctx);
             proc.goto_analysis = Some(analysis);
@@ -364,6 +370,7 @@ pub fn analyze_procedure(
         // Only ONE final "}" after all handlers — do NOT close per-handler
         // (that orphans subsequent catch clauses; Issue #61 / MergeSales).
         if let Some(exc_block) = &body_inner.exception_block {
+            let saved_catch_var = proc.current_catch_var.take();
             for handler in &exc_block.handlers {
                 let is_others = handler.conditions.is_empty()
                     || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
@@ -380,8 +387,13 @@ pub fn analyze_procedure(
                 }
                 proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
                 proc.java_logic_lines.push("    __SQLCODE__ = -1;".into());
+                // Issue #157: bare `RAISE;` rethrows this handler's exception.
+                proc.current_catch_var = Some(evar.clone());
                 for s in &handler.statements {
                     if crate::statement::process_statement(s, proc, &mut stmt_ctx).is_err() {
+                        break;
+                    }
+                    if crate::statement::is_unreachable_after_terminal(&proc.java_logic_lines) {
                         break;
                     }
                 }
@@ -389,6 +401,7 @@ pub fn analyze_procedure(
                     break;
                 }
             }
+            proc.current_catch_var = saved_catch_var;
             if has_exceptions {
                 proc.java_logic_lines.push("}".into());
             }

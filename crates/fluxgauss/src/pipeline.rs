@@ -1243,6 +1243,7 @@ fn phase3_generate(
             lazy_vars,
             encoding,
             debug,
+            &config.transaction_mode_or_default(),
         ) {
             Ok(name) => generated.push(format!("{}.java", name)),
             Err(e) => {
@@ -1287,6 +1288,7 @@ fn phase3_generate(
             service_injections,
             &all_packages,
             encoding,
+            &config.transaction_mode_or_default(),
         ) {
             errors.push(ConversionError::Io {
                 path: pkg.package_name.clone(),

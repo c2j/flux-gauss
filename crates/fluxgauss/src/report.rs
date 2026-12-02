@@ -58,6 +58,30 @@ pub struct ConversionReport {
     pub itest_seed_status: Vec<ItestSeedStatus>,
     /// Issue #153 r4-E: per-seed unit-test oracle status rows.
     pub unit_seed_status: Vec<ItestSeedStatus>,
+    /// Issue #156-#159 r5: mechanical code-fix metrics (set post-build).
+    pub code_fixes: Option<CodeFixMetrics>,
+}
+
+/// Issue #156-#159 r5: report-graded metrics for the four fixes.
+#[derive(Debug, Clone, Default)]
+pub struct CodeFixMetrics {
+    /// #156: SELECT INTO concat→scalar coercion sites emitted; remaining
+    /// dead-path `concatenated string` comments (target 0).
+    pub select_into_coerced: usize,
+    pub select_into_remaining: usize,
+    /// #157: source bare `RAISE;` count vs emitted rethrow sites.
+    pub raise_source: usize,
+    pub raise_rethrows: usize,
+    /// #158: `String.valueOf(...)` sites rewritten to `_strOrNull(...)`;
+    /// remaining bare mapper/service `String.valueOf` hits (lint).
+    pub null_passthrough_rewritten: usize,
+    pub null_passthrough_remaining: usize,
+    /// #159: COMMIT boundaries honored via TransactionTemplate segments vs
+    /// marked `[TRANSACTION_BOUNDARY: unsegmented]`; `single` mode degrades
+    /// all boundaries to unsegmented (declared).
+    pub tx_segmented: usize,
+    pub tx_unsegmented: usize,
+    pub tx_mode: String,
 }
 
 /// Issue #153 r3-B/r4-E: one `procedure_filter` target's test gate status
@@ -106,6 +130,7 @@ impl ConversionReport {
             test_oracle: None,
             itest_seed_status: Vec::new(),
             unit_seed_status: Vec::new(),
+            code_fixes: None,
         }
     }
 
@@ -300,6 +325,7 @@ impl ConversionReport {
 
         lines.extend(self.severity_markdown());
         lines.extend(self.oracle_markdown());
+        lines.extend(self.code_fixes_markdown());
 
         if !self.warnings.is_empty() {
             lines.push("---".into());
@@ -456,6 +482,46 @@ impl ConversionReport {
         lines
     }
 
+    /// Issue #156-#159 r5: graded metrics for the four code fixes.
+    fn code_fixes_markdown(&self) -> Vec<String> {
+        let Some(m) = &self.code_fixes else {
+            return Vec::new();
+        };
+        let mut lines = vec![
+            "## 🔧 代码修复指标（#156 SELECT INTO / #157 RAISE / #158 NULL 透传 / #159 事务分段）".into(),
+            String::new(),
+            "| 指标 | 数值 | 目标 |".into(),
+            "|---|---|---|".into(),
+        ];
+        let total_raise = m.raise_source.max(1);
+        lines.push(format!(
+            "| #156 select_into_coercion（concat→标量显式转换） | {} 处已转换 / {} 处残留 dead-path | 残留 = 0 |",
+            m.select_into_coerced, m.select_into_remaining
+        ));
+        lines.push(format!(
+            "| #157 raise_rethrow（bare `RAISE;` 重抛） | {}/{} | 96/96 |",
+            m.raise_rethrows, total_raise
+        ));
+        lines.push(format!(
+            "| #158 null_passthrough（`String.valueOf` NULL 保真） | {} 处改写 / {} 处残留 | 残留 = 0 |",
+            m.null_passthrough_rewritten, m.null_passthrough_remaining
+        ));
+        let tx_total = m.tx_segmented + m.tx_unsegmented;
+        let tx_pct = m.tx_segmented.checked_mul(100).and_then(|v| v.checked_div(tx_total)).unwrap_or(0);
+        lines.push(format!(
+            "| #159 transaction_boundary（COMMIT 分段，mode=`{}`） | {}/{} = {}% | ≥80% |",
+            m.tx_mode, m.tx_segmented, tx_total, tx_pct
+        ));
+        if m.tx_mode == "single" {
+            lines.push(
+                "`. 备注：`transaction_mode=single` — 全部 COMMIT 边界降级为 unsegmented（单事务/方法），已声明。"
+                    .into(),
+            );
+        }
+        lines.push(String::new());
+        lines
+    }
+
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let content = self.to_markdown();
         std::fs::write(path, content)
@@ -542,6 +608,7 @@ pub fn build_report(
         unmatched_filter: Vec::new(),
         severity_items,
         test_oracle: None,
+        code_fixes: None,
         itest_seed_status: Vec::new(),
         unit_seed_status: Vec::new(),
     }

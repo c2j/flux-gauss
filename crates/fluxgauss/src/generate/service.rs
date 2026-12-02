@@ -12,6 +12,187 @@ use crate::naming::{java_method_name, package_to_classname, snake_to_camel, snak
 use crate::type_map::sql_type_to_java;
 use crate::types::{DmlType, PackageInfo};
 
+// ── Issue #158: NULL fidelity for String.valueOf(<mapper/service call>) ──
+
+/// True when `arg` (trimmed) is exactly one call to a mapper/service scalar
+/// producer — i.e. `String.valueOf(arg)` would turn a SQL NULL into the
+/// literal string `"null"`. Covers the `mapper.` placeholder used inside
+/// `java_logic_lines` (renamed to `{Pkg}Mapper.` at emit time), injected
+/// `xxxService.`/`xxxMapper.` receivers, `this.` self-calls, and already
+/// rewritten `_strOrNull(...)` so nested wrappers collapse.
+fn is_nullable_scalar_call(arg: &str) -> bool {
+    static CALL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:(?:mapper|this)\.|[A-Za-z_]\w*(?:Mapper|Service)\.)[A-Za-z_]\w*\s*\(|^_strOrNull\(")
+            .unwrap()
+    });
+    let t = arg.trim();
+    if !CALL_RE.is_match(t) || !t.ends_with(')') {
+        return false;
+    }
+    // The first '(' after the callee must close at the very end of `arg` —
+    // otherwise the valueOf argument is a larger expression, not a bare call.
+    let open = t.find('(').unwrap();
+    let mut depth = 0i32;
+    for (i, ch) in t.char_indices().skip_while(|(i, _)| *i < open) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i == t.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Rewrite `String.valueOf(<nullable scalar call>)` → `_strOrNull(<call>)`
+/// in one string. Returns (new_string, replacements).
+fn rewrite_str_value_of_nullable(src: &str) -> (String, usize) {
+    const NEEDLE: &str = "String.valueOf(";
+    let mut out = String::with_capacity(src.len());
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while let Some(pos) = src[i..].find(NEEDLE) {
+        let start = i + pos;
+        let arg_start = start + NEEDLE.len();
+        // Balanced-paren scan for the valueOf argument (string/char aware).
+        let bytes = src.as_bytes();
+        let mut j = arg_start;
+        let mut depth = 1i32;
+        let mut in_str = false;
+        let mut in_chr = false;
+        let mut esc = false;
+        let mut arg_end = None;
+        while j < bytes.len() {
+            let c = bytes[j] as char;
+            if esc {
+                esc = false;
+            } else if in_str {
+                match c {
+                    '\\' => esc = true,
+                    '"' => in_str = false,
+                    _ => {}
+                }
+            } else if in_chr {
+                match c {
+                    '\\' => esc = true,
+                    '\'' => in_chr = false,
+                    _ => {}
+                }
+            } else {
+                match c {
+                    '"' => in_str = true,
+                    '\'' => in_chr = true,
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            arg_end = Some(j);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            j += 1;
+        }
+        let Some(end) = arg_end else { break };
+        let arg = &src[arg_start..end];
+        if is_nullable_scalar_call(arg) {
+            out.push_str(&src[i..start]);
+            out.push_str("_strOrNull(");
+            out.push_str(arg);
+            out.push(')');
+            count += 1;
+            i = end + 1;
+        } else {
+            // Not eligible — copy through the needle and keep scanning inside
+            // the argument so nested String.valueOf calls are still found.
+            out.push_str(&src[i..arg_start]);
+            i = arg_start;
+        }
+    }
+    out.push_str(&src[i..]);
+    (out, count)
+}
+
+/// Issue #158: rewrite every `String.valueOf(<mapper/service scalar>)` in the
+/// proc's emitted fields to `_strOrNull(...)` so SQL NULL stays NULL instead
+/// of becoming the literal `"null"`. Returns the number of rewrites.
+pub(crate) fn apply_null_passthrough(pkg: &mut PackageInfo) -> usize {
+    let mut total = 0usize;
+    for proc in &mut pkg.procedures {
+        for _ in 0..8 {
+            let mut changed = 0usize;
+            for line in &mut proc.java_logic_lines {
+                let (new, n) = rewrite_str_value_of_nullable(line);
+                if n > 0 {
+                    *line = new;
+                    changed += n;
+                }
+            }
+            for v in proc.local_var_defaults.values_mut() {
+                let (new, n) = rewrite_str_value_of_nullable(v);
+                if n > 0 {
+                    *v = new;
+                    changed += n;
+                }
+            }
+            for p in &mut proc.parameters {
+                if let Some(d) = &mut p.default_value {
+                    let (new, n) = rewrite_str_value_of_nullable(d);
+                    if n > 0 {
+                        *d = new;
+                        changed += n;
+                    }
+                }
+            }
+            total += changed;
+            if changed == 0 {
+                break;
+            }
+        }
+    }
+    for v in pkg.package_vars.values_mut() {
+        if let Some(d) = &mut v.default_value {
+            for _ in 0..8 {
+                let (new, n) = rewrite_str_value_of_nullable(d);
+                if n == 0 {
+                    break;
+                }
+                *d = new;
+                total += n;
+            }
+        }
+    }
+    total
+}
+
+/// Issue #158 lint: any remaining `String.valueOf(<mapper/service call>)`
+/// that the rewriter could not reach (e.g. inside string templates) is a
+/// NULL-fidelity hazard — surfaced as a warning, not silently ignored.
+pub fn lint_null_passthrough(pkg: &PackageInfo) -> Vec<String> {
+    let mut hits = Vec::new();
+    static REMAIN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"String\.valueOf\(\s*(?:(?:mapper|this)\.|[A-Za-z_]\w*(?:Mapper|Service)\.)[A-Za-z_]\w*\s*\(",
+        )
+        .unwrap()
+    });
+    for proc in &pkg.procedures {
+        for line in &proc.java_logic_lines {
+            if REMAIN_RE.is_match(line) {
+                hits.push(format!("{}.{}: {}", pkg.package_name, proc.proc_name, line.trim()));
+            }
+        }
+    }
+    hits
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn write_service_class(
     base_path: &Path,
     pkg: &mut PackageInfo,
@@ -20,9 +201,22 @@ pub fn write_service_class(
     lazy_vars: &std::collections::HashSet<String>,
     encoding: &'static Encoding,
     debug: bool,
+    tx_mode: &str,
 ) -> std::io::Result<String> {
     let mut sorted_injections: Vec<(&String, &String)> = service_injections.iter().collect();
     sorted_injections.sort_by_key(|(k, _)| k.as_str());
+    // Issue #158: NULL fidelity — String.valueOf(<mapper/service scalar>)
+    // must not turn SQL NULL into the literal "null".
+    apply_null_passthrough(pkg);
+    // Issue #159: COMMIT-bearing procs need a TransactionTemplate for
+    // per-segment transactions in `segment` mode.
+    let needs_tx_template = tx_mode == "segment"
+        && pkg.procedures.iter().any(|p| {
+            p.java_logic_lines.iter().any(|l| l.contains("// COMMIT;"))
+                || p.local_var_defaults.values().any(|l| l.contains("// COMMIT;"))
+                || p.var_assignments.values().any(|l| l.contains("// COMMIT;"))
+                || p.cursor_decls.values().any(|l| l.contains("// COMMIT;"))
+        });
     let java_pkg = format!("{}.service", base_package);
     let svc_dir = base_path.join(format!("src/main/java/{}/service", base_package.replace('.', "/")));
     let class_name = format!("{}Service", package_to_classname(&pkg.package_name));
@@ -42,6 +236,9 @@ pub fn write_service_class(
     all_imports.insert("import org.slf4j.LoggerFactory;".to_string());
     all_imports.insert("import org.springframework.stereotype.Service;".to_string());
     all_imports.insert("import org.springframework.transaction.annotation.Transactional;".to_string());
+    if needs_tx_template {
+        all_imports.insert("import org.springframework.transaction.support.TransactionTemplate;".to_string());
+    }
     if !lazy_vars.is_empty() {
         all_imports.insert("import org.springframework.context.annotation.Lazy;".to_string());
     }
@@ -130,6 +327,9 @@ pub fn write_service_class(
 
     let mapper_class = format!("{}Mapper", package_to_classname(&pkg.package_name));
     w.line(&format!("private final {mapper_class} {mapper_var};"));
+    if needs_tx_template {
+        w.line("private final TransactionTemplate transactionTemplate;");
+    }
     for (svc_var, pkg_name) in &sorted_injections {
         let svc_class = if !pkg_name.is_empty() {
             format!("{}Service", package_to_classname(pkg_name))
@@ -174,6 +374,10 @@ pub fn write_service_class(
     let mut constructor_params =
         vec![format!("{} {}", format!("{}Mapper", package_to_classname(&pkg.package_name)), mapper_var)];
     let mut constructor_assigns = vec![format!("this.{} = {};", mapper_var, mapper_var)];
+    if needs_tx_template {
+        constructor_params.push("TransactionTemplate transactionTemplate".to_string());
+        constructor_assigns.push("this.transactionTemplate = transactionTemplate;".to_string());
+    }
     for (svc_var, _pkg_name) in &sorted_injections {
         let svc_class = if let Some(pn) = service_injections.get(*svc_var) {
             if !pn.is_empty() {
@@ -228,7 +432,7 @@ pub fn write_service_class(
 
     for proc in &pkg.procedures {
         w.blank();
-        let method = build_service_method(proc, &mapper_var, &object_pkg_var_names, &pkg.package_vars, debug);
+        let method = build_service_method(proc, &mapper_var, &object_pkg_var_names, &pkg.package_vars, debug, tx_mode);
         for line in method.split('\n') {
             w.raw_line(line);
         }
@@ -329,6 +533,77 @@ pub fn write_service_class(
         w.blank();
         w.line("private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {");
         w.line("    throw new UnsupportedOperationException(\"unresolved PL/pgSQL function \" + fn + \" invoked by \" + caller + \" (source line \" + line + \")\");");
+        w.line("}");
+    }
+    // Issue #158: null-preserving String.valueOf wrapper — SQL NULL must stay
+    // null, not become the literal "null".
+    if all_body.contains("_strOrNull(") {
+        w.blank();
+        w.line("private static String _strOrNull(Object v) {");
+        w.line("    return v == null ? null : String.valueOf(v);");
+        w.line("}");
+    }
+    // Issue #156: Object→numeric coercion helpers for SELECT INTO targets
+    // whose declared type differs from the mapper scalar's runtime type.
+    // null 透传；解析失败抛 BusinessException（INVALID_NUMBER）。
+    if all_body.contains("_toLong(") {
+        w.blank();
+        w.line("private static Long _toLong(Object v) {");
+        w.line("    if (v == null) return null;");
+        w.line("    if (v instanceof Number) return ((Number) v).longValue();");
+        w.line("    if (v instanceof Character) return (long) ((Character) v);");
+        w.line("    String _s = String.valueOf(v);");
+        w.line("    if (_s.isEmpty() || \"null\".equals(_s)) return null;");
+        w.line("    try { return Long.parseLong(_s.trim()); }");
+        w.line("    catch (NumberFormatException e) { throw new BusinessException(\"INVALID_NUMBER: cannot parse Long from '\" + _s + \"'\", e); }");
+        w.line("}");
+    }
+    if all_body.contains("_toInteger(") {
+        w.blank();
+        w.line("private static Integer _toInteger(Object v) {");
+        w.line("    if (v == null) return null;");
+        w.line("    if (v instanceof Number) return ((Number) v).intValue();");
+        w.line("    if (v instanceof Character) return (int) ((Character) v);");
+        w.line("    String _s = String.valueOf(v);");
+        w.line("    if (_s.isEmpty() || \"null\".equals(_s)) return null;");
+        w.line("    try { return Integer.parseInt(_s.trim()); }");
+        w.line("    catch (NumberFormatException e) { throw new BusinessException(\"INVALID_NUMBER: cannot parse Integer from '\" + _s + \"'\", e); }");
+        w.line("}");
+    }
+    if all_body.contains("_toDouble(") {
+        w.blank();
+        w.line("private static Double _toDouble(Object v) {");
+        w.line("    if (v == null) return null;");
+        w.line("    if (v instanceof Number) return ((Number) v).doubleValue();");
+        w.line("    if (v instanceof Character) return (double) ((Character) v);");
+        w.line("    String _s = String.valueOf(v);");
+        w.line("    if (_s.isEmpty() || \"null\".equals(_s)) return null;");
+        w.line("    try { return Double.parseDouble(_s.trim()); }");
+        w.line("    catch (NumberFormatException e) { throw new BusinessException(\"INVALID_NUMBER: cannot parse Double from '\" + _s + \"'\", e); }");
+        w.line("}");
+    }
+    if all_body.contains("_toFloat(") {
+        w.blank();
+        w.line("private static Float _toFloat(Object v) {");
+        w.line("    if (v == null) return null;");
+        w.line("    if (v instanceof Number) return ((Number) v).floatValue();");
+        w.line("    if (v instanceof Character) return (float) ((Character) v);");
+        w.line("    String _s = String.valueOf(v);");
+        w.line("    if (_s.isEmpty() || \"null\".equals(_s)) return null;");
+        w.line("    try { return Float.parseFloat(_s.trim()); }");
+        w.line("    catch (NumberFormatException e) { throw new BusinessException(\"INVALID_NUMBER: cannot parse Float from '\" + _s + \"'\", e); }");
+        w.line("}");
+    }
+    if all_body.contains("_toBigDecimal(") {
+        w.blank();
+        w.line("private static java.math.BigDecimal _toBigDecimal(Object v) {");
+        w.line("    if (v == null) return null;");
+        w.line("    if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;");
+        w.line("    if (v instanceof Number) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());");
+        w.line("    String _s = String.valueOf(v);");
+        w.line("    if (_s.isEmpty() || \"null\".equals(_s)) return null;");
+        w.line("    try { return new java.math.BigDecimal(_s.trim()); }");
+        w.line("    catch (NumberFormatException e) { throw new BusinessException(\"INVALID_NUMBER: cannot parse BigDecimal from '\" + _s + \"'\", e); }");
         w.line("}");
     }
     if all_body.contains("_extractValue(") {
@@ -1178,12 +1453,751 @@ pub(crate) fn effective_return_type(proc: &crate::types::ProcedureInfo) -> Strin
     ret_type
 }
 
+// ── Issue #159: transaction segmentation ──
+
+#[derive(Default)]
+pub(crate) struct TxSegStats {
+    pub segmented_commits: usize,
+    pub unsegmented_commits: usize,
+    /// `private static class __TxState_*` source lines to emit at class level.
+    pub state_classes: Vec<String>,
+    /// True when at least one `executeWithoutResult` wrap was emitted — the
+    /// method-level `@Transactional` must then be suppressed or the outer
+    /// transaction would swallow the segment commits.
+    pub used_template: bool,
+}
+
+/// Blank string/char literals and `//` comments, preserving byte length.
+fn mask_java_line(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i];
+                out[i] = b' ';
+                i += 1;
+                while i < b.len() {
+                    out[i] = b' ';
+                    if b[i] == b'\\' {
+                        i += 1;
+                        if i < b.len() {
+                            out[i] = b' ';
+                        }
+                    } else if b[i] == q {
+                        // Consume the closing quote — otherwise the outer loop
+                        // re-reads it as an opening quote and blanks the rest
+                        // of the line (including structural braces).
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < b.len() && b[i + 1] == b'/' => {
+                while i < b.len() {
+                    out[i] = b' ';
+                    i += 1;
+                }
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Split `s` at the first `;` at bracket depth 0 outside string/char literals.
+/// Returns (before, after) — `after` excludes the `;` itself.
+fn split_trailing_stmt(s: &str) -> (&str, &str) {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b';' if depth == 0 => return (&s[..i], &s[i + 1..]),
+            _ => {}
+        }
+        i += 1;
+    }
+    (s, "")
+}
+
+fn net_brace_delta(masked_line: &str) -> i32 {
+    let mut d = 0i32;
+    for ch in masked_line.chars() {
+        if ch == '{' {
+            d += 1;
+        } else if ch == '}' {
+            d -= 1;
+        }
+    }
+    d
+}
+
+/// Issue #159: honor source-level `COMMIT;` boundaries.
+///
+/// `segment` mode splits the method body at top-level COMMIT lines into
+/// `transactionTemplate.executeWithoutResult(txStatus -> { ... })` segments;
+/// commits nested inside blocks mark their enclosing top-level statement as
+/// an unsegmented boundary (`[TRANSACTION_BOUNDARY: unsegmented]`).
+/// `single` mode marks every commit unsegmented (transaction granularity
+/// degrades to one tx per method — declared in the report).
+///
+/// Locals/params referenced inside segment lambdas are promoted to a
+/// per-method `__TxState_*` holder so Java's effectively-final capture rule
+/// holds; `return` inside a segment lowers to `__st.txDone`/`__st.txRet`
+/// flags with an early method return after each segment.
+pub(crate) fn segment_transaction_commits(
+    body_lines: &mut Vec<String>,
+    proc: &crate::types::ProcedureInfo,
+    method_name: &str,
+    ret_type: &str,
+    tx_mode: &str,
+) -> TxSegStats {
+    let mut stats = TxSegStats::default();
+    let commit_idx: Vec<usize> =
+        body_lines.iter().enumerate().filter(|(_, l)| l.contains("// COMMIT;")).map(|(i, _)| i).collect();
+    if commit_idx.is_empty() {
+        return stats;
+    }
+    if tx_mode != "segment" {
+        for &i in &commit_idx {
+            body_lines[i] = "// [TRANSACTION_BOUNDARY: unsegmented] COMMIT;".to_string();
+        }
+        stats.unsegmented_commits = commit_idx.len();
+        return stats;
+    }
+
+    let n = body_lines.len();
+    let masked: Vec<String> = body_lines.iter().map(|l| mask_java_line(l)).collect();
+    let mut depth_before = vec![0i32; n];
+    let mut d = 0i32;
+    for i in 0..n {
+        depth_before[i] = d;
+        d += net_brace_delta(&masked[i]);
+    }
+
+    // Segmentable commits:
+    //  - depth-0 `// COMMIT;` lines split the body into sequential segments;
+    //  - nested commits wrap their whole enclosing top-level statement
+    //    (if/else chain, try/catch/finally, loop, switch, plain block) in a
+    //    nested executeWithoutResult — "嵌套块以块边界为段".
+    let mut top_commits: Vec<usize> = Vec::new();
+    let mut nested_commits: Vec<usize> = Vec::new();
+    for &c in &commit_idx {
+        if depth_before[c] == 0 {
+            top_commits.push(c);
+        } else {
+            nested_commits.push(c);
+        }
+    }
+
+    // Brace matching + innermost opener per line (for nested-unit resolution).
+    let mut open_stack: Vec<usize> = Vec::new();
+    let mut close_of: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut open_of_close: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut top_at = vec![usize::MAX; n];
+    for i in 0..n {
+        top_at[i] = open_stack.last().copied().unwrap_or(usize::MAX);
+        for ch in masked[i].chars() {
+            if ch == '{' {
+                open_stack.push(i);
+            } else if ch == '}' {
+                if let Some(o) = open_stack.pop() {
+                    close_of.insert(o, i);
+                    open_of_close.insert(i, o);
+                }
+            }
+        }
+    }
+    // Resolve an opener line to its full statement (s, e): walk up
+    // `} else|catch|finally {` clause continuations to the head, then extend
+    // e through sibling clauses.
+    let resolve_stmt = |opener: usize| -> Option<(usize, usize)> {
+        if opener == usize::MAX {
+            return None;
+        }
+        let mut s = opener;
+        loop {
+            let t = masked[s].trim_start();
+            if !(t.starts_with('}')
+                && t.contains('{')
+                && (t.contains("else") || t.contains("catch") || t.contains("finally")))
+            {
+                break;
+            }
+            s = *open_of_close.get(&s)?;
+        }
+        let mut e = *close_of.get(&s)?;
+        loop {
+            let t = masked[e].trim_start();
+            if t.starts_with('}')
+                && t.contains('{')
+                && (t.contains("else") || t.contains("catch") || t.contains("finally"))
+            {
+                e = *close_of.get(&e)?;
+            } else {
+                break;
+            }
+        }
+        Some((s, e))
+    };
+
+    // Innermost enclosing statement per nested commit → segment units.
+    // Units may nest (an `if` inside the proc-level try); emission handles
+    // nesting. `break`/`continue` inside a unit would rebind across the
+    // lambda boundary → those commits stay unsegmented.
+    let mut units: Vec<(usize, usize)> = Vec::new();
+    let mut unit_ok_commits: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for &c in &nested_commits {
+        let Some((s, e)) = resolve_stmt(top_at[c]) else { continue };
+        // Structural validation: a wrappable unit must be brace-balanced and
+        // return to the depth it started at. Ranges that cut through a
+        // try/catch or if/else boundary are rejected → unsegmented marker.
+        {
+            let base = depth_before[s];
+            let mut d = base;
+            let mut min_d = base;
+            let mut ok = s <= e && e < n;
+            if ok {
+                for line in &masked[s..=e] {
+                    d += net_brace_delta(line);
+                    min_d = min_d.min(d);
+                }
+                let end_depth = if e + 1 < n { depth_before[e + 1] } else { 0 };
+                ok = d == base && min_d >= base && end_depth == base;
+            }
+            if !ok {
+                continue;
+            }
+        }
+        let text: String = masked[s..=e].join("\n");
+        static LOOP_CTL_RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:break|continue)\b").unwrap());
+        if LOOP_CTL_RE.is_match(&text) {
+            continue; // unsegmented — marker emitted by generic path
+        }
+        unit_ok_commits.insert(c);
+        if !units.contains(&(s, e)) {
+            units.push((s, e));
+        }
+    }
+    units.sort();
+
+    if std::env::var("FLUXGAUSS_DEBUG_TX").is_ok() {
+        eprintln!("TXDBG\t{}\tunits={:?}\ttop={:?}\tnested={:?}", proc.name, units, top_commits, nested_commits);
+        for (i, (raw, m)) in body_lines.iter().zip(masked.iter()).enumerate() {
+            eprintln!("TXDBG\t{}\t{}\td{}\t{}\t|{}", proc.name, i, depth_before[i], net_brace_delta(m), raw);
+        }
+    }
+
+    stats.segmented_commits = top_commits.len() + unit_ok_commits.len();
+    stats.unsegmented_commits = commit_idx.len() - stats.segmented_commits;
+    stats.used_template = !top_commits.is_empty() || !units.is_empty();
+
+    // ── Chunk ranges between top-level commits ──
+    let mut chunks: Vec<(usize, usize)> = Vec::new();
+    let mut prev = 0usize;
+    for &c in &top_commits {
+        if c > prev {
+            chunks.push((prev, c - 1));
+        }
+        prev = c + 1;
+    }
+    if prev < n {
+        chunks.push((prev, n - 1));
+    }
+
+    // ── Collect known names/types for __st promotion ──
+    let mut name_types: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for p in &proc.parameters {
+        // OUT params lower to AtomicReference in the method signature — the
+        // state field must match so `.get()/.set()` and pass-through calls
+        // type-check.
+        let ty = if p.is_out() && !p.is_refcursor() {
+            format!("AtomicReference<{}>", p.java_type)
+        } else {
+            p.java_type.clone()
+        };
+        name_types.insert(snake_to_camel(&p.name), ty);
+    }
+    for (k, v) in &proc.local_vars {
+        name_types.insert(snake_to_camel(k), v.clone());
+    }
+    for (k, v) in &proc.out_local_vars {
+        name_types.insert(snake_to_camel(k), format!("AtomicReference<{}>", v));
+    }
+    // Synthesized depth-0 declarations.
+    static DECL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^\s*(?:public\s+|private\s+|protected\s+)?([A-Za-z_][\w.<>\[\], ?]*?)\s+([A-Za-z_]\w*)\s*(?:=[^=]|;)",
+        )
+        .unwrap()
+    });
+    // decl line index -> (type, name); name -> decl line index.
+    // No depth restriction: the proc-level `try {` wrapper pushes real
+    // declarations to depth ≥ 1, and any name captured by a segment lambda
+    // must be promotable regardless of where it was declared.
+    let mut decl_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, l) in masked.iter().enumerate() {
+        let t = l.trim_start();
+        if t.starts_with("//") || t.starts_with("@") {
+            continue;
+        }
+        if let Some(c) = DECL_RE.captures(l) {
+            let ty = c[1].trim().to_string();
+            let nm = c[2].to_string();
+            if !ty.is_empty() && !ty.contains('(') && !name_types.contains_key(&nm) {
+                name_types.insert(nm.clone(), ty);
+            }
+            decl_of.entry(nm).or_insert(i);
+        }
+    }
+
+    // Names referenced inside segment chunks (all of them, since chunks cover
+    // the whole body between commits) — promote every known name that appears
+    // in chunk text. Params are effectively-final unless reassigned; locals
+    // almost always are not, so promote uniformly for correctness.
+    let chunk_text: String =
+        chunks.iter().flat_map(|&(s, e)| masked[s..=e].iter()).cloned().collect::<Vec<_>>().join("\n");
+    let mut promoted: Vec<String> = Vec::new();
+    for name in name_types.keys() {
+        let re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(name))).unwrap();
+        if re.is_match(&chunk_text) {
+            promoted.push(name.clone());
+        }
+    }
+    promoted.sort();
+    let promoted_set: std::collections::HashSet<String> = promoted.iter().cloned().collect();
+
+    // Names declared as for-loop vars inside chunks must not be promoted
+    // (they are lambda-local). Detect `for (... name :=` / `for (... name :`.
+    let mut loop_local: std::collections::HashSet<String> = std::collections::HashSet::new();
+    {
+        static FOR_DECL_RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"for\s*\([^)]*?\b([A-Za-z_]\w*)\s*[:=]").unwrap());
+        for &(s, e) in &chunks {
+            for line in &masked[s..=e] {
+                for c in FOR_DECL_RE.captures_iter(line) {
+                    loop_local.insert(c[1].to_string());
+                }
+            }
+        }
+    }
+    promoted.retain(|n| !loop_local.contains(n));
+
+    // Goto-rewrite labels (`name:` at line start) share the identifier
+    // namespace textually — promoting them would emit `__st.name:` which is
+    // not a legal Java label.
+    {
+        static LABEL_RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*([A-Za-z_]\w*)\s*:").unwrap());
+        for line in &masked {
+            if let Some(c) = LABEL_RE.captures(line) {
+                promoted.retain(|n| n != &c[1]);
+            }
+        }
+    }
+
+    // ── Return lowering inside segments ──
+    // Any `return`/`return expr;` inside a chunk is rewritten to flags.
+    // The final fallback return (last non-empty line of the body) stays as
+    // the method epilogue outside the lambdas.
+    let last_code = (0..n).rev().find(|&i| !masked[i].trim().is_empty());
+    let epilogue_idx = last_code.filter(|&i| {
+        let t = masked[i].trim_start();
+        t.starts_with("return ") || t.starts_with("return;")
+    });
+    // Non-void methods must keep a real epilogue return — without one the
+    // lowered flags would leave the method without a return statement.
+    if ret_type != "void" && epilogue_idx.is_none() {
+        for &c in &commit_idx {
+            body_lines[c] = "// [TRANSACTION_BOUNDARY: unsegmented] COMMIT;".to_string();
+        }
+        stats.segmented_commits = 0;
+        stats.unsegmented_commits = commit_idx.len();
+        stats.used_template = false;
+        return stats;
+    }
+
+    // Depth-0 declaration lines of promoted names are rewritten to field
+    // assignments (`__st.v = init;`) rather than `Type __st.v = init;`.
+    let promoted_decl_lines: std::collections::HashSet<usize> =
+        decl_of.iter().filter(|(nm, _)| promoted_set.contains(*nm)).map(|(_, &i)| i).collect();
+
+    // Build per-name promotion regexes once.
+    let promote_res: Vec<regex::Regex> =
+        promoted.iter().map(|n| regex::Regex::new(&format!(r"\b{}\b", regex::escape(n))).unwrap()).collect();
+
+    // The closure above cannot express "__st.<name>" per-name; use indexed
+    // replacement instead.
+    let promote_line = |line: &str| -> String {
+        let mut l = line.to_string();
+        for (idx, name) in promoted.iter().enumerate() {
+            let _ = idx;
+            let re = &promote_res[idx];
+            l = re.replace_all(&l, format!("__st.{}", name)).to_string();
+        }
+        l
+    };
+    let _ = promote_line;
+
+    // Return lowering: rewrite `return[ expr];` (not the epilogue) inside
+    // chunk lines to flag sets.
+    let lower_return = |line: &str| -> Option<String> {
+        let t = line.trim_start();
+        if !(t.starts_with("return ") || t.starts_with("return;")) {
+            return None;
+        }
+        let indent_len = line.len() - t.len();
+        let indent = &line[..indent_len];
+        // Split off any trailing `//` comment.
+        let (code, comment) = match t.find("//") {
+            Some(p) => (&t[..p], &t[p..]),
+            None => (t, ""),
+        };
+        let code = code.trim_end();
+        if code == "return;" {
+            Some(format!("{}{{ __st.txDone = true; return; }}{}", indent, comment))
+        } else if let Some(semi) = code.find(';') {
+            let expr = code["return ".len()..semi].trim();
+            Some(format!("{}{{ __st.txRet = {}; __st.txDone = true; return; }}{}", indent, expr, comment))
+        } else {
+            None
+        }
+    };
+
+    // ── Emit ──
+    let mut out: Vec<String> = Vec::with_capacity(n + 64);
+    let mut i = 0usize;
+    let mut in_segment = false;
+    let mut seg_level = 0usize; // nesting depth of the open top-level segment lambda
+    let mut epilogue_line: Option<String> = None;
+    let _ = &chunks;
+
+    let state_class_name = format!("__TxState_{}", method_name);
+    let ret_guard = |indent: &str| -> String {
+        if ret_type == "void" {
+            format!("{}if (__st.txDone) {{ return; }}", indent)
+        } else {
+            let cast = match ret_type {
+                "int" => "((Number) __st.txRet).intValue()".to_string(),
+                "long" => "((Number) __st.txRet).longValue()".to_string(),
+                "double" => "((Number) __st.txRet).doubleValue()".to_string(),
+                "float" => "((Number) __st.txRet).floatValue()".to_string(),
+                "boolean" => "((Boolean) __st.txRet).booleanValue()".to_string(),
+                "short" => "((Number) __st.txRet).shortValue()".to_string(),
+                "byte" => "((Number) __st.txRet).byteValue()".to_string(),
+                _ => format!("({}) __st.txRet", ret_type),
+            };
+            format!("{}if (__st.txDone) {{ return {}; }}", indent, cast)
+        }
+    };
+
+    // Line transform shared by the main loop and nested unit emission.
+    // `wrapped` = inside a lambda (segment or unit): commit markers become
+    // segment comments, returns lower to __st flags.
+    static DECL_FIX_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // `Type __st.name =` → `__st.name =`. The decl may sit mid-line in
+        // synthesized compound statements (`{ Object a = f(); Type b = g(); }`)
+        // so the prefix is line-start OR after `;`/`{`/`}`.
+        regex::Regex::new(
+            r"(^\s*|[;{}]\s*)(?:public\s+|private\s+|protected\s+|final\s+)*[A-Za-z_][\w.<>\[\], ?]*?\s+__st\.(\w+)(\s*=)",
+        )
+        .unwrap()
+    });
+    let xform = |idx: usize, raw: &str, wrapped: bool| -> Option<String> {
+        // Decl lines of promoted names -> `__st.name = rhs;`. Synthesized
+        // cursor-fetch lines can pack several statements on one line
+        // (`Object a = f(); Map<..> b = g();`) — split at the first top-level
+        // `;` and run the remainder through the normal transform.
+        let mut carried_head: Option<String> = None;
+        let work: String;
+        if promoted_decl_lines.contains(&idx) {
+            if let Some(c) = DECL_RE.captures(raw) {
+                let nm = c[2].to_string();
+                let name_end = raw.find(&nm).map(|p| p + nm.len()).unwrap_or(raw.len());
+                let rest = raw[name_end..].trim_start();
+                let Some(rhs_full) = rest.strip_prefix('=') else {
+                    return None; // `Type name;` — field default covers it
+                };
+                let (init, tail) = split_trailing_stmt(rhs_full);
+                let init = init.trim();
+                if !init.is_empty() {
+                    carried_head = Some(format!("__st.{} = {};", nm, promote_line(init)));
+                }
+                if tail.trim().is_empty() {
+                    return carried_head;
+                }
+                work = tail.to_string();
+            } else {
+                work = raw.to_string();
+            }
+        } else {
+            work = raw.to_string();
+        }
+        let mut l = work;
+        if l.contains("// COMMIT;") {
+            l = l.replace(
+                "// COMMIT;",
+                if wrapped { "// COMMIT → tx segment" } else { "// [TRANSACTION_BOUNDARY: unsegmented] COMMIT;" },
+            );
+        }
+        if wrapped && epilogue_idx != Some(idx) {
+            if let Some(low) = lower_return(&l) {
+                l = low;
+            }
+        }
+        let l = promote_line(&l);
+        // `${1}`/`${2}`/`${3}` braces are required — `$1__st` would parse as
+        // a single (nonexistent) group named `1__st` and vanish.
+        let out = DECL_FIX_RE.replace_all(&l, "${1}__st.${2}${3}").to_string();
+        if std::env::var("FLUXGAUSS_DEBUG_TX2").is_ok() && raw.contains("Map<String, Object> _row = (") {
+            eprintln!(
+                "XFORM\tidx={}\traw={}\tpromoted={}\tdecl_line={}\tout={}",
+                idx,
+                raw,
+                promoted_set.contains("_row"),
+                promoted_decl_lines.contains(&idx),
+                out
+            );
+        }
+        match carried_head {
+            Some(head) => Some(format!("{}{}", head, out)),
+            None => Some(out),
+        }
+    };
+
+    let unit_end_at: std::collections::HashMap<usize, usize> = units.iter().map(|&(s, e)| (s, e)).collect();
+    let guard_text = ret_guard("        ");
+
+    // Method-local type declarations (enum/class/interface/record emitted by
+    // the GOTO rewrite etc.) are invisible to `__TxState_*` field types —
+    // hoist them ahead of the state class so promoted fields can reference
+    // them. Only needed when a state class will be emitted.
+    let need_state = !promoted.is_empty() || stats.used_template;
+    let mut hoisted_types: Vec<String> = Vec::new();
+    let mut hoist_idxs: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    if need_state {
+        static TYPE_DECL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"^\s*(?:public\s+|private\s+|protected\s+)?(?:enum|class|interface|record)\s+[A-Za-z_]\w*",
+            )
+            .unwrap()
+        });
+        for (i, m) in masked.iter().enumerate() {
+            if hoist_idxs.contains(&i) {
+                continue;
+            }
+            let t = m.trim_start();
+            if t.starts_with("//") || !TYPE_DECL_RE.is_match(t) {
+                continue;
+            }
+            let e = if m.contains('{') { close_of.get(&i).copied().unwrap_or(i) } else { i }.min(n - 1);
+            for j in i..=e {
+                hoist_idxs.insert(j);
+            }
+            hoisted_types.extend(body_lines[i..=e].iter().cloned());
+        }
+    }
+
+    while i < n {
+        if hoist_idxs.contains(&i) {
+            i += 1;
+            continue;
+        }
+        if top_commits.contains(&i) {
+            if in_segment {
+                out.push("});".to_string());
+                out.push(guard_text.clone());
+            }
+            out.push(format!("transactionTemplate.executeWithoutResult({} -> {{", tx_param(0)));
+            in_segment = true;
+            seg_level = 1;
+            out.push("// COMMIT → tx segment boundary".to_string());
+            i += 1;
+            continue;
+        }
+        if !in_segment && i == chunks.first().map(|c| c.0).unwrap_or(usize::MAX) {
+            out.push(format!("transactionTemplate.executeWithoutResult({} -> {{", tx_param(0)));
+            in_segment = true;
+            seg_level = 1;
+        }
+        if let Some(&ue) = unit_end_at.get(&i).filter(|&&ue| ue > i) {
+            // A unit emitted while a top-level segment lambda is open is
+            // nested inside it → its lambda param must not collide.
+            let ud = if in_segment { seg_level } else { 0 };
+            out.push(format!("transactionTemplate.executeWithoutResult({} -> {{", tx_param(ud)));
+            emit_tx_block(
+                &mut out,
+                body_lines,
+                i,
+                ue,
+                &unit_end_at,
+                &xform,
+                &guard_text,
+                epilogue_idx,
+                &mut epilogue_line,
+                ud + 1,
+                &hoist_idxs,
+            );
+            out.push("});".to_string());
+            out.push(guard_text.clone());
+            i = ue + 1;
+            continue;
+        }
+        if Some(i) == epilogue_idx {
+            epilogue_line = xform(i, &body_lines[i], false).or_else(|| Some(body_lines[i].clone()));
+            i += 1;
+            continue;
+        }
+        if let Some(l) = xform(i, &body_lines[i], in_segment) {
+            out.push(l);
+        }
+        i += 1;
+    }
+    if in_segment {
+        out.push("});".to_string());
+        out.push(guard_text.clone());
+    }
+    // Units-only methods (no top-level commits): a lowered return inside a
+    // wrapped unit already has its own guard; lowered returns cannot occur
+    // in unwrapped code (xform only lowers when wrapped). Still emit a
+    // trailing guard for safety when flags may be set.
+    if !in_segment && stats.used_template {
+        out.push(guard_text.clone());
+    }
+    if let Some(epi) = epilogue_line {
+        out.push(epi);
+    }
+
+    // ── State class + __st creation, inserted before first segment ──
+    let need_state = !promoted.is_empty() || stats.used_template;
+    if need_state {
+        let mut header: Vec<String> = hoisted_types.clone();
+        header.push(format!("class {} {{", state_class_name));
+        for name in &promoted {
+            if let Some(ty) = name_types.get(name) {
+                header.push(format!("    {} {};", ty, name));
+            }
+        }
+        header.push("    boolean txDone;".to_string());
+        header.push("    Object txRet;".to_string());
+        header.push("}".to_string());
+        header.push(format!("{} __st = new {}();", state_class_name, state_class_name));
+        for p in &proc.parameters {
+            let pj = snake_to_camel(&p.name);
+            if promoted_set.contains(&pj) {
+                header.push(format!("__st.{} = {};", pj, pj));
+            }
+        }
+        let pos = out.iter().position(|l| l.contains("executeWithoutResult")).unwrap_or(0);
+        for (off, h) in header.into_iter().enumerate() {
+            out.insert(pos + off, h);
+        }
+        stats.state_classes = Vec::new(); // emitted inline (local class)
+    }
+
+    *body_lines = out;
+    stats
+}
+/// Lambda parameter name for a segment at the given nesting depth — Java
+/// forbids a lambda param shadowing an enclosing lambda's param.
+fn tx_param(depth: usize) -> String {
+    if depth == 0 {
+        "txStatus".to_string()
+    } else {
+        format!("txStatus{}", depth)
+    }
+}
+
+/// Emit body_lines[s..=e] inside a transaction segment, recursively wrapping
+/// nested commit units. `xform(idx, raw, wrapped=true)` transforms each line;
+/// the epilogue return is diverted to `epilogue_out`.
+#[allow(clippy::too_many_arguments)]
+fn emit_tx_block(
+    out: &mut Vec<String>,
+    body_lines: &[String],
+    s: usize,
+    e: usize,
+    unit_end_at: &std::collections::HashMap<usize, usize>,
+    xform: &dyn Fn(usize, &str, bool) -> Option<String>,
+    guard: &str,
+    epilogue_idx: Option<usize>,
+    epilogue_out: &mut Option<String>,
+    depth: usize,
+    hoist_idxs: &std::collections::HashSet<usize>,
+) {
+    let mut i = s;
+    while i <= e {
+        if hoist_idxs.contains(&i) {
+            i += 1;
+            continue;
+        }
+        // Skip the entry for this block's own range — the caller already
+        // emitted its wrapper.
+        let own = i == s && unit_end_at.get(&i) == Some(&e);
+        if !own {
+            if let Some(&ue) = unit_end_at.get(&i).filter(|&&ue| ue > i) {
+                out.push(format!("transactionTemplate.executeWithoutResult({} -> {{", tx_param(depth)));
+                emit_tx_block(
+                    out,
+                    body_lines,
+                    i,
+                    ue,
+                    unit_end_at,
+                    xform,
+                    guard,
+                    epilogue_idx,
+                    epilogue_out,
+                    depth + 1,
+                    hoist_idxs,
+                );
+                out.push("});".to_string());
+                out.push(guard.to_string());
+                i = ue + 1;
+                continue;
+            }
+        }
+        if Some(i) == epilogue_idx {
+            // Epilogue returns are emitted at method level (unwrapped) but
+            // still need name promotion — xform with wrapped=false does that.
+            *epilogue_out = xform(i, &body_lines[i], false).or_else(|| Some(body_lines[i].clone()));
+            i += 1;
+            continue;
+        }
+        if let Some(l) = xform(i, &body_lines[i], true) {
+            out.push(l);
+        }
+        i += 1;
+    }
+}
+
 fn build_service_method(
     proc: &crate::types::ProcedureInfo,
     mapper_name: &str,
     object_pkg_var_names: &[String],
     package_vars: &std::collections::HashMap<String, crate::types::VarInfo>,
     debug: bool,
+    tx_mode: &str,
 ) -> String {
     let mut params: Vec<String> = Vec::new();
     let mut out_params: Vec<&crate::types::Parameter> = Vec::new();
@@ -1809,6 +2823,13 @@ fn build_service_method(
     // 跨块声明提升在 body_lines 定稿后做（Python `_hoist_cross_block_lines` 对偶）。
     hoist_cross_block_lines(&mut body_lines);
     dead_code_guard(&mut body_lines);
+    // Issue #159: COMMIT-boundary segmentation (TransactionTemplate segments).
+    let tx_stats = segment_transaction_commits(&mut body_lines, proc, &method_name, &ret_type, tx_mode);
+    if tx_stats.used_template {
+        // Segment commits manage their own transactions — the method-level
+        // @Transactional would nest them and defeat per-segment commit.
+        result.retain(|l| l.trim() != "@Transactional");
+    }
     for line in indent_java_body(&body_lines, "        ") {
         result.push(line);
     }
@@ -2723,6 +3744,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -2753,6 +3775,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -2784,6 +3807,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -2812,6 +3836,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -2843,6 +3868,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -2872,6 +3898,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -2894,6 +3921,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -3044,6 +4072,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -3071,6 +4100,7 @@ mod tests {
             &Default::default(),
             encoding_rs::UTF_8,
             false,
+            "segment",
         )
         .unwrap();
         let content =
@@ -3209,8 +4239,8 @@ mod tests {
         proc.cursor_decls.insert("c_last_inst".to_string(), "select 1".to_string());
         proc.cursor_decls.insert("a_first_cursor".to_string(), "select 1".to_string());
         let pkg_vars = std::collections::HashMap::new();
-        let out1 = build_service_method(&proc, "detCursorOrderMapper", &[], &pkg_vars, false);
-        let out2 = build_service_method(&proc, "detCursorOrderMapper", &[], &pkg_vars, false);
+        let out1 = build_service_method(&proc, "detCursorOrderMapper", &[], &pkg_vars, false, "segment");
+        let out2 = build_service_method(&proc, "detCursorOrderMapper", &[], &pkg_vars, false, "segment");
         assert_eq!(out1, out2, "two invocations must be byte-identical");
         let i_a = out1.find("Object aFirstCursor = null;").expect("aFirstCursor decl");
         let i_c1 = out1.find("Object cLastInst = null;").expect("cLastInst decl");
@@ -3269,11 +4299,120 @@ mod tests {
         let mut lazy = std::collections::HashSet::new();
         lazy.insert("bService".to_string());
         let dir = tempfile::tempdir().unwrap();
-        write_service_class(dir.path(), &mut pkg, "com.example.demo", &injections, &lazy, encoding_rs::UTF_8, false)
-            .unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &injections,
+            &lazy,
+            encoding_rs::UTF_8,
+            false,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/AService.java")).unwrap();
         assert!(content.contains("@Lazy BService bService"), "ctor param must carry @Lazy:\n{}", content);
         assert!(content.contains("import org.springframework.context.annotation.Lazy;"));
+    }
+    #[test]
+    fn test_transaction_segment_mode_splits_commits() {
+        let mut proc = make_proc("commit_proc");
+        proc.local_vars.insert("vCnt".into(), "Long".into());
+        proc.java_logic_lines = vec![
+            "Long vCnt = 0L;".into(),
+            "vCnt = vCnt + 1;".into(),
+            "// COMMIT;".into(),
+            "if (vCnt > 0) {".into(),
+            "    return;".into(),
+            "}".into(),
+            "vCnt = vCnt + 2;".into(),
+            "return;".into(),
+        ];
+        let mut pkg = make_pkg("pkg_tx", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+            "segment",
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/TxService.java")).unwrap();
+        assert!(content.contains("TransactionTemplate transactionTemplate"), "{}", content);
+        assert!(content.contains("executeWithoutResult(txStatus -> {"), "{}", content);
+        assert!(content.contains("__TxState_commitProc"), "{}", content);
+        assert!(content.contains("__st.txDone = true"), "{}", content);
+        assert!(content.contains("// COMMIT → tx segment boundary"), "{}", content);
+        assert!(!content.contains("@Transactional"), "{}", content);
+    }
+
+    #[test]
+    fn test_transaction_single_mode_marks_unsegmented() {
+        let mut proc = make_proc("commit_proc2");
+        proc.java_logic_lines = vec!["x = 1;".into(), "// COMMIT;".into(), "y = 2;".into()];
+        let mut pkg = make_pkg("pkg_tx2", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+            "single",
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/Tx2Service.java")).unwrap();
+        assert!(content.contains("[TRANSACTION_BOUNDARY: unsegmented]"), "{}", content);
+        assert!(!content.contains("executeWithoutResult"), "{}", content);
+        assert!(!content.contains("TransactionTemplate transactionTemplate;"), "{}", content);
+    }
+    #[test]
+    fn test_transaction_nested_commit_wraps_enclosing_statement() {
+        // Commit inside an if-block (itself inside the proc-level try) must
+        // wrap the innermost enclosing statement, not degrade to a marker.
+        let mut proc = make_proc("nested_commit");
+        proc.local_vars.insert("vX".into(), "Long".into());
+        proc.java_logic_lines = vec![
+            "Long vX = 0L;".into(),
+            "try {".into(),
+            "    if (vX > 0) {".into(),
+            "        vX = vX + 1;".into(),
+            "        // COMMIT;".into(),
+            "    }".into(),
+            "    vX = vX + 2;".into(),
+            "} catch (Exception __e1) {".into(),
+            "    throw new BusinessException(__SQLERRM__, __e1);".into(),
+            "}".into(),
+            "return;".into(),
+        ];
+        let mut pkg = make_pkg("pkg_nest", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+            "segment",
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/NestService.java"))
+                .unwrap();
+        assert!(content.contains("executeWithoutResult(txStatus -> {"), "{}", content);
+        assert!(content.contains("// COMMIT → tx segment"), "{}", content);
+        assert!(!content.contains("[TRANSACTION_BOUNDARY: unsegmented]"), "{}", content);
+        assert!(content.contains("__st.vX"), "{}", content);
     }
 }

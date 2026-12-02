@@ -51,8 +51,8 @@ public class Issue144TestgenDomainService {
     // Source: pkg_issue144tg_caller.fnc_flow (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:71-77
     public String fncFlow(String pId) {
         String vMsg = null;
-        vMsg = String.valueOf(this.fncPickDay("FAST", "20240101", "20241231"));
-        vMsg = String.valueOf(String.valueOf(this.fncPadSeq(Long.valueOf(7))).concat(String.valueOf(pId))).concat(String.valueOf(vMsg));
+        vMsg = _strOrNull(this.fncPickDay("FAST", "20240101", "20241231"));
+        vMsg = String.valueOf(_strOrNull(this.fncPadSeq(Long.valueOf(7))).concat(String.valueOf(pId))).concat(String.valueOf(vMsg));
         return String.valueOf(vMsg);
     }
 
@@ -84,6 +84,10 @@ public class Issue144TestgenDomainService {
 
     private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
         throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+
+    private static String _strOrNull(Object v) {
+        return v == null ? null : String.valueOf(v);
     }
 
     private static java.time.LocalDate _parseLocalDate(String str, String pattern) {

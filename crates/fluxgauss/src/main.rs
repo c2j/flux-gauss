@@ -510,6 +510,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     report.unit_seed_status = build_unit_seed_status(&result.packages, &filter_entries, &test_oracle);
     report.test_oracle = Some(test_oracle);
 
+    // Issue #156-#159 r5: mechanical code-fix metrics for the report.
+    report.code_fixes = Some(scan_code_fix_metrics(
+        std::path::Path::new(&output_dir),
+        &result.packages,
+        &config.transaction_mode_or_default(),
+    ));
+
     let report_paths = report.save_auto(std::path::Path::new(&output_dir));
 
     if let Some(report_path) = &cli.report {
@@ -827,4 +834,72 @@ fn resolve_inputs(cli: &Cli) -> Result<(config::AppConfig, Vec<PathBuf>, String)
     } else {
         Err("Missing --config or --output/--sources. Use -c <config.yaml> or -o <dir> -s <sql> [...]".into())
     }
+}
+
+/// Issue #156-#159 r5: scan generated `*Service.java` files plus analyzed
+/// packages to produce the graded code-fix metrics.
+fn scan_code_fix_metrics(
+    output_dir: &std::path::Path,
+    packages: &[fluxgauss::types::PackageInfo],
+    tx_mode: &str,
+) -> fluxgauss::report::CodeFixMetrics {
+    let mut m = fluxgauss::report::CodeFixMetrics { tx_mode: tx_mode.to_string(), ..Default::default() };
+    // Source-side count: bare `RAISE;` rethrows expected.
+    // Stub procs emit degraded bodies — their bare RAISEs never reach the
+    // service, so they don't count toward the source side of the ratio.
+    m.raise_source =
+        packages.iter().flat_map(|p| p.procedures.iter()).filter(|p| !p.is_stub()).map(|p| p.bare_raise_count).sum();
+    if std::env::var("FLUXGAUSS_DEBUG_RAISE").is_ok() {
+        for p in packages {
+            for pr in &p.procedures {
+                if pr.bare_raise_count > 0 {
+                    let has_rethrow = |l: &String| l.contains("BusinessException(__SQLERRM__");
+                    let emitted = pr.java_logic_lines.iter().filter(|l| has_rethrow(l)).count()
+                        + pr.local_var_defaults.values().filter(|l| has_rethrow(l)).count()
+                        + pr.var_assignments.values().filter(|l| has_rethrow(l)).count()
+                        + pr.cursor_decls.values().filter(|l| has_rethrow(l)).count();
+                    eprintln!(
+                        "RAISEDBG\t{}\t{}\tsrc={}\temit_fields={}\tstub={}\tsel={}",
+                        p.package_name,
+                        pr.name,
+                        pr.bare_raise_count,
+                        emitted,
+                        pr.is_stub(),
+                        pr.selection
+                    );
+                }
+            }
+        }
+    }
+    // #158 residual lint on the (post-rewrite) proc bodies.
+    m.null_passthrough_remaining =
+        packages.iter().map(|p| fluxgauss::generate::service::lint_null_passthrough(p).len()).sum();
+
+    let mut stack = vec![output_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "java")
+                && p.file_name().is_some_and(|n| n.to_string_lossy().ends_with("Service.java"))
+            {
+                let Ok(src) = std::fs::read_to_string(&p) else { continue };
+                m.select_into_coerced += src.matches("Object _strResult =").count();
+                m.select_into_remaining += src.matches("concatenated string assigned").count();
+                m.raise_rethrows += src.matches("throw __e").count()
+                    + src.matches("BusinessException(__SQLERRM__").count()
+                    + src.matches("BusinessException(__st.__SQLERRM__").count();
+                // `_strOrNull(` call sites minus the helper definition.
+                m.null_passthrough_rewritten += src.matches("_strOrNull(").count();
+                if src.contains("String _strOrNull(Object v)") {
+                    m.null_passthrough_rewritten -= 1;
+                }
+                m.tx_segmented += src.matches("COMMIT → tx segment").count();
+                m.tx_unsegmented += src.matches("[TRANSACTION_BOUNDARY: unsegmented]").count();
+            }
+        }
+    }
+    m
 }

@@ -281,7 +281,18 @@ pub fn write_itest_class(
             .iter()
             .map(|p| !p.is_refcursor() && out_param_writeback_guaranteed(proc, &snake_to_camel(&p.name)))
             .collect();
-        let has_guaranteed_out = out_guaranteed.iter().any(|g| *g);
+        // Issue #158: a guaranteed write may still legitimately store null
+        // (NULL passthrough) — only non-nullable guaranteed OUTs get a hard
+        // assertNotNull; nullable ones are assumeTrue-gated like
+        // non-guaranteed writes.
+        let out_may_null: Vec<bool> = out_params
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| out_guaranteed[pi] && out_param_may_write_null(proc, &snake_to_camel(&p.name)))
+            .collect();
+        let out_assertable: Vec<bool> =
+            out_guaranteed.iter().zip(out_may_null.iter()).map(|(g, n)| *g && !*n).collect();
+        let has_guaranteed_out = out_assertable.iter().any(|g| *g);
         let has_effective_assert = has_guaranteed_out || !write_tables.is_empty() || fn_return_assert;
         // Issue #153: a proc whose body (or same/cross-package callee,
         // depth-limited) emits the `fluxgaussUnresolvedFn` throw stub can
@@ -421,7 +432,7 @@ pub fn write_itest_class(
                 continue;
             }
             let camel = snake_to_camel(&p.name);
-            if out_guaranteed[pi] {
+            if out_assertable[pi] {
                 lines
                     .push(format!("        assertNotNull({}.get(), \"OUT param {} must be produced\");", camel, camel));
             } else {
@@ -494,7 +505,7 @@ pub fn write_itest_class(
             // Gated OUT params on an otherwise-asserted test still count as
             // not-asserted in the graded report.
             for (pi, p) in out_params.iter().enumerate() {
-                if p.is_refcursor() || out_guaranteed[pi] {
+                if p.is_refcursor() || out_assertable[pi] {
                     continue;
                 }
                 assertion_gaps.push(ItestAssertionGap {
@@ -1117,6 +1128,75 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
         }
     }
     false
+}
+
+/// Issue #158: `String.valueOf` → `_strOrNull` NULL passthrough means a
+/// guaranteed OUT write can legitimately store `null` (e.g.
+/// `pX.set(_strOrNull(mapper.call(...)))`). Returns true when ANY
+/// `<name>.set(...)` argument in the proc body is not provably
+/// non-null-shaped — callers must then gate the produced-value check with
+/// `assumeTrue` instead of a hard `assertNotNull`, since null is a
+/// faithful PL/pgSQL result on that path.
+pub(crate) fn out_param_may_write_null(proc: &ProcedureInfo, java_name: &str) -> bool {
+    if java_name.is_empty() {
+        return false;
+    }
+    let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).expect("set_re");
+    for line in &proc.java_logic_lines {
+        let t = line.trim();
+        if t.starts_with("//") {
+            continue;
+        }
+        for m in set_re.find_iter(t) {
+            // Extract the balanced-paren argument following `set(`.
+            let bytes = t.as_bytes();
+            let mut i = m.end();
+            let mut depth = 1i32;
+            let start = i;
+            while i < bytes.len() && depth > 0 {
+                match bytes[i] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            if !java_expr_nonnull_shaped(&t[start..i.saturating_sub(1)]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Conservative non-null shape check for a Java expression: literals,
+/// `String.valueOf(...)` (never returns null), `new ...`, primitive
+/// unboxers, and `.concat(...)` chains rooted in a literal. Everything
+/// else (identifiers, mapper/service calls, `_strOrNull`, ternaries) may
+/// produce null.
+fn java_expr_nonnull_shaped(arg: &str) -> bool {
+    let a = arg.trim();
+    if a.is_empty() {
+        return false;
+    }
+    a.starts_with('"')
+        || a.starts_with('\'')
+        || a.starts_with("String.valueOf(")
+        || a.starts_with("new ")
+        || a == "true"
+        || a == "false"
+        || a.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
+        || [
+            ".longValue()",
+            ".intValue()",
+            ".doubleValue()",
+            ".floatValue()",
+            ".booleanValue()",
+            ".shortValue()",
+            ".byteValue()",
+        ]
+        .iter()
+        .any(|suf| a.ends_with(suf))
 }
 
 /// Issue #148: write-target tables touched by a proc's DML with an expected
