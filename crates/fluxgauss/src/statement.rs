@@ -2437,7 +2437,7 @@ fn process_procedure_call(
                             {
                                 arg = format!("String.valueOf({})", arg);
                             } else if target_is_long && arg_type_inferred == "String" && !is_nullish_java_expr(&arg) {
-                                arg = format!("Long.parseLong(String.valueOf({}))", arg);
+                                arg = format!("_toLong({})", arg);
                             } else if target_is_long && arg_type_inferred == "BigDecimal" {
                                 arg = format!("({}).longValue()", arg);
                             } else if target_type == "Long"
@@ -2447,7 +2447,7 @@ fn process_procedure_call(
                                 // widen+box to Long in one step — box explicitly.
                                 arg = format!("Long.valueOf({})", arg);
                             } else if target_is_long && arg_type_inferred == "Object" && !arg_has_get {
-                                arg = format!("Long.parseLong(String.valueOf({}))", arg);
+                                arg = format!("_toLong({})", arg);
                             } else if target_is_int && arg_has_get {
                                 arg = format!("((Number) {}).intValue()", arg);
                             } else if target_is_long && arg_has_get {

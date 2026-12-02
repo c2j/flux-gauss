@@ -141,7 +141,7 @@ public class WarpdriverStressTestService {
                 __st.currentState = SpMainOrchestratorState.FetchLoop;
                 while (__st.running && __st._smGuard++ < 10000) {
                     gSessionCounter = gSessionCounter + 1;
-                    __st.pLogId.set(Long.parseLong(_strOrNull(this.nextval("seq_log_master"))));
+                    __st.pLogId.set(_toLong(this.nextval("seq_log_master")));
                     this.spAutonomousAudit("ORCH_START", String.valueOf(String.valueOf(String.valueOf("Mode=").concat(String.valueOf(__st.pMode))).concat(String.valueOf("|Date="))).concat(String.valueOf(__st.pBizDate)));
                     if (java.util.Objects.equals(__st.pMode, "FAST")) {
                         __st.vCurOrdersResult = warpdriverStressTestMapper.selectSpMainOrchestrator_2(__st.pBizDate,  __st.pMode,  __st.vDate,  gBatchSize);
@@ -168,7 +168,7 @@ public class WarpdriverStressTestService {
                             __st.vSavepoint1 = String.valueOf("sp_").concat(String.valueOf(__st.vRec.getOrDefault("orderId", __st.vRec.get("order_id"))));
                             // SQL: SAVEPOINT ${__st.vSavepoint1}
                             try {
-                                __st.vCleaned = ((Number) this.fnRecursiveTreeCleanup(Long.parseLong(String.valueOf(__st.vRec.getOrDefault("orderId", __st.vRec.get("order_id")))), Integer.valueOf(0))).intValue();
+                                __st.vCleaned = ((Number) this.fnRecursiveTreeCleanup(_toLong(__st.vRec.getOrDefault("orderId", __st.vRec.get("order_id"))), Integer.valueOf(0))).intValue();
                                 __st.__ROWCOUNT__ = warpdriverStressTestMapper.updateOrders_1(__st.pBizDate,  __st.pMode,  __st.vRec);
                                 if (java.util.Objects.equals(__st.__ROWCOUNT__, 0)) {
                                     // SQL: ROLLBACK TO SAVEPOINT ${__st.vSavepoint1}
@@ -780,6 +780,16 @@ public class WarpdriverStressTestService {
 
     private static String _strOrNull(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 
     public Object jsonbGet(String jsonb, Object key) {

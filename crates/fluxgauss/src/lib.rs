@@ -18,3 +18,4 @@ pub mod statements;
 pub mod test_oracle;
 pub mod type_map;
 pub mod types;
+pub mod unmigrated;

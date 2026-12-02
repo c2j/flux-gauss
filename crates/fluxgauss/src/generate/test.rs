@@ -710,11 +710,22 @@ fn out_writeback_decision(proc: &crate::types::ProcedureInfo, java_name: &str) -
 /// - no `fluxgaussUnresolvedFn(` stub before it (deterministic throw)
 /// - the call's own line prefix has no control keyword, `&&`/`||`
 ///   short-circuit, or `?` ternary that would make it conditional.
-fn dml_call_success_path_provable(proc: &crate::types::ProcedureInfo, _mapper_name: &str, method_id: &str) -> bool {
+pub(crate) fn dml_call_success_path_provable(
+    proc: &crate::types::ProcedureInfo,
+    _mapper_name: &str,
+    method_id: &str,
+) -> bool {
     // java_logic_lines stores mapper calls with the `mapper.` placeholder
     // receiver (renamed to `{pkg}Mapper.` at service-write time).
     let call_re = regex::Regex::new(&format!(r"\b(?:mapper|\w+Mapper)\s*\.\s*{}\s*\(", regex::escape(method_id)))
         .expect("call_re");
+    // Issue #153 r6 fix: `should_stub_procedure` replaces the whole service
+    // body with a TODO stub — java_logic_lines may still contain the call,
+    // but the emitted method never reaches the mapper. No DML is provable.
+    // (`object_pkg_var_names` is unused by should_stub_procedure.)
+    if crate::generate::service::should_stub_procedure(proc, &[]) {
+        return false;
+    }
     // Declare-section initializers render before the try body — a stub
     // there throws unconditionally, so no DML call is provable.
     let decl_stub = proc

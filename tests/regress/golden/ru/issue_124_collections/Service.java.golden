@@ -43,7 +43,7 @@ public class CollTypesService {
         for (int _ext = 0; _ext < (int)(long)(2); _ext++) { vNums.add(null); }
         for (int _trim = 0; _trim < (int)(long)(1) && !vNums.isEmpty(); _trim++) { vNums.remove(vNums.size() - 1); }
         while (vNums.size() < (int)(long)(vI)) { vNums.add(null); }
-        vNums.set((int)(long)(vI) - 1, Long.valueOf(vCnt));
+        vNums.set((int)(long)(vI) - 1, vCnt);
         vCnt = (((vI) + 1) <= (vNums).size() ? java.lang.Long.valueOf((vI) + 1) : null);
         vAmt = (vAmt).negate();
         vRectab = collTypesMapper.selectEmp(pMode);
@@ -60,7 +60,7 @@ public class CollTypesService {
         java.util.List<Map<String, Object>> vRectab = new java.util.ArrayList<>();
         final int _collIdx1 = (int)(long)(vI + 1);
         while (vNums.size() < _collIdx1) { vNums.add(null); }
-        vNums.set(_collIdx1 - 1, Long.valueOf(vCnt));
+        vNums.set(_collIdx1 - 1, vCnt);
         ((java.util.Map<String, Object>) vRectab.get((int)(long)(vI) - 1)).put("itemId", vCnt);
         ((java.util.Map<String, Object>) vRectab.get((int)(long)(vI) - 1)).put("itemName", "demo");
         vCnt = ((vI + 1) >= 1 && (vI + 1) <= (vNums).size() ? vNums.get((int)(long)(vI + 1) - 1) : null);

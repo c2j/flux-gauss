@@ -22,7 +22,7 @@ public class Cmp3vlService {
     // Source: pkg_cmp_3vl.fnc_eq_out (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:25-29
     public Long fncEqOut(long pX, AtomicReference<Boolean> pOut) {
         pOut.set((pX == 1));
-        return Long.valueOf(pX);
+        return pX;
     }
 
     // Source: pkg_cmp_3vl.fnc_ne_iff (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:30-44
@@ -37,7 +37,7 @@ public class Cmp3vlService {
         if (!java.util.Objects.equals(this.fncLit(), 5)) {
             vR = vR + 100;
         }
-        return Long.valueOf(vR);
+        return vR;
     }
 
     // Source: pkg_cmp_3vl.fnc_str_dbl (FUNCTION) — {FIXTURES_ROOT}/issue_144_cmp_3vl.sql:45-51

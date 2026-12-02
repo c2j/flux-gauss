@@ -350,15 +350,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     severity_items.extend(scan_unreachable_branches(&output_dir));
     for gap in &result.it_assertion_gaps {
         let is_drift = gap.category == "fixture_schema_drift";
+        let is_not_migrated = gap.category == "not_migrated";
         severity_items.push(fluxgauss::report::SeverityItem {
             kind: gap.category.into(),
             seed: seed_for(&format!("{}.{}", gap.package, gap.proc_name)),
             caller: format!("{}.{}", gap.package, gap.proc_name),
-            callee: "-".into(),
+            callee: if is_not_migrated { gap.callee.clone() } else { "-".into() },
             file: gap.source_file.clone(),
             line: gap.line,
             note: if is_drift {
                 format!("FIXTURE_SCHEMA_DRIFT — {}", gap.detail)
+            } else if is_not_migrated {
+                // detail already carries the "NOT MIGRATED — …" prefix.
+                gap.detail.clone()
             } else if gap.detail.is_empty() {
                 "IT ASSERTION MISSING — 集成测试无法生成有效断言".into()
             } else {
@@ -508,7 +512,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // `test_oracle` was already computed for the banner above.
     report.itest_seed_status = build_itest_seed_status(&result.packages, &filter_entries, &test_oracle);
     report.unit_seed_status = build_unit_seed_status(&result.packages, &filter_entries, &test_oracle);
+    // Issue #153 r6-3: executed oracle — surefire/failsafe XML from the
+    // last mvn run, joined with the static scan for the executed-oracle
+    // rate (dual口径 vs the static scan above).
+    let mut executed_oracle = fluxgauss::test_oracle::scan_executed_reports(&output_dir);
+    executed_oracle.join_static_oracle(&test_oracle);
     report.test_oracle = Some(test_oracle);
+    report.executed_oracle = Some(executed_oracle);
 
     // Issue #156-#159 r5: mechanical code-fix metrics for the report.
     report.code_fixes = Some(scan_code_fix_metrics(
@@ -516,6 +526,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         &result.packages,
         &config.transaction_mode_or_default(),
     ));
+
+    // Issue #153 r6-5: 未迁移范围 — residual markers in generated services.
+    report.unmigrated_scope =
+        Some(fluxgauss::unmigrated::scan_unmigrated_scope(std::path::Path::new(&output_dir), &result.packages));
 
     let report_paths = report.save_auto(std::path::Path::new(&output_dir));
 
@@ -649,6 +663,12 @@ fn build_seed_status(
         let mut disabled = 0usize;
         let mut unguarded_methods = 0usize;
         let mut gate_details: Vec<String> = Vec::new();
+        // Issue #153 r6-1: per-seed MIGRATED = ≥1 enabled IT method with
+        // ≥1 unguarded (non-assumeTrue-gated) assertion — i.e. an
+        // executable, non-vacuous oracle. Everything else (no-op /
+        // commented CALL / while / dynamic SQL / unresolved stub / no
+        // effective assertion) is NOT_MIGRATED with the gate reason.
+        let mut has_migrated_assert = false;
         for pkg in packages {
             let pkg_l = pkg.package_name.to_lowercase();
             let pkg_ok = pkg_part.is_empty()
@@ -685,6 +705,9 @@ fn build_seed_status(
                         enabled += 1;
                         if m.unguarded_asserts > 0 {
                             unguarded_methods += 1;
+                            if !unit {
+                                has_migrated_assert = true;
+                            }
                         }
                     }
                     if m.disabled_reason.is_some() || m.gating_assumes > 0 || m.gated_asserts > 0 {
@@ -710,6 +733,13 @@ fn build_seed_status(
             enabled,
             disabled,
             unguarded_methods,
+            status: if unit {
+                "—".to_string()
+            } else if has_migrated_assert {
+                "MIGRATED".to_string()
+            } else {
+                "NOT_MIGRATED".to_string()
+            },
             gate_details,
         });
     }

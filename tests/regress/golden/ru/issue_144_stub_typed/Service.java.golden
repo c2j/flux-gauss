@@ -26,7 +26,7 @@ public class Issue144StubTypedService {
 
     // Source: issue_144_stub_typed.helper_num (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:22-25
     public void helperNum(long pN, AtomicReference<Long> pOut) {
-        pOut.set(Long.parseLong(String.valueOf(pN * 2)));
+        pOut.set(_toLong(pN * 2));
     }
 
     // Source: issue_144_stub_typed.helper_str (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:27-30
@@ -57,5 +57,15 @@ public class Issue144StubTypedService {
 
     private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
         throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

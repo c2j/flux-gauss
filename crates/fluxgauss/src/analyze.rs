@@ -1334,17 +1334,32 @@ pub fn fix_call_arg_carriers(proc: &mut ProcedureInfo, summaries: &HashMap<Strin
         let mut pre_lines: Vec<String> = Vec::new();
         let mut post_lines: Vec<String> = Vec::new();
         for (_, _, tmp, arg_text, callee_inner, ci_inner) in &fixes {
-            let inner_expr = crate::expr::coerce_arg_to_type(&format!("{}.get()", arg_text), callee_inner, proc);
+            let raw_inner = format!("{}.get()", arg_text);
+            let mut inner_expr = crate::expr::coerce_arg_to_type(&raw_inner, callee_inner, proc);
+            // Issue #153 r6: an OUT carrier arg is null on entry — a throwing
+            // numeric parse (`Long.parseLong("null")`) must degrade to null
+            // instead of NFE before the callee even runs.
+            if inner_expr.contains("parseLong(")
+                || inner_expr.contains("parseInt(")
+                || inner_expr.contains("parseDouble(")
+                || inner_expr.contains("parseFloat(")
+                || inner_expr.contains("new java.math.BigDecimal(")
+                || inner_expr.contains("new java.math.BigInteger(")
+            {
+                inner_expr = format!("({} != null ? {} : null)", raw_inner, inner_expr);
+            }
             pre_lines.push(format!(
                 "{}java.util.concurrent.atomic.AtomicReference<{}> {} = new java.util.concurrent.atomic.AtomicReference<>({});",
                 indent, callee_inner, tmp, inner_expr
             ));
-            post_lines.push(format!(
-                "{}{}.set({});",
-                indent,
-                arg_text,
-                crate::expr::coerce_arg_to_type(&format!("{}.get()", tmp), ci_inner, proc)
-            ));
+            let post_inner = crate::expr::coerce_arg_to_type(&format!("{}.get()", tmp), ci_inner, proc);
+            // NULL writeback fidelity: never materialize the literal "null".
+            let post_expr = if post_inner.contains("String.valueOf(") {
+                format!("({}.get() != null ? {} : null)", tmp, post_inner)
+            } else {
+                post_inner
+            };
+            post_lines.push(format!("{}{}.set({});", indent, arg_text, post_expr));
         }
         // Apply all arg-span replacements (temp carriers + .get() strips) in
         // descending position order so original coordinates stay valid.

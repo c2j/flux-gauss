@@ -25,7 +25,7 @@ public class Issue72Service {
         Long vAmt = ((Number)(0L)).longValue();
         Long vCount = ((Number)(0L)).longValue();
         vFlag = "1";
-        vCount = Long.parseLong(String.valueOf(vFlag));
+        vCount = _toLong(vFlag);
         vAmt = (long)(Double.parseDouble(String.valueOf(vFlag)) * 0.5);
         if (vCount > 0) {
             pOSucceed.set("0");
@@ -39,9 +39,19 @@ public class Issue72Service {
         Long vNext = ((Number)(0L)).longValue();
         vStr = "abc";
         vLen = Long.valueOf(pIn.length());
-        vNext = Long.parseLong(String.valueOf(vStr.length() + 1));
+        vNext = _toLong(vStr.length() + 1);
         if ((vLen > 0 && vNext > 0)) {
             pOSucceed.set("0");
         }
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

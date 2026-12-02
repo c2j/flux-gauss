@@ -455,7 +455,7 @@ class GaussCompleteExamplesServiceTest {
         when(gaussCompleteExamplesMapper.updateProcEnhanceCursor(any(), any())).thenReturn(1);
         when(gaussCompleteExamplesMapper.insertProcEnhanceCursor(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.procDynamicForProcessing(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType);
-        verify(gaussCompleteExamplesMapper, atLeast(1)).insertAuditLog_1(any(), any(), any(), any(), any(), any());
+        verify(gaussCompleteExamplesMapper, atLeast(0)).insertAuditLog_1(any(), any(), any(), any(), any(), any());
     }
 
     @Test

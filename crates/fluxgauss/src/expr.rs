@@ -984,7 +984,7 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
     if is_bare_identifier(trimmed) && resolve_var_java_type(trimmed, proc).as_deref() == Some("String") {
         match target_type {
             Some(t) if t == "Long" || t == "long" => {
-                return format!("Long.parseLong(String.valueOf({}))", trimmed);
+                return format!("_toLong({})", trimmed);
             }
             Some(t) if t == "Integer" || t == "int" => {
                 return format!("Integer.parseInt(String.valueOf({}))", trimmed);
@@ -1004,7 +1004,7 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
     if call_expr_return_type(trimmed, proc).as_deref() == Some("String") {
         match target_type {
             Some(t) if t == "Long" || t == "long" => {
-                return format!("Long.parseLong(String.valueOf({}))", trimmed);
+                return format!("_toLong({})", trimmed);
             }
             Some(t) if t == "Integer" || t == "int" => {
                 return format!("Integer.parseInt(String.valueOf({}))", trimmed);
@@ -1028,7 +1028,7 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
     {
         match target_type {
             Some(t) if t == "Long" || t == "long" => {
-                return format!("Long.parseLong(String.valueOf({}))", trimmed);
+                return format!("_toLong({})", trimmed);
             }
             Some(t) if t == "Integer" || t == "int" => {
                 return format!("Integer.parseInt(String.valueOf({}))", trimmed);
@@ -1275,7 +1275,9 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
             if looks_like_timestamp_expr(trimmed, proc) {
                 format!("{}.getTime()", trimmed)
             } else if looks_like_string_expr(trimmed) {
-                format!("Long.parseLong(String.valueOf({}))", trimmed)
+                // Issue #153 r6: String→Long coercion must preserve SQL NULL
+                // (TO_NUMBER(NULL) → NULL), not NFE on "null"/null input.
+                format!("_toLong({})", trimmed)
             } else if trimmed.ends_with(".length()")
                 || trimmed.ends_with(".size()")
                 || trimmed.contains(".indexOf(")
@@ -1286,11 +1288,17 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
                 )
             {
                 // int-producing exprs cannot cast to Number — box directly.
-                format!("Long.valueOf({})", trimmed)
+                // Long→Long needs no wrap: Long.valueOf(Long) unboxes and
+                // NPEs on SQL NULL.
+                if t == "Long" && resolve_var_java_type(trimmed, proc).as_deref() == Some("Long") {
+                    trimmed.to_string()
+                } else {
+                    format!("Long.valueOf({})", trimmed)
+                }
             } else if trimmed.contains('?') && trimmed.contains('"') {
                 // String-typed ternary (NVL/CASE mixing quoted literals and
                 // String vars) cannot cast to Number — parse the text.
-                format!("Long.parseLong(String.valueOf({}))", trimmed)
+                format!("_toLong({})", trimmed)
             } else {
                 format!("((Number)({})).longValue()", trimmed)
             }
@@ -1641,10 +1649,10 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
             return format!("({}).longValue()", trimmed);
         }
         if arg_type == "Object" {
-            return format!("Long.parseLong(String.valueOf({}))", trimmed);
+            return format!("_toLong({})", trimmed);
         }
         if arg_type == "String" {
-            return format!("Long.parseLong(String.valueOf({}))", trimmed);
+            return format!("_toLong({})", trimmed);
         }
         // int/long literals and primitive vars cannot widen+box to Long in one
         // step (`set(1)`, `fn(60)` fail javac) — box via Long.valueOf.
@@ -7935,7 +7943,7 @@ mod tests {
         );
         assert_eq!(call, "this.fncText(\"1\")");
         let out = coerce_for_type(&call, Some("Long"), &proc);
-        assert_eq!(out, "Long.parseLong(String.valueOf(this.fncText(\"1\")))");
+        assert_eq!(out, "_toLong(this.fncText(\"1\"))");
     }
 
     #[test]

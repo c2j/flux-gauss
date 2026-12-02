@@ -21,13 +21,23 @@ public class InoutModesService {
 
     // Source: pkg_inout_modes.fnc_inout (FUNCTION) — {FIXTURES_ROOT}/issue_144_inout_modes.sql:17-21
     public Long fncInout(AtomicReference<Long> pX) {
-        pX.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1)));
+        pX.set(_toLong(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1));
         return ((Number) pX.get()).longValue();
     }
 
     // Source: pkg_inout_modes.fnc_inout_kw (FUNCTION) — {FIXTURES_ROOT}/issue_144_inout_modes.sql:22-26
     public Long fncInoutKw(AtomicReference<Long> pX) {
-        pX.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1)));
+        pX.set(_toLong(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1));
         return ((Number) pX.get()).longValue();
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

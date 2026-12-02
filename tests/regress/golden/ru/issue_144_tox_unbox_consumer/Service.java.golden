@@ -25,8 +25,18 @@ public class UnboxService {
         Long vR = ((Number)(0L)).longValue();
         pOPrice.set((long)(Math.round(((Number) java.util.Objects.requireNonNullElse(pOPrice.get(), 0)).doubleValue() * Math.pow(10, 2)) / Math.pow(10, 2)));
         vD = Math.round(Double.parseDouble(String.valueOf(pS)) * Math.pow(10, 1)) / Math.pow(10, 1);
-        pOOut.set(Long.parseLong(String.valueOf(pS)));
+        pOOut.set(_toLong(pS));
         vR = (long)(Double.parseDouble(String.valueOf(pS)) + 1);
         pN = pS;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

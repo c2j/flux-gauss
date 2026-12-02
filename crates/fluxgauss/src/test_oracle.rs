@@ -48,12 +48,148 @@ pub struct TestOracleScan {
     pub methods: Vec<TestMethodGate>,
 }
 
+/// Issue #153 r6-3: executed-oracle stats parsed from surefire/failsafe
+/// JUnit XML reports (`target/{surefire,failsafe}-reports/TEST-*.xml`) —
+/// the *dynamic* counterpart of the static scan: what actually ran, was
+/// skipped, failed or errored in the last `mvn test`/`mvn verify`.
+#[derive(Debug, Clone, Default)]
+pub struct ExecutedSuiteStats {
+    /// "unit" (surefire) or "itest" (failsafe / `-Pintegration`).
+    pub suite: String,
+    pub report_files: usize,
+    pub tests: usize,
+    pub skipped: usize,
+    pub failures: usize,
+    pub errors: usize,
+    /// Testcase-level detail for the static-oracle join: (class, method,
+    /// ran, failed). `ran` = executed and not skipped.
+    pub cases: Vec<(String, String, bool, bool)>,
+    /// r6-3 executed oracle: ran methods carrying ≥1 unguarded assertion
+    /// per the static scan (filled by `join_static_oracle`).
+    pub unguarded_ran: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExecutedOracleScan {
+    pub unit: ExecutedSuiteStats,
+    pub itest: ExecutedSuiteStats,
+    /// Total TEST-*.xml files found across both report dirs.
+    pub report_files: usize,
+}
+
+impl ExecutedOracleScan {
+    /// Join executed testcases with the static oracle scan: a ran
+    /// (non-skipped) method counts toward `unguarded_ran` when the static
+    /// scan sees ≥1 unguarded assertion in the same class+method.
+    pub fn join_static_oracle(&mut self, static_scan: &TestOracleScan) {
+        for stats in [&mut self.unit, &mut self.itest] {
+            stats.unguarded_ran = stats
+                .cases
+                .iter()
+                .filter(|(cls, m, ran, _failed)| {
+                    *ran && static_scan
+                        .methods
+                        .iter()
+                        .any(|g| g.class_name == *cls && g.method == *m && g.unguarded_asserts > 0)
+                })
+                .count();
+        }
+    }
+
+    /// executed-oracle rate per suite: ran methods with unguarded asserts
+    /// / all ran methods. None when nothing ran.
+    pub fn executed_oracle_rate(&self, itest: bool) -> Option<f64> {
+        let s = if itest { &self.itest } else { &self.unit };
+        let ran = s.cases.iter().filter(|c| c.2).count();
+        if ran == 0 {
+            return None;
+        }
+        Some(100.0 * s.unguarded_ran as f64 / ran as f64)
+    }
+}
+
+/// Scan `<output_dir>/target/{surefire,failsafe}-reports/TEST-*.xml`.
+/// Reports are from the *previous* Maven run (generation happens before
+/// `mvn test`/`verify`), so this is a best-effort "last executed"口径 —
+/// absent reports yield an empty scan, not an error.
+pub fn scan_executed_reports(output_dir: &str) -> ExecutedOracleScan {
+    let mut scan = ExecutedOracleScan::default();
+    let target = Path::new(output_dir).join("target");
+    // Both report dirs are scanned, but the suite is classified per FILE by
+    // the testsuite class name (`*IntegrationTest` → itest) — generated
+    // projects run ITs under surefire, so the directory alone is not a
+    // reliable discriminator.
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for dir_name in ["surefire-reports", "failsafe-reports"] {
+        let dir = target.join(dir_name);
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        files.extend(rd.flatten().map(|e| e.path()).filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("TEST-") && n.to_string_lossy().ends_with(".xml"))
+        }));
+    }
+    files.sort();
+    for f in files {
+        {
+            let Ok(content) = std::fs::read_to_string(&f) else { continue };
+            // `<testsuite ... tests="N" skipped="N" failures="N" errors="N" ...>`
+            // — attrs may appear in any order on the root tag.
+            let Some(tag) = content.find("<testsuite") else { continue };
+            let tag_end = content[tag..].find('>').map(|e| tag + e).unwrap_or(content.len());
+            let tag_text = &content[tag..tag_end];
+            static ATTR_RE: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(\w+)="(\d+)""#).unwrap());
+            let get = |name: &str| -> usize {
+                ATTR_RE.captures_iter(tag_text).find(|c| &c[1] == name).and_then(|c| c[2].parse().ok()).unwrap_or(0)
+            };
+            // testsuite name = FQN of the test class → simple name for the
+            // static-scan join (file stem).
+            static SUITE_NAME_RE: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r#"\bname="([^"]+)""#).unwrap());
+            let class_name = SUITE_NAME_RE
+                .captures(tag_text)
+                .map(|c| c[1].rsplit('.').next().unwrap_or(&c[1]).to_string())
+                .unwrap_or_default();
+            let is_itest = class_name.ends_with("IntegrationTest");
+            let stats = if is_itest { &mut scan.itest } else { &mut scan.unit };
+            stats.suite = if is_itest { "itest".into() } else { "unit".into() };
+            stats.report_files += 1;
+            stats.tests += get("tests");
+            stats.skipped += get("skipped");
+            stats.failures += get("failures");
+            stats.errors += get("errors");
+            // Per-testcase detail: `<testcase name="m" ...>...</testcase>`
+            // or self-closing `<testcase name="m" .../>`. A `<skipped/>`
+            // child means assumption-abort/@Disabled; `<failure>`/`<error>`
+            // children mean it ran and went red.
+            static CASE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r#"(?s)<testcase\b([^>]*?)(?:/>|>(.*?)</testcase>)"#).unwrap()
+            });
+            static NAME_RE: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r#"\bname="([^"]+)""#).unwrap());
+            for cap in CASE_RE.captures_iter(&content) {
+                let attrs = &cap[1];
+                let Some(nm) = NAME_RE.captures(attrs) else { continue };
+                let method = nm[1].to_string();
+                let body = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+                let skipped = body.contains("<skipped");
+                let failed = body.contains("<failure") || body.contains("<error");
+                stats.cases.push((class_name.clone(), method, !skipped, failed));
+            }
+        }
+    }
+    scan.report_files = scan.unit.report_files + scan.itest.report_files;
+    scan
+}
+
 /// `@Disabled` reason → skipped-distribution bucket (#153 r3).
 pub fn disabled_bucket(reason: &str) -> &'static str {
     if reason.contains("cannot terminate while loop") {
         "disabled_while_loop"
     } else if reason.contains("unresolved PL/pgSQL function stub") {
         "disabled_unresolved_stub"
+    } else if reason.contains("NOT MIGRATED") {
+        "not_migrated"
     } else if reason.contains("no effective assertion")
         || reason.contains("cannot exercise runtime-constructed dynamic SQL")
         || reason.contains("Converter stub")
@@ -72,6 +208,8 @@ pub fn unblock_condition(reason: &str) -> &'static str {
         "待未解析函数 callee 补齐（#151/#149）或人工实现 stub 后恢复"
     } else if reason.contains("cannot exercise runtime-constructed dynamic SQL") {
         "动态 SQL 依赖运行时表名/片段，需 #148 域级断言或人工 IT"
+    } else if reason.contains("NOT MIGRATED") {
+        "待 callee 迁移补齐或人工实现业务体后恢复 IT（no-op/注释调用不计为已迁移）"
     } else if reason.contains("no effective assertion") {
         "需 #148 域级断言设计（返回值/边界数据）"
     } else if reason.contains("Converter stub") {
@@ -391,7 +529,81 @@ class FooIntegrationTest {
         assert_eq!(disabled_bucket("unresolved PL/pgSQL function stub reached"), "disabled_unresolved_stub");
         assert_eq!(disabled_bucket("no effective assertion generated"), "disabled_fail_closed");
         assert_eq!(disabled_bucket("cannot exercise runtime-constructed dynamic SQL"), "disabled_fail_closed");
+        assert_eq!(disabled_bucket("NOT MIGRATED — no executable business effect"), "not_migrated");
         assert_eq!(disabled_bucket("something else"), "disabled_other");
         assert!(unblock_condition("unresolved PL/pgSQL function stub").contains("未解析"));
+        assert!(unblock_condition("NOT MIGRATED — x").contains("callee"));
+    }
+
+    /// Issue #153 r6-3: executed-oracle scan aggregates surefire (unit)
+    /// and failsafe (IT) TEST-*.xml reports; missing dirs → empty scan.
+    #[test]
+    fn test_executed_reports_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_string_lossy().into_owned();
+        // No reports yet → empty scan, no panic.
+        let scan = scan_executed_reports(&out);
+        assert_eq!(scan.report_files, 0);
+
+        let surefire = dir.path().join("target/surefire-reports");
+        let failsafe = dir.path().join("target/failsafe-reports");
+        std::fs::create_dir_all(&surefire).unwrap();
+        std::fs::create_dir_all(&failsafe).unwrap();
+        std::fs::write(
+            surefire.join("TEST-com.x.FooServiceTest.xml"),
+            r#"<?xml version="1.0"?><testsuite name="FooServiceTest" tests="10" skipped="4" failures="0" errors="0" time="1.0"><testcase name="a"/></testsuite>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            surefire.join("TEST-com.x.BarServiceTest.xml"),
+            r#"<?xml version="1.0"?><testsuite name="BarServiceTest" tests="5" skipped="1" failures="1" errors="0" time="1.0"><testcase name="b"/></testsuite>"#,
+        )
+        .unwrap();
+        // Generated projects run ITs under surefire too — suite
+        // classification is by testsuite class name, not report dir.
+        std::fs::write(
+            surefire.join("TEST-com.x.itest.FooIntegrationTest.xml"),
+            r#"<?xml version="1.0"?><testsuite name="FooIntegrationTest" tests="20" skipped="15" failures="0" errors="1" time="2.0"><testcase name="c"/></testsuite>"#,
+        )
+        .unwrap();
+        let _ = failsafe;
+        // Non-TEST files are ignored.
+        std::fs::write(surefire.join("com.x.FooServiceTest.txt"), "junk").unwrap();
+
+        let scan = scan_executed_reports(&out);
+        assert_eq!(scan.report_files, 3);
+        assert_eq!(scan.unit.report_files, 2);
+        assert_eq!(scan.unit.tests, 15);
+        assert_eq!(scan.unit.skipped, 5);
+        assert_eq!(scan.unit.failures, 1);
+        assert_eq!(scan.unit.errors, 0);
+        assert_eq!(scan.itest.report_files, 1);
+        assert_eq!(scan.itest.tests, 20);
+        assert_eq!(scan.itest.skipped, 15);
+        assert_eq!(scan.itest.errors, 1);
+
+        // Testcase join: unit suite ran `a` (FooServiceTest) and `b`
+        // (BarServiceTest); static oracle marks `a` as having an
+        // unguarded assert → executed oracle = 1/2 = 50%.
+        let mut static_scan = TestOracleScan::default();
+        static_scan.methods.push(TestMethodGate {
+            class_name: "FooServiceTest".into(),
+            method: "a".into(),
+            is_itest: false,
+            disabled_reason: None,
+            unguarded_asserts: 1,
+            gated_asserts: 0,
+            gating_assumes: 0,
+            vacuous_verifies: 0,
+        });
+        let mut scan = scan;
+        scan.join_static_oracle(&static_scan);
+        let ran = scan.unit.cases.iter().filter(|c| c.2).count();
+        assert_eq!(ran, 2, "unit cases: {:?}", scan.unit.cases);
+        assert_eq!(scan.unit.unguarded_ran, 1);
+        let rate = scan.executed_oracle_rate(false).unwrap();
+        assert!((rate - 50.0).abs() < 0.01, "rate={}", rate);
+        // itest ran `c` with no static unguarded assert → 0%.
+        assert_eq!(scan.executed_oracle_rate(true), Some(0.0));
     }
 }

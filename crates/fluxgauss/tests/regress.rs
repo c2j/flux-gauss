@@ -325,7 +325,7 @@ fn issue_108_cross_pkg_call_arg_and_out_handling() {
     // (already used by the same-package call path), `0.10` becomes
     // `Long.parseLong(String.valueOf(0.10))` (existing Object-fallback branch).
     assert!(
-        caller.contains("fnCalcBonus(Long.valueOf(12000), Long.parseLong(String.valueOf(0.10)), Long.valueOf(2))"),
+        caller.contains("fnCalcBonus(Long.valueOf(12000), _toLong(0.10), Long.valueOf(2))"),
         "B1: numeric literal args to cross-pkg calls must be coerced to the callee's declared \
          param type (bare `0.10` cannot implicitly narrow to `long`):\n{}",
         caller
@@ -556,8 +556,8 @@ fn issue_72_string_to_number_coercion_compiles() {
 
     assert!(!service.contains("((Number)(vFlag))"), "String variable must never be cast to Number:\n{}", service);
     assert!(
-        service.contains("Long.parseLong(String.valueOf(vFlag))"),
-        "String-to-Long assignment must use parse-style conversion:\n{}",
+        service.contains("_toLong(vFlag)"),
+        "String-to-Long assignment must use null-preserving _toLong conversion:\n{}",
         service
     );
     assert!(
@@ -1186,8 +1186,8 @@ fn issue_144_defect_family_shapes() {
             svc
         );
         assert!(
-            svc.contains("vNum.set(String.valueOf(_outTmp1.get()));"),
-            "batch4b: temp carrier result must be written back into the promoted var:\n{}",
+            svc.contains("vNum.set((_outTmp1.get() != null ? String.valueOf(_outTmp1.get()) : null));"),
+            "batch4b: temp carrier result must be written back into the promoted var (null-preserving):\n{}",
             svc
         );
         assert!(

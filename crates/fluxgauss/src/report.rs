@@ -5,7 +5,7 @@ use crate::types::{PackageInfo, ProcedureMapping, SkippedItem, UnresolvedCall};
 /// Issue #149: one entry of the structured severity list.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SeverityItem {
-    /// `unresolved_call` | `silent_stub` | `unreachable_branch` | `it_assertion_missing`
+    /// `unresolved_call` | `silent_stub` | `unreachable_branch` | `it_assertion_missing` | `not_migrated`
     pub kind: String,
     /// procedure_filter seed that pulled the caller in ("-" when no filter)
     pub seed: String,
@@ -17,13 +17,14 @@ pub struct SeverityItem {
 }
 
 /// The kinds rendered under the graded severity section (#149).
-pub const SEVERITY_KINDS: [&str; 6] = [
+pub const SEVERITY_KINDS: [&str; 7] = [
     "unresolved_call",
     "silent_stub",
     "unreachable_branch",
     "it_assertion_missing",
     "fixture_schema_drift",
     "dynamic_table_name",
+    "not_migrated",
 ];
 
 #[derive(Debug, Clone)]
@@ -54,12 +55,19 @@ pub struct ConversionReport {
     /// Issue #153 r3-A: effective-oracle scan of generated unit/IT tests
     /// (set post-`build_report`; None when generation produced no tests).
     pub test_oracle: Option<crate::test_oracle::TestOracleScan>,
+    /// Issue #153 r6-3: executed-oracle scan of surefire/failsafe XML
+    /// reports from the last Maven run (dual口径 vs the static scan).
+    pub executed_oracle: Option<crate::test_oracle::ExecutedOracleScan>,
     /// Issue #153 r3-B: per-seed IT enabled/disabled status rows.
     pub itest_seed_status: Vec<ItestSeedStatus>,
     /// Issue #153 r4-E: per-seed unit-test oracle status rows.
     pub unit_seed_status: Vec<ItestSeedStatus>,
     /// Issue #156-#159 r5: mechanical code-fix metrics (set post-build).
     pub code_fixes: Option<CodeFixMetrics>,
+    /// Issue #153 r6-5: residual-marker scan of generated services —
+    /// TOBEFIX / fluxgaussUnresolvedFn / commented CALL / procedure not
+    /// found, attributed per procedure (caller→callee→reason→source).
+    pub unmigrated_scope: Option<crate::unmigrated::UnmigratedScope>,
 }
 
 /// Issue #156-#159 r5: report-graded metrics for the four fixes.
@@ -96,6 +104,9 @@ pub struct ItestSeedStatus {
     pub disabled: usize,
     /// enabled methods carrying ≥1 unguarded assertion (unit oracle)
     pub unguarded_methods: usize,
+    /// Issue #153 r6-1: "MIGRATED" / "NOT_MIGRATED" for IT seeds (derived
+    /// from `proc_noop_or_commented`); "—" for unit rows.
+    pub status: String,
     /// "method → reason → unblock" detail rows for gated/disabled methods
     pub gate_details: Vec<String>,
 }
@@ -128,9 +139,11 @@ impl ConversionReport {
             unmatched_filter: Vec::new(),
             severity_items: Vec::new(),
             test_oracle: None,
+            executed_oracle: None,
             itest_seed_status: Vec::new(),
             unit_seed_status: Vec::new(),
             code_fixes: None,
+            unmigrated_scope: None,
         }
     }
 
@@ -142,7 +155,9 @@ impl ConversionReport {
         }
         lines.push("---".into());
         lines.push(String::new());
-        lines.push("## ⚠️ 分级清单（#149）— unresolved / silent stub / unreachable branch".into());
+        lines.push(
+            "## ⚠️ 分级清单（#149/#153 r6）— unresolved / silent stub / unreachable / NOT MIGRATED / 断言缺口".into(),
+        );
         lines.push(String::new());
         for kind in SEVERITY_KINDS {
             let items: Vec<&SeverityItem> = self.severity_items.iter().filter(|i| i.kind == kind).collect();
@@ -157,6 +172,7 @@ impl ConversionReport {
                     "### FIXTURE_SCHEMA_DRIFT（remote fixture/表结构漂移 — 运行时 assumeTrue 中止，计入 not-asserted）"
                 }
                 "dynamic_table_name" => "### dynamic_table_name（动态表名/片段 ${} — 绑定可运行 / 未绑定已 stub）",
+                "not_migrated" => "### NOT MIGRATED（未迁移 — no-op/注释调用/无业务效果，IT 禁用且无断言）",
                 _ => "### IT ASSERTION MISSING（集成测试缺有效断言）",
             };
             lines.push(title.to_string());
@@ -218,6 +234,7 @@ impl ConversionReport {
                         "unreachable_branch" => "⚠️ 分级: unreachable branch",
                         "fixture_schema_drift" => "⚠️ 分级: FIXTURE_SCHEMA_DRIFT",
                         "dynamic_table_name" => "⚠️ 分级: dynamic_table_name",
+                        "not_migrated" => "⚠️ 分级: NOT MIGRATED",
                         _ => "⚠️ 分级: IT ASSERTION MISSING",
                     };
                     lines.push(format!("| {} | {} |", label, n));
@@ -326,6 +343,7 @@ impl ConversionReport {
         lines.extend(self.severity_markdown());
         lines.extend(self.oracle_markdown());
         lines.extend(self.code_fixes_markdown());
+        lines.extend(self.unmigrated_markdown());
 
         if !self.warnings.is_empty() {
             lines.push("---".into());
@@ -408,23 +426,55 @@ impl ConversionReport {
             ("disabled_fail_closed", "@Disabled fail-closed（无有效断言/动态SQL/converter stub）"),
             ("disabled_unresolved_stub", "@Disabled unresolved stub 传染"),
             ("disabled_while_loop", "@Disabled while 不可终止"),
+            ("not_migrated", "NOT MIGRATED（no-op/注释调用/无业务效果）"),
             ("disabled_other", "@Disabled 其他"),
         ] {
             lines.push(format!("| {} | {} |", label, buckets.get(k).copied().unwrap_or(0)));
         }
         lines.push(String::new());
 
-        // Per-seed IT status (#153 r3-B).
+        // Issue #153 r6-3: executed oracle — dual口径 vs the static scan.
+        // Reports come from the *previous* mvn run (generation precedes
+        // `mvn test`/`verify`), so this reflects the last executed state.
+        if let Some(exec) = &self.executed_oracle {
+            if exec.report_files > 0 {
+                lines.push("### 实际执行口径（surefire/failsafe XML，最近一次 mvn 运行）".into());
+                lines.push(String::new());
+                lines.push(
+                    "| 套件 | 报告文件 | tests | skipped | failures | errors | 有效执行率 | 执行 oracle |".into(),
+                );
+                lines.push("|---|---|---|---|---|---|---|---|".into());
+                for (s, is_itest) in [(&exec.unit, false), (&exec.itest, true)] {
+                    if s.report_files == 0 {
+                        continue;
+                    }
+                    let ran = s.tests.saturating_sub(s.skipped);
+                    let rate = if s.tests > 0 { 100.0 * ran as f64 / s.tests as f64 } else { 0.0 };
+                    let oracle =
+                        exec.executed_oracle_rate(is_itest).map(|r| format!("{:.1}%", r)).unwrap_or_else(|| "—".into());
+                    lines.push(format!(
+                        "| {} | {} | {} | {} | {} | {} | {:.1}% | {} |",
+                        s.suite, s.report_files, s.tests, s.skipped, s.failures, s.errors, rate, oracle
+                    ));
+                }
+                lines.push(String::new());
+                lines.push("执行 oracle = 实际 run 且未 skip 的方法中含 ≥1 条未门控断言的比例（surefire/failsafe testcase × 静态 oracle join）；静态口径见上表。".into());
+                lines.push(String::new());
+            }
+        }
+
+        // Per-seed IT status (#153 r3-B, r6-1 MIGRATED/NOT_MIGRATED).
         if !self.itest_seed_status.is_empty() {
             lines.push("### 每 seed IT 状态（procedure_filter 目标）".into());
             lines.push(String::new());
-            lines.push("| seed | proc | IT 方法 | enabled | disabled | 门控明细 |".into());
-            lines.push("|---|---|---|---|---|---|".into());
+            lines.push("| seed | proc | 状态 | IT 方法 | enabled | disabled | 门控明细 |".into());
+            lines.push("|---|---|---|---|---|---|---|".into());
             for s in &self.itest_seed_status {
                 lines.push(format!(
-                    "| `{}` | `{}` | {} | {} | {} | {} |",
+                    "| `{}` | `{}` | {} | {} | {} | {} | {} |",
                     s.seed,
                     s.proc,
+                    s.status,
                     if s.methods.is_empty() { "—".into() } else { s.methods.join(", ") },
                     s.enabled,
                     s.disabled,
@@ -522,6 +572,65 @@ impl ConversionReport {
         lines
     }
 
+    /// Issue #153 r6-5: 未迁移范围 — residual markers in generated
+    /// services, per procedure (caller→callee→reason→source). These are
+    /// explicitly NOT migrated-success items.
+    fn unmigrated_markdown(&self) -> Vec<String> {
+        use crate::unmigrated::{KIND_COMMENTED_CALL, KIND_PROCEDURE_NOT_FOUND, KIND_TOBEFIX, KIND_UNRESOLVED_FN};
+        let Some(scope) = &self.unmigrated_scope else {
+            return Vec::new();
+        };
+        if scope.is_empty() {
+            return Vec::new();
+        }
+        let mut lines = vec![
+            "## 🚫 未迁移范围（residual markers — 以下均非已迁移成功项）".into(),
+            String::new(),
+            "生成物 `src/main/java/**Service.java` 中仍含降级标记。按类别计数：".into(),
+            String::new(),
+            "| 类别 | 计数 | 含义 |".into(),
+            "|---|---|---|".into(),
+        ];
+        fn row(scope: &crate::unmigrated::UnmigratedScope, kind: &str, label: &str, meaning: &str) -> String {
+            let n = scope.counts.get(kind).copied().unwrap_or(0);
+            format!("| {} | {} | {} |", label, n, meaning)
+        }
+        lines.push(row(scope, KIND_TOBEFIX, "TOBEFIX", "未解析符号 fail-open 降级（`/* TOBEFIX: … */`）"));
+        lines.push(row(
+            scope,
+            KIND_UNRESOLVED_FN,
+            "fluxgaussUnresolvedFn",
+            "未解析函数 stub（运行时抛 UnsupportedOperationException）",
+        ));
+        lines.push(row(
+            scope,
+            KIND_COMMENTED_CALL,
+            "注释 CALL",
+            "跨存过调用被注释（`// CALL …`，含 procedure not found / arity 缺口）",
+        ));
+        lines.push(row(
+            scope,
+            KIND_PROCEDURE_NOT_FOUND,
+            "procedure not found",
+            "callee 定义包不在 sources（`// CALL … — procedure not found`）",
+        ));
+        lines.push(String::new());
+        lines.push(
+            "逐过程明细（caller → callee → 原因 → 来源）。补充来源建议：codeweb 闭包补齐缺失包 / 手工实现。".into(),
+        );
+        lines.push(String::new());
+        lines.push("| caller（pkg.proc） | callee | 类别 | 生成物位置 | 原因 |".into());
+        lines.push("|---|---|---|---|---|".into());
+        for it in &scope.items {
+            lines.push(format!(
+                "| `{}` | `{}` | {} | `{}:{}` | {} |",
+                it.proc, it.callee, it.kind, it.file, it.line, it.reason
+            ));
+        }
+        lines.push(String::new());
+        lines
+    }
+
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let content = self.to_markdown();
         std::fs::write(path, content)
@@ -608,7 +717,9 @@ pub fn build_report(
         unmatched_filter: Vec::new(),
         severity_items,
         test_oracle: None,
+        executed_oracle: None,
         code_fixes: None,
+        unmigrated_scope: None,
         itest_seed_status: Vec::new(),
         unit_seed_status: Vec::new(),
     }
@@ -733,7 +844,7 @@ mod tests {
             note: "IT ASSERTION MISSING".into(),
         });
         let md = report.to_markdown();
-        assert!(md.contains("## ⚠️ 分级清单（#149）"), "{}", md);
+        assert!(md.contains("## ⚠️ 分级清单（#149/#153 r6）"), "{}", md);
         assert!(md.contains("### unresolved call"));
         assert!(md.contains("### silent stub"));
         assert!(md.contains("### unreachable branch"));

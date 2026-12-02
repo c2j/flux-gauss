@@ -32,7 +32,7 @@ public class Issue144TestgenDomainService {
         } else {
             vDay = "00000000";
         }
-        vCnt = Long.parseLong(String.valueOf(new java.math.BigDecimal(String.valueOf(pStartDate).substring(Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1) + (2))))));
+        vCnt = _toLong(new java.math.BigDecimal(String.valueOf(pStartDate).substring(Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1) + (2)))));
         return String.valueOf(String.valueOf(new java.text.DecimalFormat("#000000000").format(vCnt)).concat(String.valueOf("|"))).concat(String.valueOf(vDay.replace(":x", vDay)));
     }
 
@@ -88,6 +88,16 @@ public class Issue144TestgenDomainService {
 
     private static String _strOrNull(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 
     private static java.time.LocalDate _parseLocalDate(String str, String pattern) {
