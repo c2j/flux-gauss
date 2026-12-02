@@ -32,7 +32,11 @@ public class OrderService {
         if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return Long.parseLong(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Integer _toInteger(Object v) {
@@ -41,7 +45,11 @@ public class OrderService {
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
     // Source: pkg_order.create_order (PROCEDURE) — pkg_order.sql:1-12
     @Transactional

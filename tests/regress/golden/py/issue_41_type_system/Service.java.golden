@@ -28,7 +28,11 @@ public class Issue41TypeSystemService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return new java.math.BigDecimal(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
@@ -54,7 +58,7 @@ public class Issue41TypeSystemService {
         vFromBalance = _toBigDecimal(issue41TypeSystemMapper.selectTIssue41Account(pFromAccount, pToAccount, pAmount, pTransferDate, pIsUrgent));
         if (vFromBalance == null) vFromBalance = java.math.BigDecimal.ZERO;
         if (vFromBalance.compareTo(pAmount) < 0) {
-            throw new BusinessException("RAISE None");
+            throw new BusinessException("insufficient_funds");
         }
         if (pIsUrgent) {
             pStatus.set("URGENT TRANSFER");
@@ -80,10 +84,10 @@ public class Issue41TypeSystemService {
             vBalance = _toBigDecimal(issue41TypeSystemMapper.selectTIssue41Account_2(pAccountId, pAmount));
             if (vBalance == null) vBalance = java.math.BigDecimal.ZERO;
             if (pAmount.compareTo(java.math.BigDecimal.valueOf(0)) <= 0) {
-                throw new BusinessException("RAISE None");
+                throw new BusinessException("invalid_amount");
             }
             if (vBalance.compareTo(pAmount) < 0) {
-                throw new BusinessException("RAISE None");
+                throw new BusinessException("insufficient_funds");
             }
             vBalance = _toBigDecimal(_bdSub(vBalance, pAmount));
             _sqlRowCount = issue41TypeSystemMapper.updateTIssue41Account_2(pAccountId, pAmount, vBalance);
@@ -111,14 +115,14 @@ public class Issue41TypeSystemService {
             java.util.Map<String, Object> _row = null;
             _row = issue41TypeSystemMapper.selectTIssue41Account_3(pAccountId);
             if (_row == null) {
-                throw new BusinessException("exception");
+                throw new BusinessException("account_not_found");
             }
             if (_row == null) _row = java.util.Collections.emptyMap();
             _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
             vBalance = (_row.get("balance") != null ? (_row.get("balance") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("balance") : new java.math.BigDecimal(String.valueOf(_row.get("balance")))) : java.math.BigDecimal.ZERO);
             vActive = (Boolean) _row.get("is_active");
             if (!vActive) {
-                throw new BusinessException("RAISE None");
+                throw new BusinessException("e_account_closed");
             }
             pIsValid.set(true);
             pBalance.set(_toBigDecimal(vBalance));

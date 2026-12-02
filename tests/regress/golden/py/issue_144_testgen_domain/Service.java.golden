@@ -46,7 +46,11 @@ public class Issue144TestgenDomainService {
         if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return Long.parseLong(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
     // Source: issue_144_testgen_domain.fnc_pick_day (FUNCTION) — issue_144_testgen_domain.sql:22-43
     public String fncPickDay(String pMode, String pStartDate, String pEndDate) {

@@ -17,13 +17,15 @@ public class Issue45ExceptionHandlingService {
     public Issue45ExceptionHandlingService(Issue45ExceptionHandlingMapper issue45ExceptionHandlingMapper) {
         this.issue45ExceptionHandlingMapper = issue45ExceptionHandlingMapper;
     }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: pkg_issue45_exception.proc_link_etf_repay (PROCEDURE) — issue_45_exception_handling.sql:66-99
     public void procLinkEtfRepay(String pSecurityCode, AtomicReference<String> pOSucceed, AtomicReference<String> pOSecurityId) {
         String vSecurityId = null;
         try {
             pOSucceed.set(null);
             pOSecurityId.set(null);
-            vSecurityId = String.valueOf(issue45ExceptionHandlingMapper.selectTIssue45Security(pSecurityCode));
+            vSecurityId = _strOrNull(issue45ExceptionHandlingMapper.selectTIssue45Security(pSecurityCode));
             if (vSecurityId == null) {
                 try {
                     // SqlStatement
@@ -48,7 +50,7 @@ public class Issue45ExceptionHandlingService {
         String vId = null;
         try {
             pResult.set(null);
-            vId = String.valueOf(issue45ExceptionHandlingMapper.selectTIssue45Security_1(pSecurityCode));
+            vId = _strOrNull(issue45ExceptionHandlingMapper.selectTIssue45Security_1(pSecurityCode));
             pResult.set("OK: " + vId);
         } catch (Exception e) { // EXCEPTION handlers — src: issue_45_exception_handling.sql:104
             pResult.set("ERROR: " + e.getMessage());
@@ -61,7 +63,7 @@ public class Issue45ExceptionHandlingService {
         try {
             pMsg.set(null);
             try {
-                vValue = String.valueOf(issue45ExceptionHandlingMapper.selectTIssue45Security_2(pCode));
+                vValue = _strOrNull(issue45ExceptionHandlingMapper.selectTIssue45Security_2(pCode));
                 pMsg.set("VALUE: " + vValue);
             } catch (Exception e) { // no_data_found; OTHERS
                 // WHEN no_data_found

@@ -26,7 +26,11 @@ public class StringHelperCoercionService {
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _toDouble(Object v) {
@@ -35,7 +39,11 @@ public class StringHelperCoercionService {
         if (v instanceof Character) return (double) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+        try {
+            return Double.parseDouble(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
@@ -65,7 +73,11 @@ public class StringHelperCoercionService {
         if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return Long.parseLong(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
     // Source: string_helper_coercion.func_for_dynamic_to_json (FUNCTION) — pkg_string_helper_coercion.sql:12-41
     public String funcForDynamicToJson(String pTableName, String pWhereClause) {

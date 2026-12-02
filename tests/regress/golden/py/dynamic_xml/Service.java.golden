@@ -31,7 +31,11 @@ public class DynamicXmlService {
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
     // Source: pkg_dynamic_xml.proc_conditional_query (PROCEDURE) — pkg_dynamic_xml.sql:47-78
     public void procConditionalQuery(String pTableName, String pWhereClause, String pOrderBy, Integer pLimit) {

@@ -17,12 +17,14 @@ public class Issue56ReturnHandlerService {
     public Issue56ReturnHandlerService(Issue56ReturnHandlerMapper issue56ReturnHandlerMapper) {
         this.issue56ReturnHandlerMapper = issue56ReturnHandlerMapper;
     }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: pkg_issue56_return_handler.proc_two_handlers_first_returns (PROCEDURE) — pkg_issue56_return_handler.sql:20-34
     public void procTwoHandlersFirstReturns(AtomicReference<String> pResult) {
         String vData = null;
         try {
             pResult.set(null);
-            vData = String.valueOf(issue56ReturnHandlerMapper.selectTIssue56Data());
+            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data());
             if (vData == null) {
                 pResult.set("not_found");
                 return;
@@ -40,7 +42,7 @@ public class Issue56ReturnHandlerService {
         String vTmp = null;
         try {
             pResult.set(null);
-            vData = String.valueOf(issue56ReturnHandlerMapper.selectTIssue56Data_1());
+            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_1());
             if (vData == null) {
                 try {
                     // SqlStatement
@@ -66,7 +68,7 @@ public class Issue56ReturnHandlerService {
         String vData = null;
         try {
             pResult.set(null);
-            vData = String.valueOf(issue56ReturnHandlerMapper.selectTIssue56Data_2());
+            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_2());
             if (vData == null) {
                 pResult.set("not_found");
                 return;

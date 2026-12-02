@@ -36,7 +36,11 @@ public class Issue144WhileDateArithService {
         if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return Long.parseLong(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _toDouble(Object v) {
@@ -45,7 +49,11 @@ public class Issue144WhileDateArithService {
         if (v instanceof Character) return (double) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+        try {
+            return Double.parseDouble(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
@@ -58,11 +66,16 @@ public class Issue144WhileDateArithService {
     }
 
     private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
+
+    private static boolean _sqlStrLT(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) < 0; }
+    private static boolean _sqlStrLE(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) <= 0; }
+    private static boolean _sqlStrGT(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) > 0; }
+    private static boolean _sqlStrGE(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) >= 0; }
     // Source: issue_144_while_date_arith.get_section_begin_date (FUNCTION) — issue_144_while_date_arith.sql:27-61
     public String getSectionBeginDate(String pIStartDate, String pIEndDate, String pISettleFrequency, String pISettleFreqCount) {
         String vStartDate = pIStartDate;
         java.sql.Date vSectionStartDay = null;
-        if (pIStartDate.compareTo(pIEndDate) > 0) {
+        if (_sqlStrGT(pIStartDate, pIEndDate)) {
             return "0";
         } else {
             if (java.util.Objects.equals(pISettleFrequency, "5")) {

@@ -25,7 +25,11 @@ public class Issue44IfElsifGotoService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return new java.math.BigDecimal(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Integer _toInteger(Object v) {
@@ -34,8 +38,14 @@ public class Issue44IfElsifGotoService {
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: pkg_issue44_bugs.proc_dynamic_sql_if_else (PROCEDURE) — issue_44_if_elsif_goto.sql:56-95
     public void procDynamicSqlIfElse(String pStatus, String pDate, AtomicReference<String> pResult) {
         String vSql = null;
@@ -52,7 +62,7 @@ public class Issue44IfElsifGotoService {
         vCount = _toInteger(issue44IfElsifGotoMapper.selectTIssue44OrdersCount(pStatus, pDate));
         if (vCount == null) vCount = 0;
         if (vCount > 0) {
-            vName = String.valueOf(issue44IfElsifGotoMapper.selectTIssue44Orders(pStatus, pDate));
+            vName = _strOrNull(issue44IfElsifGotoMapper.selectTIssue44Orders(pStatus, pDate));
             pResult.set(String.valueOf(vName));
         } else {
             if (java.util.Objects.equals(pStatus, "ACTIVE")) {
@@ -84,7 +94,7 @@ public class Issue44IfElsifGotoService {
             vSql = vSql + " AND status = 'CLOSED'";
         }
         if (pFilter != null) {
-            { String _strResult = issue44IfElsifGotoMapper.selectTIssue44OrdersCount_1(pFilter, pMode); if (_strResult != null) { /* concatenated string assigned to Integer var */ } }
+            vCount = _toInteger(issue44IfElsifGotoMapper.selectTIssue44OrdersCount_1(pFilter, pMode));
             if (vCount == null) vCount = 0;
             pResult.set("FILTERED: " + vCount);
         } else {
@@ -121,7 +131,7 @@ public class Issue44IfElsifGotoService {
         String vName = null;
         pResult.set(null);
         if (java.util.Objects.equals(pFlag, "1")) {
-            vName = String.valueOf(issue44IfElsifGotoMapper.selectTIssue44Orders_1(pFlag));
+            vName = _strOrNull(issue44IfElsifGotoMapper.selectTIssue44Orders_1(pFlag));
             pResult.set(String.valueOf(vName));
         } else if (java.util.Objects.equals(pFlag, "2")) {
             if (vName == null) {
@@ -147,7 +157,7 @@ public class Issue44IfElsifGotoService {
             vSql = vSql + " AND order_name LIKE '%" + pCode + "%'";
         }
         if (pCode != null) {
-            { String _strResult = issue44IfElsifGotoMapper.selectTIssue44OrdersCount_2(pCode); if (_strResult != null) { /* concatenated string assigned to Integer var */ } }
+            vCount = _toInteger(issue44IfElsifGotoMapper.selectTIssue44OrdersCount_2(pCode));
             if (vCount == null) vCount = 0;
             if (vCount > 10) {
                 pResult.set("MANY: " + vCount);

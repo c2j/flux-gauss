@@ -34,7 +34,11 @@ public class Issue144PromotedCollReadService {
         if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return Long.parseLong(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
     // Source: pkg_coll_read.prc_fill (PROCEDURE) — issue_144_promoted_coll_read.sql:17-21
     public void prcFill(AtomicReference<Map<String, Object>> pArr, String pTag) {
