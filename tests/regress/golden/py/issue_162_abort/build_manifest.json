@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_162_abort.sql",
+  "package_name": "issue_162_abort",
+  "files": {
+    "Service.java": "63a80c63e8382cf7",
+    "Mapper.java": "de8e38d9700ca953",
+    "Mapper.xml": "438f17f9d2499699",
+    "ServiceTest.java": "fc851581ca5c13fb"
+  }
+}

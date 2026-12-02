@@ -2254,6 +2254,7 @@ class TestIssueFixturesParse:
         "issue_63_varchar2_return.sql",
         "issue_64_bigdecimal_empty_init.sql",
         "pkg_string_helper_coercion.sql",
+        "issue_162_abort.sql",
     ]
 
     @pytest.mark.parametrize("sql_file", ISSUE_FIXTURES)
@@ -2292,3 +2293,120 @@ class TestIssueFixturesParse:
         svc_path = Path(out_dir) / _service_path(out_dir, class_name)
         assert svc_path.exists(), f"Service not generated for {sql_file}"
         assert svc_path.stat().st_size > 100, f"Service too small for {sql_file}"
+
+
+# ── Issue #162 r4c: unresolved_callee_policy=abort fail-fast ──────
+
+class TestIssue162UnresolvedCalleePolicy:
+    """#162 r4c：默认策略 = throw-at-runtime；abort 为显式 opt-in 真 fail-fast；
+    未知策略值报错。CLI 级用例断言 exit code 与报告落盘一致。"""
+
+    SQL_FILE = "issue_162_abort.sql"
+
+    def _pkg(self, cached_ast):
+        ast = cached_ast[self.SQL_FILE]
+        pkg_name = _fixture_pkg_name(self.SQL_FILE)
+        procs, _, _ = fg.extract_procedures(ast, self.SQL_FILE)
+        assert len(procs) > 0
+        pkg = fg.PackageInfo(package_name=pkg_name, procedures=procs)
+        all_pkgs = {pkg_name: pkg}
+        for proc in procs:
+            fg.analyze_procedure(proc, all_pkgs)
+        return pkg
+
+    def test_default_policy_is_throw_at_runtime(self, cached_ast, tmp_path):
+        """无配置 → throw-at-runtime：桩落盘、无 abort 失败。"""
+        pkg = self._pkg(cached_ast)
+        out_dir = str(Path(tmp_path) / "dest")
+        fg.generate_project(out_dir, packages=[pkg], config={})
+        assert fg._UNRESOLVED_CALLEE_POLICY == "throw-at-runtime"
+        assert fg._ABORT_FAILURES == []
+        svc = Path(out_dir) / _service_path(out_dir, "Issue162Abort")
+        assert svc.exists()
+        assert "UnsupportedOperationException" in svc.read_text(encoding="utf-8")
+
+    def test_explicit_abort_fails_and_records_violations(self, cached_ast, tmp_path):
+        pkg = self._pkg(cached_ast)
+        assert fg._MISSING_OVERLOADS, "fixture must register a missing overload"
+        out_dir = str(Path(tmp_path) / "dest")
+        with pytest.raises(RuntimeError, match="unresolved_callee_policy=abort"):
+            fg.generate_project(
+                out_dir, packages=[pkg],
+                config={"unresolved_callee_policy": "abort"})
+        assert fg._ABORT_FAILURES, "abort failures must be recorded"
+        failure = fg._ABORT_FAILURES[0]
+        assert failure["service"] == "Issue162AbortService"
+        assert any("fncNeverDefined" in v for v in failure["violations"]), (
+            f"violation must list pkg.proc(args) signature, got: {failure['violations']}"
+        )
+        svc = Path(out_dir) / _service_path(out_dir, "Issue162Abort")
+        assert not svc.exists(), "abort must not write the Service file"
+
+    def test_unknown_policy_value_rejected(self, cached_ast, tmp_path):
+        pkg = self._pkg(cached_ast)
+        out_dir = str(Path(tmp_path) / "dest")
+        with pytest.raises(ValueError, match="unknown unresolved_callee_policy"):
+            fg.generate_project(
+                out_dir, packages=[pkg],
+                config={"unresolved_callee_policy": "abortt"})
+
+    def _run_cli(self, out_dir, extra_args, config_text=None):
+        cmd = [sys.executable, str(Path(fg.__file__).resolve())]
+        if config_text is not None:
+            cfg_path = Path(out_dir).parent / "cli_cfg.yaml"
+            cfg_path.write_text(config_text, encoding="utf-8")
+            cmd += ["-c", str(cfg_path)]
+        else:
+            sql_path = str(Path(FIXTURES_DIR) / self.SQL_FILE)
+            cmd += ["-o", str(out_dir), "-s", sql_path]
+        cmd += ["--skip-validate", "--full"]
+        return subprocess.run(
+            cmd, capture_output=True, text=True,
+            env={**os.environ, "OGSQL_BIN": fg.OGSQL_BIN}, timeout=120)
+
+    def test_cli_explicit_abort_exits_nonzero_and_reports(self, tmp_path):
+        """CLI + 显式 abort：exit!=0 + 报告含 abort 清单 + 磁盘无 Service。"""
+        out_dir = Path(tmp_path) / "dest_abort"
+        cfg = (
+            f"output_dir: {out_dir}\n"
+            "base_package: com.example.demo\n"
+            f"sources:\n  - {Path(FIXTURES_DIR) / self.SQL_FILE}\n"
+            "unresolved_callee_policy: abort\n"
+        )
+        result = self._run_cli(out_dir, [], config_text=cfg)
+        assert result.returncode != 0, (
+            f"explicit abort must exit non-zero.\nstdout:\n{result.stdout[-3000:]}"
+        )
+        report = out_dir / ".fluxgauss" / "reports" / "conversion-report-latest.md"
+        assert report.exists(), "conversion report must still be written"
+        report_text = report.read_text(encoding="utf-8")
+        assert "abort 失败清单" in report_text
+        assert "fncNeverDefined" in report_text
+        assert "Issue162AbortService" in report_text
+        assert "❌ Aborted" in report_text
+        svc = out_dir / _service_path(str(out_dir), "Issue162Abort")
+        assert not svc.exists(), "abort run must not leave the Service on disk"
+
+    def test_cli_default_emits_throw_stub_and_exits_zero(self, tmp_path):
+        """CLI 无策略键 → 默认 throw-at-runtime：exit 0 + 桩落盘。"""
+        out_dir = Path(tmp_path) / "dest_default"
+        result = self._run_cli(out_dir, [])
+        assert result.returncode == 0, (
+            f"default policy must succeed.\nstdout:\n{result.stdout[-3000:]}"
+            f"\nstderr:\n{result.stderr[-1000:]}"
+        )
+        svc = out_dir / _service_path(str(out_dir), "Issue162Abort")
+        assert svc.exists()
+        assert "UnsupportedOperationException" in svc.read_text(encoding="utf-8")
+
+    def test_cli_unknown_policy_exits_nonzero(self, tmp_path):
+        out_dir = Path(tmp_path) / "dest_bad"
+        cfg = (
+            f"output_dir: {out_dir}\n"
+            "base_package: com.example.demo\n"
+            f"sources:\n  - {Path(FIXTURES_DIR) / self.SQL_FILE}\n"
+            "unresolved_callee_policy: abortt\n"
+        )
+        result = self._run_cli(out_dir, [], config_text=cfg)
+        assert result.returncode != 0
+        assert "unresolved_callee_policy" in (result.stderr + result.stdout)

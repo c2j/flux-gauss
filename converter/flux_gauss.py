@@ -527,6 +527,9 @@ DIV_HELPER_PROCS: list = []  # [(proc_id, source_file)] 实际调用除法 helpe
 SELECT_INTO_COERCIONS: list = []
 # #161/#157：源 RAISE; 与生成 rethrow 计数
 RAISE_RETHROW_STATS: dict = {"source": 0, "generated": 0}
+# #162 r4c：命名 `RAISE <cond>;`/`RAISE ex;` → BusinessException(condname)
+# 重写计数（PRAGMA EXCEPTION_INIT 绑定的错误码在 Java 侧无对应物，报告注明）。
+NAMED_RAISE_STATS: dict = {"source": 0, "generated": 0}
 # #161/#159：transaction_mode=segment（默认，COMMIT 边界→TransactionTemplate
 # 分段事务）| single（退化：全部 COMMIT 合并为方法级单事务，报告显式声明）。
 _TRANSACTION_MODE = "segment"
@@ -534,10 +537,42 @@ TXN_BOUNDARY_STATS: dict = {"segmented": 0, "unsegmented": 0}
 TXN_UNSEGMENTED: list = []  # [(proc_id, source_file, reason)]
 _TXN_COMMIT_MARK = "// __TXN_COMMIT__"
 # #162 r4b/F1：未解析 callee（parser missed overload / 闭包外函数）策略。
-# abort（默认）→ 转换报错并列出 pkg.proc(args) 签名；
-# throw-at-runtime → 生成 UnsupportedOperationException 桩（带签名与调用点）；
-# null-stub-with-marker → 保留 return-null 桩但带 [NULL-STUB] 标记。
-_UNRESOLVED_CALLEE_POLICY = "abort"
+# throw-at-runtime（默认）→ 生成 UnsupportedOperationException 桩（带签名与调用点）；
+# null-stub-with-marker → 保留 return-null 桩但带 [NULL-STUB] 标记；
+# abort（显式 opt-in）→ 真 fail-fast：exit≠0 + 报告列出违例签名/受影响 Service。
+_UNRESOLVED_CALLEE_POLICY = "throw-at-runtime"
+_UNRESOLVED_CALLEE_POLICIES = ("abort", "throw-at-runtime", "null-stub-with-marker")
+
+
+def _resolve_unresolved_callee_policy(raw) -> str:
+    """#162 r4c：解析 unresolved_callee_policy；缺省 → throw-at-runtime，
+    未知/拼错值 → ValueError（不得静默退回）。"""
+    val = str(raw if raw is not None else "").strip().lower() or "throw-at-runtime"
+    if val not in _UNRESOLVED_CALLEE_POLICIES:
+        raise ValueError(
+            f"unknown unresolved_callee_policy: {raw!r} "
+            f"(expected one of: {', '.join(_UNRESOLVED_CALLEE_POLICIES)})")
+    return val
+
+
+# #162 r4c：abort 策略下被中止的 Service 清单（pkg -> [violation 签名...]）。
+# generate_project 逐包收集全部违例后整体失败（exit≠0），报告按此标注。
+_ABORT_FAILURES: list = []  # [{"pkg": str, "service": str, "violations": [str]}]
+
+
+class _AbortPolicyError(RuntimeError):
+    """unresolved_callee_policy=abort 命中未解析 callee —— 该 Service 不落盘。"""
+
+    def __init__(self, pkg_name: str, service_class: str, violations: list):
+        self.pkg_name = pkg_name
+        self.service_class = service_class
+        self.violations = list(violations)
+        super().__init__(
+            f"unresolved_callee_policy=abort: {service_class} 含 "
+            f"{len(self.violations)} 个未解析 callee，拒绝产出桩：\n  "
+            + "\n  ".join(self.violations))
+
+
 NULL_STUB_STATS: dict = {"methods": 0, "call_sites": 0, "overload_mismatch": 0, "throw_stubs": 0}
 _MISSING_OVERLOAD_CALLSITES: dict = {}  # pkg -> int（每次 _register_missing_overload 调用 = 1 个调用点）
 # #162 r4b/F2：桩/未解析调用出现在恒真/恒假比较上下文 → 告警入报告
@@ -2037,6 +2072,8 @@ class ProcedureMapping:
     fidelity_signals: list = field(default_factory=list)  # #152 B2：按过程聚合的保真信号
     table_refs: set = field(default_factory=set)
     selection: str = ""  # "target" | "closure" | "" (no filter) — issue #120
+    aborted: bool = False  # #162 r4c：abort 策略下 Service 未生成
+    missing: bool = False  # #162 r4c：Service.java 未落盘（任意原因）
 
 
 @dataclass
@@ -12536,6 +12573,10 @@ def _process_raise(raise_data: dict, proc: ProcedureInfo):
         # #161/#157 邻近形态：`RAISE ex;`/`RAISE <cond>;` —— 命名异常/条件
         # 重抛。Java 侧无对应异常变量，保留条件名作为错误消息，
         # 避免退化为无信息量的 "RAISE None"。
+        # #162 r4c：计入 named_raise_rewritten —— PRAGMA EXCEPTION_INIT
+        # 绑定的错误码在 Java 侧无对应物，报告中显式注明该保真损失。
+        NAMED_RAISE_STATS["source"] += 1
+        NAMED_RAISE_STATS["generated"] += 1
         proc.java_logic_lines.append(f'throw new BusinessException("{_cond_s}");')
     else:
         if message:
@@ -17379,14 +17420,17 @@ def generate_project(output_dir: str, packages: list, changed_packages: set = No
                      config: dict = None, progress_cb=None, resume_skip: set = None):
     base_path = Path(output_dir)
     base_path.mkdir(parents=True, exist_ok=True)
+    # #162 r4c：每次生成前清空 abort 失败清单（进程内多次调用不累积）。
+    _ABORT_FAILURES.clear()
 
     global _ON_DIV_ZERO_MODE, _TRANSACTION_MODE, _UNRESOLVED_CALLEE_POLICY
     _ON_DIV_ZERO_MODE = str((config or {}).get("on_div_zero", "error")).strip().lower() or "error"
     _TRANSACTION_MODE = str((config or {}).get("transaction_mode", "segment")).strip().lower() or "segment"
     if _TRANSACTION_MODE not in ("segment", "single"):
         _TRANSACTION_MODE = "segment"
-    _ucp = str((config or {}).get("unresolved_callee_policy", "abort")).strip().lower() or "abort"
-    _UNRESOLVED_CALLEE_POLICY = _ucp if _ucp in ("abort", "throw-at-runtime", "null-stub-with-marker") else "abort"
+    _ucp = _resolve_unresolved_callee_policy(
+        (config or {}).get("unresolved_callee_policy"))
+    _UNRESOLVED_CALLEE_POLICY = _ucp
 
     if not (base_path / "pom.xml").exists():
         _write_pom_xml(base_path, config)
@@ -17455,9 +17499,32 @@ def generate_project(output_dir: str, packages: list, changed_packages: set = No
             gen_checkpoint.add(pkg.package_name)
             _save_gen_checkpoint(output_dir, gen_checkpoint)
         except Exception as e:
+            # #162 r4c：abort 违例是策略性失败而非意外错误 —— 记录后继续处理
+            # 其余包，收集完整违例清单；循环结束后整体失败（exit≠0）。
+            _abort_err = e if isinstance(e, _AbortPolicyError) else (
+                e.__cause__ if isinstance(e.__cause__, _AbortPolicyError) else None)
+            if _abort_err is not None:
+                _ABORT_FAILURES.append({
+                    "pkg": _abort_err.pkg_name,
+                    "service": _abort_err.service_class,
+                    "violations": _abort_err.violations,
+                })
+                _log(f"  ❌ {_abort_err}", to_stdout=False)
+                continue
             _log(f"  ❌ Error writing files for {pkg.package_name}: {e}", to_stdout=False)
             _log(traceback.format_exc(), to_stdout=False)
             gen_errors.append((pkg.package_name, str(e)))
+
+    # #162 r4c：abort 策略命中 → 整体失败，不允许 exit 0 + ✅ 假成功。
+    # 报告仍会照常生成（main 在 generate_project 异常后继续），其中
+    # unresolved_callee 节列出全部违例签名与受影响 Service 清单。
+    if _ABORT_FAILURES:
+        _svcs = ", ".join(sorted({f["service"] for f in _ABORT_FAILURES}))
+        raise RuntimeError(
+            f"unresolved_callee_policy=abort: {len(_ABORT_FAILURES)} 个 Service "
+            f"因未解析 callee 被中止（{_svcs}），转换失败。"
+            "请改用 unresolved_callee_policy: throw-at-runtime 生成桩，"
+            "或补齐缺失实现后重试。")
 
     itest_cfg = (config or {}).get("integration_test", {})
     if not isinstance(itest_cfg, dict):
@@ -19794,10 +19861,7 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
             lines.append(f"        return null;")
         lines.append(f"    }}")
     if _abort_violations:
-        raise RuntimeError(
-            "unresolved_callee_policy=abort: 以下未解析 callee 不允许产出桩，"
-            "请改用 throw-at-runtime / null-stub-with-marker 或补实现：\n  "
-            + "\n  ".join(_abort_violations))
+        raise _AbortPolicyError(pkg.package_name, class_name, _abort_violations)
 
     # #144 batch6c: _build_service_method 的 post-pass（exception-handler 重渲染、
     # promoted-carrier .get() 重写等）在 all_body_text 快照之后才向方法体注入
@@ -22544,7 +22608,11 @@ def _build_test_methods(proc: ProcedureInfo, mapper_name: str, service_injection
         all_args.append(p.java_name)
     args_str = ", ".join(all_args)
 
-    has_raise = any("throw new BusinessException" in line for line in proc.java_logic_lines)
+    # #162 r4c：裸 `RAISE;` 精确重抛生成 `throw eN;`（非 BusinessException
+    # 字面量）—— 错误分支探针仍须生成，检测所有 throw 语句而非仅
+    # BusinessException 构造（否则 -28 个 throwsBusinessException 探针丢失）。
+    has_raise = any(re.match(r'\s*throw\s+\w', line)
+                    for line in proc.java_logic_lines)
     has_dml = any(d.sql_type in ("insert", "update", "delete") for d in proc.dml_statements)
     has_service_calls = len(proc.service_calls) > 0
 
@@ -26849,6 +26917,8 @@ def build_conversion_report(
     )
 
     base_path = Path(output_dir)
+    # #162 r4c：abort 策略下未生成的包 —— 其过程一律标 aborted，不得标 ✅。
+    _aborted_by_pkg = {f["pkg"]: f for f in _ABORT_FAILURES}
     for pkg in list(packages) + list(dropped_packages or []):
         for ep in getattr(pkg, 'excluded_procedures', []):
             report.excluded_procedures.append(
@@ -26856,6 +26926,7 @@ def build_conversion_report(
 
     for pkg in packages:
         class_name = package_to_classname(pkg.package_name)
+        _pkg_abort = _aborted_by_pkg.get(pkg.package_name)
         jp_path = _pkg_java_package(pkg).replace('.', '/')
         generated = [
             f"src/main/java/{jp_path}/service/{class_name}Service.java",
@@ -26864,6 +26935,13 @@ def build_conversion_report(
             f"src/test/java/{jp_path}/service/{class_name}ServiceTest.java",
         ]
         generated = [g for g in generated if (base_path / g).exists()]
+        # #162 r4c：Service 未落盘（abort 或其他生成失败）→ 该包所有映射行
+        # 不得标 ✅；generated_files 同步置空，保持与磁盘一致。
+        _pkg_emitted = (base_path / f"src/main/java/{jp_path}/service/"
+                        f"{class_name}Service.java").exists()
+        _pkg_svc_missing = not _pkg_emitted
+        if _pkg_abort is not None or _pkg_svc_missing:
+            generated = []
 
         for proc in pkg.procedures:
             mapper_methods = [dml.method_id for dml in proc.dml_statements]
@@ -26887,6 +26965,13 @@ def build_conversion_report(
                     notes += f"；含 {todo_count} 个 TODO 待处理"
                 else:
                     notes = f"含 {todo_count} 个 TODO 待处理"
+            if _pkg_abort is not None:
+                notes = (f"❌ aborted: unresolved_callee_policy=abort，"
+                         f"{_pkg_abort['service']} 未生成"
+                         + (f"；{notes}" if notes else ""))
+            elif _pkg_svc_missing:
+                notes = (f"❌ missing: {class_name}Service.java 未落盘"
+                         + (f"；{notes}" if notes else ""))
 
             report.procedure_mappings.append(ProcedureMapping(
                 sql_file=pkg.source_file,
@@ -26903,6 +26988,8 @@ def build_conversion_report(
                 fidelity_signals=_proc_fidelity_signals(proc),
                 table_refs=proc.table_refs,
                 selection=getattr(proc, '_selection', ''),
+                aborted=_pkg_abort is not None,
+                missing=_pkg_svc_missing,
             ))
 
     for sql_file, errors in parse_errors_map.items():
@@ -27085,7 +27172,9 @@ def _render_report_markdown(report: ConversionReport) -> str:
                 lines.append("| SQL 存储过程/函数 | 类型 | Java 方法 | Mapper 方法 | 状态 | 备注 |")
                 lines.append("|-----------------|------|-----------|-------------|------|------|")
             for m in mappings:
-                status = "⚠️ Stub" if m.is_stub else "✅"
+                status = ("❌ Aborted" if getattr(m, "aborted", False)
+                          else "❌ Missing" if getattr(m, "missing", False)
+                          else "⚠️ Stub" if m.is_stub else "✅")
                 mapper_str = ", ".join(m.mapper_methods) if m.mapper_methods else "—"
                 if not m.notes:
                     m.notes = ""
@@ -27425,6 +27514,22 @@ def _render_report_markdown(report: ConversionReport) -> str:
         lines.append(f"- 生成 rethrow 数: **{_rg}**（{_ok}）")
         lines.append("")
 
+    # ── #162 r4c：命名 RAISE 重写 ──
+    if NAMED_RAISE_STATS["source"] or NAMED_RAISE_STATS["generated"]:
+        lines.append("## 🏷️ 命名 `RAISE` 重写（named_raise_rewritten）")
+        lines.append("")
+        lines.append("命名形式 `RAISE <cond>;`/`RAISE ex;` 映射为 "
+                     "`throw new BusinessException(\"<condname>\")` —— 条件名保留为"
+                     "错误消息。**保真损失注明**：`PRAGMA EXCEPTION_INIT` 绑定的"
+                     "错误码（`SQLCODE`/`SQLERRM` 语义）在 Java 侧无对应物，"
+                     "调用方无法按错误码分支；如需码级保真需后续引入"
+                     "异常码枚举映射。")
+        lines.append("")
+        _ns, _ng = NAMED_RAISE_STATS["source"], NAMED_RAISE_STATS["generated"]
+        lines.append(f"- 源命名 `RAISE` 数: **{_ns}**")
+        lines.append(f"- 生成 `BusinessException(condname)` 数: **{_ng}**")
+        lines.append("")
+
     # ── #161/#158：String.valueOf NULL 透传 ──
     if NULL_PASSTHROUGH_COUNT:
         lines.append("---")
@@ -27498,6 +27603,23 @@ def _render_report_markdown(report: ConversionReport) -> str:
         lines.append("|----|---------|")
         for _pk, _cn in sorted(_MISSING_OVERLOAD_CALLSITES.items()):
             lines.append(f"| `{_pk}` | {_cn} |")
+
+    # #162 r4c：abort 策略命中时的整体失败清单 —— 逐条列出未解析 callee
+    # 签名（pkg.proc(args) + caller）与受影响 Service，供修复后重转。
+    if _ABORT_FAILURES:
+        lines.append("")
+        lines.append(f"### ❌ abort 失败清单（{len(_ABORT_FAILURES)} 个 Service 未生成）")
+        lines.append("")
+        lines.append("`unresolved_callee_policy=abort` 命中以下未解析 callee，"
+                     "对应 Service/Mapper/ServiceTest **未落盘**，本次转换以 "
+                     "exit≠0 失败结束。改用 `throw-at-runtime` 生成桩或补齐实现后重试：")
+        lines.append("")
+        for _af in _ABORT_FAILURES:
+            lines.append(f"**`{_af['service']}`**（包 `{_af['pkg']}`）")
+            lines.append("")
+            for _v in _af["violations"]:
+                lines.append(f"- `{_v}`")
+            lines.append("")
     lines.append("")
 
     # ── #162 r4b/F2：branch_reachability ──────────────────────────────
@@ -28028,6 +28150,8 @@ def _run_mcp_server():
         SELECT_INTO_COERCIONS.clear()
         RAISE_RETHROW_STATS["source"] = 0
         RAISE_RETHROW_STATS["generated"] = 0
+        NAMED_RAISE_STATS["source"] = 0
+        NAMED_RAISE_STATS["generated"] = 0
         globals()["NULL_PASSTHROUGH_COUNT"] = 0
         TXN_BOUNDARY_STATS["segmented"] = 0
         TXN_BOUNDARY_STATS["unsegmented"] = 0
@@ -28411,8 +28535,13 @@ def main():
         global _TRANSACTION_MODE, _UNRESOLVED_CALLEE_POLICY
         _tm = str(config.get("transaction_mode", "segment")).strip().lower() or "segment"
         _TRANSACTION_MODE = _tm if _tm in ("segment", "single") else "segment"
-        _ucp = str(config.get("unresolved_callee_policy", "abort")).strip().lower() or "abort"
-        _UNRESOLVED_CALLEE_POLICY = _ucp if _ucp in ("abort", "throw-at-runtime", "null-stub-with-marker") else "abort"
+        try:
+            _ucp = _resolve_unresolved_callee_policy(
+                config.get("unresolved_callee_policy"))
+        except ValueError as _ucp_err:
+            print(f"Error: {_ucp_err}", file=sys.stderr)
+            sys.exit(1)
+        _UNRESOLVED_CALLEE_POLICY = _ucp
         output_dir = config.get('output_dir', './dest')
         sql_files, config_ddl_files = _resolve_config_file_sets(config)
         if config.get('base_package'):
@@ -28844,12 +28973,16 @@ def main():
     # #152 A2/B：保真 stub 与绿灯计数供 stdout 摘要使用，先快照再清零
     _fidelity_stubs_snapshot = list(FIDELITY_STUBS)
     _greenlight_snapshot = {k: dict(v) for k, v in TEST_GREENLIGHT.items()}
+    # #162 r4c：throw-stub 计数供 banner 使用，先快照再清零
+    _null_stub_snapshot = dict(NULL_STUB_STATS)
     FIDELITY_STUBS.clear()
     DYNAMIC_SQL_VARS.clear()
     DIV_ZERO_NULL_PROCS.clear()
     SELECT_INTO_COERCIONS.clear()
     RAISE_RETHROW_STATS["source"] = 0
     RAISE_RETHROW_STATS["generated"] = 0
+    NAMED_RAISE_STATS["source"] = 0
+    NAMED_RAISE_STATS["generated"] = 0
     globals()["NULL_PASSTHROUGH_COUNT"] = 0
     TXN_BOUNDARY_STATS["segmented"] = 0
     TXN_BOUNDARY_STATS["unsegmented"] = 0
@@ -28870,6 +29003,22 @@ def main():
                      "gated_methods": 0, "assumption_gates": 0,
                      "gated_items": []})
 
+    # ── #162 r4c 不变式(2)：本轮应生成的 Service 文件必须全部落盘 ──
+    # 落盘数 != 应生成包数 → 非零退出，禁止静默缺包假成功。
+    _active_pkgs = [p for p in packages
+                    if changed_pkg_names is None or p.package_name in changed_pkg_names]
+    _missing_svcs = []
+    for _p in _active_pkgs:
+        _cn = package_to_classname(_p.package_name)
+        _svc_rel = (f"src/main/java/{_pkg_java_package(_p).replace('.', '/')}"
+                    f"/service/{_cn}Service.java")
+        if not (Path(output_dir) / _svc_rel).exists():
+            _missing_svcs.append(f"{_cn}Service")
+    _emitted_svcs = len(_active_pkgs) - len(_missing_svcs)
+    if _missing_svcs:
+        _log(f"  ❌ {len(_missing_svcs)} 个 Service 未落盘: "
+             f"{', '.join(sorted(_missing_svcs)[:20])}", to_stdout=True)
+
     # ── Summary ──
     total_procs = sum(len(pkg.procedures) for pkg in packages)
     total_dml = sum(len(proc.dml_statements) for pkg in packages for proc in pkg.procedures)
@@ -28882,6 +29031,8 @@ def main():
 
     _log(f"\n  Done!")
     _log(f"    Packages:    {len(packages)}")
+    _log(f"    Emitted:     {_emitted_svcs}/{len(_active_pkgs)} "
+         "(service 类落盘数/本轮应生成包数)")
     _log(f"    Procedures:  {total_procs}")
     _log(f"    DML stmts:   {total_dml} (extracted as iBatis mapper methods)")
     _log(f"    Cross-calls: {total_calls}")
@@ -28894,8 +29045,16 @@ def main():
         _log(f"    Unresolved:  {len(UNRESOLVED_CALLS)} (cross-package calls, 详见转换报告)")
     if UNSUPPORTED_FUNCTIONS:
         _log(f"    Unsupported: {len(UNSUPPORTED_FUNCTIONS)} (unmapped functions, 详见转换报告)")
-    if stub_count:
-        _log(f"    Stubs:       {stub_count} (需人工审查, 详见转换报告)")
+    _throw_stub_n = _null_stub_snapshot["throw_stubs"]
+    if stub_count or _throw_stub_n:
+        _log(f"    Stubs:       {stub_count + _throw_stub_n} "
+             f"({stub_count} procedure + {_throw_stub_n} unresolved-callee throw, "
+             "详见转换报告)")
+    if _ABORT_FAILURES:
+        _log(f"    Aborted packages: {len(_ABORT_FAILURES)} "
+             "(unresolved_callee_policy=abort)")
+    _log(f"    Throw stubs:  {_throw_stub_n} "
+         "(unresolved-callee, throw-at-runtime)")
     # #152 B：绿灯口径四类计数（用清零前快照）
     _gl = _greenlight_snapshot
     _v = _gl["mock"]["verified"] + _gl["itest"]["verified"]
@@ -28924,6 +29083,12 @@ def main():
         _log(f"    - {_cache_base(output_dir) / 'logs' / 'conversion-latest.log'}")
 
     _log(f"\n  Output: {os.path.abspath(output_dir)}")
+
+    # #162 r4c：abort 策略命中未解析 callee / Service 未落盘 → 真 fail-fast，
+    # exit≠0。报告已照常写出（含 abort 失败清单），此处仅决定进程退出码。
+    if _ABORT_FAILURES or _missing_svcs:
+        _close_log(output_dir)
+        sys.exit(1)
 
     _close_log(output_dir)
 

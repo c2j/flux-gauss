@@ -72,6 +72,39 @@ def _compile_error_files(output: str) -> list[str]:
     return sorted(files)
 
 
+def _check_report_status_vs_disk(report_path: Path, dest: Path) -> None:
+    """#162 r4c 不变式(3)：mapping 表状态列 ↔ 磁盘 class 文件一致性。
+
+    - `✅` 行：对应 `` `XxxService.method()` `` 的 Service.java 必须存在；
+    - `❌ Aborted`/`❌ Missing` 行：对应 Service.java 必须不存在；
+    - `⚠️ Stub` 行：Service.java 必须存在（stub 过程仍落盘）。
+    """
+    import re
+    text = report_path.read_text(encoding="utf-8")
+    ok_re = re.compile(r"`(\w+Service)\.\w+\(\)`")
+    violations = []
+    for line in text.splitlines():
+        if not line.startswith("|") or "Service." not in line:
+            continue
+        m = ok_re.search(line)
+        if not m:
+            continue
+        svc = m.group(1)
+        svc_file = svc + ".java"
+        hits = [p for p in dest.rglob(svc_file)
+                if "/service/" in str(p)]
+        exists = bool(hits)
+        if "| ✅ |" in line and not exists:
+            violations.append(f"✅ row but {svc_file} missing on disk: {line[:120]}")
+        elif ("❌ Aborted" in line or "❌ Missing" in line) and exists:
+            violations.append(f"❌ row but {svc_file} exists on disk: {line[:120]}")
+        elif "⚠️ Stub" in line and not exists:
+            violations.append(f"⚠️ Stub row but {svc_file} missing on disk: {line[:120]}")
+    assert not violations, (
+        "report status column inconsistent with disk:\n" + "\n".join(violations[:20])
+    )
+
+
 @pytest.mark.compile_gate
 class TestFixtureCorpusCompiles:
     """Every non-excluded fixture's generated Java must compile."""
@@ -90,6 +123,10 @@ class TestFixtureCorpusCompiles:
             "output_dir": str(tmp_path / "dest"),
             "base_package": "com.example.demo",
             "sources": [str(p) for p in fixtures],
+            # #162 r4c：compile gate 只验证产物可编译 —— 未解析 callee 用
+            # throw-at-runtime 桩（编译期合法、运行期显式抛错）；abort 策略的
+            # fail-fast 行为由 TestIssue162AbortPolicy 单独覆盖。
+            "unresolved_callee_policy": "throw-at-runtime",
         }
         cfg_path = tmp_path / "compile_gate.yaml"
         cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
@@ -107,6 +144,13 @@ class TestFixtureCorpusCompiles:
 
         dest = tmp_path / "dest"
         assert (dest / "pom.xml").is_file(), "converter did not emit pom.xml"
+
+        # #162 r4c 不变式(3)：报告 mapping 表状态列 ↔ 磁盘 class 文件一致。
+        # 每个 ✅ 行的 java_service 必须有对应 Service.java 落盘；
+        # 每个 ❌ Aborted/Missing 行的 Service.java 必须不存在。
+        report = dest / ".fluxgauss" / "reports" / "conversion-report-latest.md"
+        assert report.is_file(), "conversion report missing"
+        _check_report_status_vs_disk(report, dest)
 
         mvn = subprocess.run(
             ["mvn", "compile", "-batch-mode"],
@@ -144,6 +188,7 @@ class TestFixtureCorpusCompiles:
             "output_dir": str(dest),
             "base_package": "com.example.demo",
             "sources": [str(p) for p in fixtures],
+            "unresolved_callee_policy": "throw-at-runtime",
         }
         cfg_path = tmp_path / "compile_gate_all.yaml"
         cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")

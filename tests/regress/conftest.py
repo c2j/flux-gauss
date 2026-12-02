@@ -92,7 +92,9 @@ def _reset_global_state():
     fg.TXN_SELFINVOKE_STATS.update({"fixed": 0, "flagged": 0, "without_boundary": 0})
     fg.LITERAL_TYPE_VIOLATIONS.clear()
     fg.VARIABLE_SET_STATS.update({"set": 0, "reset": 0})
-    fg._UNRESOLVED_CALLEE_POLICY = "abort"
+    fg._UNRESOLVED_CALLEE_POLICY = "throw-at-runtime"
+    fg.NAMED_RAISE_STATS.update({"source": 0, "generated": 0})
+    fg._ABORT_FAILURES.clear()
 
     # TYPE_OVERRIDES is a config dict — save/restore
     original_overrides = dict(fg.TYPE_OVERRIDES)
