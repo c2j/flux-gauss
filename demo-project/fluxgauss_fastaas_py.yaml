@@ -3,6 +3,7 @@
 # $ cd ~/Projects/Desktop_Projects/DB/flux-gauss/ && rm -rf dest_fastaas_py && OGSQL_BIN=../ogsql-parser/target/release/ogsql python3 converter/flux_gauss.py -c demo-project/fluxgauss_fastaas_py.yaml --skip-validate && cd dest_fastaas_py/ && mvn compile && mvn test
 output_dir: ./dest_fastaas_py
 base_package: ced
+unresolved_callee_policy: throw-at-runtime
 
 integration_test:
   enabled: false

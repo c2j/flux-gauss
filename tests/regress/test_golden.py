@@ -52,7 +52,7 @@ def _generate_for_package(sql_file: str, cached_ast_by_pkg: dict, tmp_path: str)
         fg.analyze_procedure(proc, all_pkgs)
 
     out_dir = str(Path(tmp_path) / "dest")
-    fg.generate_project(out_dir, packages=[pkg], config={})
+    fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
 
     class_name = fg.package_to_classname(pkg_name)
     base = Path(out_dir)

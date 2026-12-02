@@ -55,29 +55,28 @@ public class StringHelperCoercionService {
         return a / b;
     }
 
-    // TODO: Auto-generated stub — parser missed this overload
-    public java.math.BigDecimal jsonObject(Long pa, String pb, String pc, java.math.BigDecimal pd, Integer pe) {
-        // TODO: implement jsonObject(Long pa, String pb, String pc, java.math.BigDecimal pd, Integer pe)
-        return java.math.BigDecimal.ZERO;
-    }
-
-    // TODO: Auto-generated stub — parser missed this overload
-    public Object jsonAppend(String pa, String pb) {
-        // TODO: implement jsonAppend(String pa, String pb)
-        return null;
-    }
-
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        try {
-            return Long.parseLong(_s);
-        } catch (NumberFormatException _nfe) {
-            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+    public String jsonbBuildObject(Object ...args) {
+        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+        for (int i = 0; i + 1 < args.length; i += 2) {
+            map.put(String.valueOf(args[i]), args[i + 1]);
         }
+        try { return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(map); }
+        catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    public String _jsonAppend(String json, String item) {
+        try {
+            com.fasterxml.jackson.databind.ObjectMapper _om = new com.fasterxml.jackson.databind.ObjectMapper();
+            com.fasterxml.jackson.databind.node.ArrayNode _arr = _om.createArrayNode();
+            if (json != null && !json.isEmpty() && !"null".equals(json)) {
+                com.fasterxml.jackson.databind.JsonNode _n = _om.readTree(json);
+                if (_n != null && _n.isArray()) { _arr.addAll((com.fasterxml.jackson.databind.node.ArrayNode) _n); }
+                else if (_n != null && !_n.isNull()) { _arr.add(_n); }
+            }
+            if (item != null && !item.isEmpty() && !"null".equals(item)) { _arr.add(_om.readTree(item)); }
+            else { _arr.addNull(); }
+            return _om.writeValueAsString(_arr);
+        } catch (Exception e) { throw new RuntimeException(e); }
     }
     // Source: string_helper_coercion.func_for_dynamic_to_json (FUNCTION) — pkg_string_helper_coercion.sql:12-41
     public String funcForDynamicToJson(String pTableName, String pWhereClause) {
@@ -89,8 +88,8 @@ public class StringHelperCoercionService {
         for (Map<String, Object> vRec : vRecList) {
             vIdx = _toInteger(_dAdd(_toDouble(vIdx), _toDouble(1)));
             vItem = "{}";
-            vItem = String.valueOf(this.jsonObject((vRec.get("id") == null ? null : java.util.Objects.requireNonNullElse(_toLong(vRec.get("id")), 0L)), String.valueOf(vRec.get("name")), String.valueOf(vRec.get("status")), (vRec.get("amount") != null ? (vRec.get("amount") instanceof java.math.BigDecimal ? (java.math.BigDecimal) vRec.get("amount") : new java.math.BigDecimal(String.valueOf(vRec.get("amount")))) : java.math.BigDecimal.ZERO), vIdx));
-            vJson = String.valueOf(this.jsonAppend(vJson, vItem));
+            vItem = String.valueOf(this.jsonbBuildObject("id", vRec.get("id"), "name", vRec.get("name"), "status", vRec.get("status"), "amount", vRec.get("amount"), "col4", vIdx));
+            vJson = String.valueOf(this._jsonAppend(String.valueOf(vJson), String.valueOf(vItem)));
         }
         return vJson;
     }

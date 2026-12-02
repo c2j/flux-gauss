@@ -251,7 +251,7 @@ def _run_pipeline(sql_file, cached_ast, tmp_path):
     for proc in procs:
         fg.analyze_procedure(proc, all_pkgs)
     out_dir = str(Path(tmp_path) / "dest")
-    fg.generate_project(out_dir, packages=[pkg], config={})
+    fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
     class_name = fg.package_to_classname(pkg_name)
     return out_dir, pkg, class_name
 
@@ -1319,7 +1319,7 @@ class TestIssue63_Varchar2Return:
             f"Issue #63: reconcile failed, still {target.return_type!r}"
         )
         out_dir = str(Path(tmp_path) / "dest_reconcile")
-        fg.generate_project(out_dir, packages=[pkg], config={})
+        fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
         cls = fg.package_to_classname(pkg_name)
         svc = _read_generated(out_dir, _service_path(out_dir, cls))
         assert re.search(r'public\s+String\s+fncGetOpenFundValue\s*\(', svc), (
@@ -1471,14 +1471,18 @@ class TestStringTargetHelperCoercion:
         svc = _read_generated(out_dir, _service_path(out_dir, cls))
         assert svc, "Service file not generated"
 
-        assert "public java.math.BigDecimal jsonObject(" in svc
-        assert "public Object jsonAppend(" in svc
+        # #162/F1.3: json_object/json_append are GaussDB JSON builtins mapped to
+        # real helpers (jsonbBuildObject/_jsonAppend) — no return-null stubs.
+        assert "public String jsonbBuildObject(Object ...args)" in svc
+        assert "public String _jsonAppend(" in svc
+        assert "parser missed this overload" not in svc
         assert re.search(r'\(String\)\s+this\.', svc) is None, (
             "String target must not cast a same-class non-String helper result"
         )
-        assert re.search(r'vItem\s*=\s*String\.valueOf\(this\.jsonObject\(', svc)
-        assert re.search(r'vJson\s*=\s*String\.valueOf\(this\.jsonAppend\(', svc)
-        assert re.search(r'vRec\.get\("amount"\)\s*!=\s*null', svc)
+        assert re.search(r'vItem\s*=\s*String\.valueOf\(this\.jsonbBuildObject\(', svc)
+        assert re.search(r'vJson\s*=\s*String\.valueOf\(this\._jsonAppend\(', svc)
+        # json_object keys are recovered into jsonbBuildObject k/v pairs
+        assert '"amount", vRec.get("amount")' in svc
 
 
 class TestIssue144R1_InOutCarrier:
@@ -2282,7 +2286,7 @@ class TestIssueFixturesParse:
         for proc in procs:
             fg.analyze_procedure(proc, all_pkgs)
         out_dir = str(Path(tmp_path) / "dest")
-        fg.generate_project(out_dir, packages=[pkg], config={})
+        fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
 
         class_name = fg.package_to_classname(pkg_name)
         svc_path = Path(out_dir) / _service_path(out_dir, class_name)

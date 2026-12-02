@@ -533,6 +533,21 @@ _TRANSACTION_MODE = "segment"
 TXN_BOUNDARY_STATS: dict = {"segmented": 0, "unsegmented": 0}
 TXN_UNSEGMENTED: list = []  # [(proc_id, source_file, reason)]
 _TXN_COMMIT_MARK = "// __TXN_COMMIT__"
+# #162 r4b/F1：未解析 callee（parser missed overload / 闭包外函数）策略。
+# abort（默认）→ 转换报错并列出 pkg.proc(args) 签名；
+# throw-at-runtime → 生成 UnsupportedOperationException 桩（带签名与调用点）；
+# null-stub-with-marker → 保留 return-null 桩但带 [NULL-STUB] 标记。
+_UNRESOLVED_CALLEE_POLICY = "abort"
+NULL_STUB_STATS: dict = {"methods": 0, "call_sites": 0, "overload_mismatch": 0, "throw_stubs": 0}
+_MISSING_OVERLOAD_CALLSITES: dict = {}  # pkg -> int（每次 _register_missing_overload 调用 = 1 个调用点）
+# #162 r4b/F2：桩/未解析调用出现在恒真/恒假比较上下文 → 告警入报告
+BRANCH_REACHABILITY: list = []  # [(service_class, java_method, line_no, snippet)]
+# #162 r4b/F3：事务边界自检
+TXN_SELFINVOKE_STATS: dict = {"fixed": 0, "flagged": 0, "without_boundary": 0}
+# #162 r4b/F4：字符串常量投给数值 OUT/变量的改写点（转 _toLong 受控报错）
+LITERAL_TYPE_VIOLATIONS: list = []  # [(proc_id, source_file, detail)]
+# #162 r4b/F5：VariableSet/VariableReset（会话级 GUC）显式标记计数
+VARIABLE_SET_STATS: dict = {"set": 0, "reset": 0}
 
 
 def _arith_div_sources() -> dict:
@@ -661,16 +676,64 @@ def _param_default_java(param) -> str:
     return _default_for_type(param.java_type)
 
 
-def _register_missing_overload(pkg: str, method_name: str, arg_types: list, arg_count: int):
+def _register_missing_overload(pkg: str, method_name: str, arg_types: list, arg_count: int,
+                               caller: str = ""):
+    _MISSING_OVERLOAD_CALLSITES[pkg] = _MISSING_OVERLOAD_CALLSITES.get(pkg, 0) + 1
+    NULL_STUB_STATS["call_sites"] += 1
     sig_key = (method_name, tuple(arg_types))
     existing = _MISSING_OVERLOADS.get(pkg, [])
-    for ex_method, ex_params in existing:
+    for ex_method, ex_params, _ex_caller in existing:
         if ex_method == method_name and len(ex_params) == arg_count:
             return
     param_names = [f"p{chr(97 + i)}" for i in range(arg_count)]
     params = list(zip(arg_types, param_names))
-    existing.append((method_name, params))
+    existing.append((method_name, params, caller))
     _MISSING_OVERLOADS[pkg] = existing
+
+
+# #162 r4b/F1.3：XMLType/LOB 成员调用与集合类型构造器 —— 不再当包内存过，
+# 直接映射为 Java 侧等价表达式（XML 变量在 Java 侧即 String）。
+_XML_MEMBER_FUNCS = {
+    "getclobval": "identity",
+    "getstringval": "identity",
+    "getblobval": "identity",
+    "getnumberval": "bigdecimal",
+}
+_COLLECTION_CTOR_NAMES = frozenset(_CUSTOM_TYPE_PRESETS) | {
+    "numtabletype", "numlisttype", "reftable", "varray",
+}
+
+
+def _unresolved_callee_java(func_name_lower: str, args_java: list, proc) -> "str | None":
+    """F1.3：闭包内查不到的 callee 若属 XMLType/LOB 成员或集合构造器，
+    返回 Java 等价表达式；否则 None（走 unresolved_callee_policy）。"""
+    if func_name_lower in ("emptyclob", "empty_clob"):
+        return '""'
+    if func_name_lower in _XML_MEMBER_FUNCS and args_java:
+        kind = _XML_MEMBER_FUNCS[func_name_lower]
+        if kind == "identity":
+            # XMLType.getClobVal()/getStringVal() —— XML 文档本体即 String
+            return f"_strOrNull({args_java[0]})"
+        if kind == "bigdecimal":
+            return f"_toBigDecimal({args_java[0]})"
+    if func_name_lower == "extractxml" and len(args_java) >= 2:
+        return f"_extractXmlFragment({args_java[0]}, {args_java[1]})"
+    if func_name_lower in ("regexp_substr", "regexpsubstr") and len(args_java) >= 2:
+        _rs_args = list(args_java[:6]) + ["null"] * max(0, 6 - len(args_java))
+        return f"_regexpSubstr({', '.join(_rs_args[:6])})"
+    if not args_java and func_name_lower in _COLLECTION_CTOR_NAMES:
+        # `numlists numtabletype := numtabletype()` —— 集合类型构造器 → 空集合
+        return "new java.util.ArrayList<>()"
+    if not args_java and proc is not None:
+        _ct = (getattr(proc, "custom_types", None) or {}).get(func_name_lower)
+        if _ct is None:
+            for _k, _v in (getattr(proc, "custom_types", None) or {}).items():
+                if _k.lower() == func_name_lower:
+                    _ct = _v
+                    break
+        if _ct and _ct.get("kind") in ("table", "varray"):
+            return "new java.util.ArrayList<>()"
+    return None
 
 
 def _add_stub_reason(proc, reason: str):
@@ -4149,6 +4212,21 @@ def _lint_null_passthrough(line: str, proc) -> None:
         i += 1
 
 
+def _lint_typed_valueof(line: str, proc) -> None:
+    """#162/F4：`Long.valueOf("...")`/`Integer.valueOf("...")` 等数值包装器
+    的实参为非数字字符串字面量 → 转换报错（源语义本是数值域，静默投喂会在
+    运行期 NumberFormatException；DB 侧隐式转换同样报错）。字符串字面量与
+    // 注释不参与误判。"""
+    end = _java_code_end(line)
+    code = line[:end]
+    for m in re.finditer(r'\b(?:Long|Integer|Double|Float|Short|Byte)\.valueOf\(\s*"((?:[^"\\]|\\.)*)"', code):
+        lit = m.group(1)
+        if not re.match(r'^-?\d+(\.\d+)?$', lit):
+            raise RuntimeError(
+                f"literal_type lint: {m.group(0).split('(')[0]} 非数字字面量实参 in "
+                f"{getattr(proc, 'proc_name', '?')}: {line.strip()[:120]}")
+
+
 def _collapse_tox_unbox_line(line: str) -> str:
     """行内の `_toX` 冗長 unbox 包みを畳む:
     - `((Number) (_toX(...))).longValue()` 等の `(Number)` cast + `.xxxValue()`
@@ -5404,6 +5482,25 @@ def _process_statement(stmt: dict, proc: ProcedureInfo, all_packages: dict, dml_
             _process_get_diagnostics(stmt_data, proc)
         elif stmt_type == "ForAll":
             _process_forall(stmt_data, proc, all_packages, dml_counter)
+        elif stmt_type in ("VariableSet", "VariableReset"):
+            # #162/F5：PL/pgSQL SET/RESET <guc> —— 会话级配置（如
+            # `set xmloption = 'document'`），Java 侧无会话状态等价物。
+            # 显式标记 + 报告计数，禁止静默丢弃。
+            _vs_name = str(stmt_data.get("name", "?") if isinstance(stmt_data, dict) else "?")
+            _vs_val = ""
+            if stmt_type == "VariableSet":
+                _vs_vals = stmt_data.get("value") or []
+                if _vs_vals:
+                    try:
+                        _vs_val = " = " + _expr_to_java(_vs_vals[0], proc, all_packages=all_packages)
+                    except Exception:
+                        _vs_val = " = <unparsed>"
+                VARIABLE_SET_STATS["set"] += 1
+            else:
+                VARIABLE_SET_STATS["reset"] += 1
+            proc.java_logic_lines.append(
+                f"// [SESSION-{stmt_type.upper()}: {_flatten_comment(_vs_name)}{_flatten_comment(_vs_val)}]"
+                " 会话级 GUC 设置，生成代码无等价物（已显式标记，非静默丢弃）")
         else:
             proc.java_logic_lines.append(f"// TODO: unhandled PL/pgSQL statement type: {stmt_type}")
             _record_todo("UNHANDLED_STMT", proc, str(stmt_type))
@@ -7428,14 +7525,21 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
         elif target in out_string_names and not _is_string_expr(expr):
             expr = f"String.valueOf({expr})"
         elif target in out_long_names and _is_string_expr(expr) and not _is_long_expr(expr):
-            expr = f"Long.valueOf({expr})"
+            # #162/F4：字符串→Long OUT 不再走 Long.valueOf（非数字字面量会
+            # NumberFormatException）；_toLong 统一 null 透传 + 受控
+            # BusinessException（对齐 DB 隐式转换失败语义）。
+            if expr.strip().startswith('"'):
+                LITERAL_TYPE_VIOLATIONS.append(
+                    (getattr(proc, "name", "?"), getattr(proc, "source_file", "") or "",
+                     f"string literal -> Long OUT: {expr.strip()[:80]}"))
+            expr = f"_toLong({expr})"
         elif target in out_long_names and _is_bare_int_literal(expr):
             expr = f"Long.valueOf({expr})"
         elif target in out_long_names and not _is_long_expr(expr):
             # #144 batch5f: 裸 String 变量（cFailResult 等）—— `(Number) String`
             # 强转不合法，走 Long.valueOf(String) 重载。
             if _bare_var_decl_type(expr, proc) == "String":
-                expr = f"Long.valueOf({expr})"
+                expr = f"_toLong({expr})"
             elif re.match(r'^[\w.]+\.get\(\)$', expr.strip()):
                 expr = f"({expr} == null ? null : ((Number) {_paren_cast_operand(expr)}).longValue())"
             elif _tox_call_kind(expr) is not None:
@@ -10379,14 +10483,19 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                     if target in out_string_names and not _is_string_expr(expr):
                         expr = f"String.valueOf({expr})"
                     elif target in out_long_names and _is_string_expr(expr) and not _is_long_expr(expr):
-                        expr = f"Long.valueOf({expr})"
+                        # #162/F4：同 7493 —— _toLong 受控转换替代 Long.valueOf。
+                        if expr.strip().startswith('"'):
+                            LITERAL_TYPE_VIOLATIONS.append(
+                                (getattr(proc, "name", "?"), getattr(proc, "source_file", "") or "",
+                                 f"string literal -> Long OUT: {expr.strip()[:80]}"))
+                        expr = f"_toLong({expr})"
                     elif target in out_long_names and _is_bare_int_literal(expr):
                         expr = f"Long.valueOf({expr})"
                     elif target in out_long_names and not _is_long_expr(expr):
                         # #144 batch5f: 裸 String 变量 —— `(Number) String` 强转
                         # 不合法（InOutManagement catch 块 cFailResult）。
                         if _bare_var_decl_type(expr, proc) == "String":
-                            expr = f"Long.valueOf({expr})"
+                            expr = f"_toLong({expr})"
                         elif _tox_call_kind(expr) is not None:
                             # R3: `_toX` 装箱可空值直接进 `.set()`，null 传播。
                             if _tox_call_kind(expr) != "Long":
@@ -12634,6 +12743,8 @@ SQL_FUNCTION_MAP = {
     "md5": "__HANDLER__",
     "jsonb_build_object": "__HANDLER__",
     "jsonb_array_length": "__HANDLER__",
+    "json_object": "__HANDLER__",
+    "json_append": "__HANDLER__",
     "string_to_array": "__HANDLER__",
     "getarray": "__HANDLER__",
     "nextval": "__HANDLER__",
@@ -13250,6 +13361,27 @@ def _handle_function(func_name, args_java, proc):
             else:
                 coerced.append(f"String.valueOf({a})")
         return f"this.jsonbBuildObject({', '.join(coerced)})"
+
+    elif func_name == "json_object":
+        # #162/F1.3: GaussDB `json_object('k' VALUE v, ...)` — ogsql-parser
+        # drops the `'k' VALUE` prefixes, leaving only the value args.
+        # Recover keys from `.get("col")` map-access args; otherwise fall
+        # back to positional keys (parser gap, disclosed in conversion
+        # report via unresolved-callee counts no longer applying).
+        if not args_java:
+            return "\"{}\""
+        pairs = []
+        for _i, _a in enumerate(args_java):
+            _km = re.search(r'\.get\("([^"]+)"\)', _a)
+            pairs.append(f"\"{_km.group(1) if _km else 'col' + str(_i)}\"")
+            pairs.append(_a)
+        return f"this.jsonbBuildObject({', '.join(pairs)})"
+
+    elif func_name == "json_append":
+        # GaussDB json_append(json, val) — append a JSON value to an array.
+        if len(args_java) >= 2:
+            return f"this._jsonAppend(String.valueOf({args_java[0]}), String.valueOf({args_java[1]}))"
+        return "null"
 
     elif func_name == "string_to_array":
         return f"this.stringToArray({', '.join(args_java)})" if args_java else "null"
@@ -15827,7 +15959,15 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                             svc_name = f"{package_to_classname(_actual_target_pkg).lower()}Service"
                             proc.service_calls.append(ServiceCall(svc_name, method, [], package_name=_actual_target_pkg))
                             return f"{svc_name}.{method}({', '.join(wrapped_args)})"
-                        _register_missing_overload(self_call_pkg, method, arg_types, len(raw_args))
+                        # #162/F1.3：XMLType/LOB 成员调用与集合构造器直接映射，
+                        # 不再落入 missing-overload 桩。
+                        _uc_java = _unresolved_callee_java(func_name_lower, args_java, proc)
+                        if _uc_java is not None:
+                            return _uc_java
+                        _caller = (f"{getattr(proc, 'source_file', '') or '?'}:"
+                                   f"{getattr(proc, 'proc_name', '?')}")
+                        _register_missing_overload(self_call_pkg, method, arg_types, len(raw_args),
+                                                   caller=_caller)
                         return f"this.{method}({', '.join(wrapped_args)})"
                 # Self-call failed — try cross-package search for the function
                 if all_packages and self_call_pkg is not None:
@@ -17240,11 +17380,13 @@ def generate_project(output_dir: str, packages: list, changed_packages: set = No
     base_path = Path(output_dir)
     base_path.mkdir(parents=True, exist_ok=True)
 
-    global _ON_DIV_ZERO_MODE, _TRANSACTION_MODE
+    global _ON_DIV_ZERO_MODE, _TRANSACTION_MODE, _UNRESOLVED_CALLEE_POLICY
     _ON_DIV_ZERO_MODE = str((config or {}).get("on_div_zero", "error")).strip().lower() or "error"
     _TRANSACTION_MODE = str((config or {}).get("transaction_mode", "segment")).strip().lower() or "segment"
     if _TRANSACTION_MODE not in ("segment", "single"):
         _TRANSACTION_MODE = "segment"
+    _ucp = str((config or {}).get("unresolved_callee_policy", "abort")).strip().lower() or "abort"
+    _UNRESOLVED_CALLEE_POLICY = _ucp if _ucp in ("abort", "throw-at-runtime", "null-stub-with-marker") else "abort"
 
     if not (base_path / "pom.xml").exists():
         _write_pom_xml(base_path, config)
@@ -19257,6 +19399,54 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("            return null;")
         lines.append("        }")
         lines.append("    }")
+    if "_extractXmlFragment(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _extractXmlFragment(Object xml, Object path) {")
+        lines.append("        // #162/F1.3：Oracle extractxml(xml, path) —— 返回 path 匹配节点的 XML 片段拼接；无匹配/解析失败返回 null")
+        lines.append("        if (xml == null || path == null) return null;")
+        lines.append("        try {")
+        lines.append("            String xmlStr = String.valueOf(xml);")
+        lines.append("            String pathStr = String.valueOf(path).replaceAll(\"^/+\", \"\");")
+        lines.append("            javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();")
+        lines.append("            dbf.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", true);")
+        lines.append("            org.w3c.dom.Document doc = dbf.newDocumentBuilder()")
+        lines.append("                .parse(new org.xml.sax.InputSource(new java.io.StringReader(xmlStr)));")
+        lines.append("            javax.xml.xpath.XPath xp = javax.xml.xpath.XPathFactory.newInstance().newXPath();")
+        lines.append("            org.w3c.dom.NodeList nl = (org.w3c.dom.NodeList) xp.evaluate(\"/\" + pathStr, doc, javax.xml.xpath.XPathConstants.NODESET);")
+        lines.append("            StringBuilder sb = new StringBuilder();")
+        lines.append("            javax.xml.transform.Transformer tf = javax.xml.transform.TransformerFactory.newInstance().newTransformer();")
+        lines.append("            for (int i = 0; i < nl.getLength(); i++) {")
+        lines.append("                java.io.StringWriter sw = new java.io.StringWriter();")
+        lines.append("                tf.transform(new javax.xml.transform.dom.DOMSource(nl.item(i)), new javax.xml.transform.stream.StreamResult(sw));")
+        lines.append("                sb.append(sw.toString().trim());")
+        lines.append("            }")
+        lines.append("            return sb.length() == 0 ? null : sb.toString();")
+        lines.append("        } catch (Exception e) { return null; }")
+        lines.append("    }")
+    if "_regexpSubstr(" in all_body_text:
+        lines.append("")
+        lines.append("    private static String _regexpSubstr(Object s, Object pattern, Object start, Object occurrence, Object returnOption, Object subexpr) {")
+        lines.append("        // #162/F1.3：Oracle REGEXP_SUBSTR(str, pattern[, start[, occurrence[, return_option[, subexpr]]]])")
+        lines.append("        if (s == null || pattern == null) return null;")
+        lines.append("        try {")
+        lines.append("            String text = String.valueOf(s);")
+        lines.append("            int st = start == null ? 1 : Integer.parseInt(String.valueOf(start));")
+        lines.append("            int occ = occurrence == null ? 1 : Integer.parseInt(String.valueOf(occurrence));")
+        lines.append("            int ro = returnOption == null ? 0 : Integer.parseInt(String.valueOf(returnOption));")
+        lines.append("            int sub = subexpr == null ? 0 : Integer.parseInt(String.valueOf(subexpr));")
+        lines.append("            java.util.regex.Matcher m = java.util.regex.Pattern.compile(String.valueOf(pattern)).matcher(text);")
+        lines.append("            m.region(Math.max(0, st - 1), text.length());")
+        lines.append("            int cnt = 0;")
+        lines.append("            while (m.find()) {")
+        lines.append("                cnt++;")
+        lines.append("                if (cnt != occ) continue;")
+        lines.append("                if (ro == 1) return String.valueOf(m.start() + 1);")
+        lines.append("                if (sub > 0) { String g = m.group(sub); return g == null ? null : g; }")
+        lines.append("                return m.group();")
+        lines.append("            }")
+        lines.append("            return null;")
+        lines.append("        } catch (Exception e) { return null; }")
+        lines.append("    }")
     if "_unsupportedScalarSublink(" in all_body_text:
         lines.append("")
         lines.append("    private static <T> T _unsupportedScalarSublink(String procId) {")
@@ -19468,6 +19658,8 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         _known_func_stubs.append(("jsonbArrayLength", "Integer", [("String", "jsonb")]))
     if "this.jsonbBuildObject(" in all_body_text:
         _known_func_stubs.append(("jsonbBuildObject", "String", [("Object", "...args")]))
+    if "this._jsonAppend(" in all_body_text:
+        _known_func_stubs.append(("_jsonAppend", "String", [("String", "json"), ("String", "item")]))
     for _kfn, _kret, _kparams in _known_func_stubs:
         _ksig = ", ".join(f"{pt} {pn}" for pt, pn in _kparams)
         _already = any(f"public {_kret} {_kfn}({_ksig})" in m for m in methods)
@@ -19487,6 +19679,19 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
                 lines.append(f"        try {{")
                 lines.append(f"            return new com.fasterxml.jackson.databind.ObjectMapper().readValue(jsonb, com.fasterxml.jackson.databind.JsonNode.class).size();")
                 lines.append(f"        }} catch (Exception e) {{ return 0; }}")
+            elif _kfn == "_jsonAppend":
+                lines.append(f"        try {{")
+                lines.append(f"            com.fasterxml.jackson.databind.ObjectMapper _om = new com.fasterxml.jackson.databind.ObjectMapper();")
+                lines.append(f"            com.fasterxml.jackson.databind.node.ArrayNode _arr = _om.createArrayNode();")
+                lines.append(f"            if (json != null && !json.isEmpty() && !\"null\".equals(json)) {{")
+                lines.append(f"                com.fasterxml.jackson.databind.JsonNode _n = _om.readTree(json);")
+                lines.append(f"                if (_n != null && _n.isArray()) {{ _arr.addAll((com.fasterxml.jackson.databind.node.ArrayNode) _n); }}")
+                lines.append(f"                else if (_n != null && !_n.isNull()) {{ _arr.add(_n); }}")
+                lines.append(f"            }}")
+                lines.append(f"            if (item != null && !item.isEmpty() && !\"null\".equals(item)) {{ _arr.add(_om.readTree(item)); }}")
+                lines.append(f"            else {{ _arr.addNull(); }}")
+                lines.append(f"            return _om.writeValueAsString(_arr);")
+                lines.append(f"        }} catch (Exception e) {{ throw new RuntimeException(e); }}")
             elif _kfn == "jsonbBuildObject":
                 lines.append(f"        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();")
                 lines.append(f"        for (int i = 0; i + 1 < args.length; i += 2) {{")
@@ -19509,58 +19714,90 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
             lines.append(f"    }}")
 
     missing = _MISSING_OVERLOADS.get(pkg.package_name, [])
-    for method_name, params in missing:
+    _abort_violations = []
+    for method_name, params, _mcaller in missing:
         existing_sigs = set()
+        _same_name_arities = set()
         for m in methods:
             for mline in m.split("\n"):
                 if f"public" in mline and method_name in mline and "(" in mline:
                     existing_sigs.add(mline.strip())
+                    _pm = re.search(r'\((.*)\)\s*(?:throws[^{]*)?\{?\s*$', mline)
+                    if _pm is not None:
+                        _pc = _pm.group(1).strip()
+                        _same_name_arities.add(0 if not _pc else _pc.count(",") + 1)
         sig_str = ", ".join(f"{pt} {pn}" for pt, pn in params)
         already_exists = any(sig_str in s for s in existing_sigs)
-        if not already_exists:
-            lines.append("")
-            param_types = [pt for pt, _ in params]
-            has_bd = any("BigDecimal" in pt for pt in param_types)
-            ret = "java.math.BigDecimal" if has_bd else "Object"
-            if ret == "Object" and method_name.lower() in _ORACLE_NUMERIC_STUBS:
-                ret = "Integer"
-            # Known functions: fix return types for common SQL functions
-            if method_name == "jsonbArrayLength":
-                ret = "Integer"
-            elif method_name == "stringToArray":
-                ret = "Object"
-            elif method_name == "jsonbBuildObject":
-                ret = "String"
-                # Coerce all params to String for jsonb_build_object stub
-                sig_str = ", ".join(f"String {pn}" for _, pn in params)
-            if method_name == "pgTryAdvisoryLock" and len(params) == 1:
-                # ネイティブ pg_try_advisory_lock —— TODO stub が null を返すと
-                # fncTryAdvisoryLock が 60s フルリトライして IT タイムアウトする
-                # （#144 batch8l）。実 mapper select に繋ぐ。
-                ret = "Boolean"
-            lines.append(f"    // TODO: Auto-generated stub — parser missed this overload")
-            lines.append(f"    public {ret} {method_name}({sig_str}) {{")
-            lines.append(f"        // TODO: implement {method_name}({sig_str})")
-            if method_name == "pgTryAdvisoryLock" and len(params) == 1:
-                _pn = params[0][1]
-                lines.append(f"        return {mapper_name}.selectPgTryAdvisoryLock({_pn});")
-                if not any(e[0] == "selectPgTryAdvisoryLock"
-                           for e in getattr(pkg, '_extra_mapper_methods', [])):
-                    pkg._extra_mapper_methods.append((
-                        "selectPgTryAdvisoryLock",
-                        f"SELECT pg_try_advisory_lock(#{{{_pn}, jdbcType=BIGINT}}) AS val",
-                        "Boolean", f'@Param("{_pn}") Long {_pn}'))
-            elif ret == "Integer" or ret == "int":
-                lines.append(f"        return 0;")
-            elif ret == "Long" or ret == "long":
-                lines.append(f"        return 0L;")
-            elif ret == "java.math.BigDecimal":
-                lines.append(f"        return java.math.BigDecimal.ZERO;")
-            elif ret == "Boolean" or ret == "boolean":
-                lines.append(f"        return false;")
-            else:
-                lines.append(f"        return null;")
-            lines.append(f"    }}")
+        if already_exists:
+            continue
+        _is_pgtry_lock = method_name == "pgTryAdvisoryLock" and len(params) == 1
+        if _UNRESOLVED_CALLEE_POLICY == "abort" and not _is_pgtry_lock:
+            _abort_violations.append(
+                f"{pkg.package_name}.{method_name}({sig_str})  caller={_mcaller or '?'}")
+            continue
+        # F1.2：同包已有同名不同元数真实现 → overload-mismatch（非闭包外函数）
+        if not _is_pgtry_lock:
+            if len(params) not in _same_name_arities and _same_name_arities:
+                NULL_STUB_STATS["overload_mismatch"] += 1
+            elif _UNRESOLVED_CALLEE_POLICY == "null-stub-with-marker":
+                NULL_STUB_STATS["methods"] += 1
+        lines.append("")
+        param_types = [pt for pt, _ in params]
+        has_bd = any("BigDecimal" in pt for pt in param_types)
+        ret = "java.math.BigDecimal" if has_bd else "Object"
+        if ret == "Object" and method_name.lower() in _ORACLE_NUMERIC_STUBS:
+            ret = "Integer"
+        # Known functions: fix return types for common SQL functions
+        if method_name == "jsonbArrayLength":
+            ret = "Integer"
+        elif method_name == "stringToArray":
+            ret = "Object"
+        elif method_name == "jsonbBuildObject":
+            ret = "String"
+            # Coerce all params to String for jsonb_build_object stub
+            sig_str = ", ".join(f"String {pn}" for _, pn in params)
+        if _is_pgtry_lock:
+            # ネイティブ pg_try_advisory_lock —— TODO stub が null を返すと
+            # fncTryAdvisoryLock が 60s フルリトライして IT タイムアウトする
+            # （#144 batch8l）。実 mapper select に繋ぐ。
+            ret = "Boolean"
+        _stub_marker = ("unresolved-callee throw-stub"
+                        if _UNRESOLVED_CALLEE_POLICY == "throw-at-runtime"
+                        else "unresolved-callee null-stub")
+        lines.append(f"    // {_stub_marker} — callee overload unresolved"
+                     + (" [NULL-STUB]" if _UNRESOLVED_CALLEE_POLICY == "null-stub-with-marker" else ""))
+        lines.append(f"    public {ret} {method_name}({sig_str}) {{")
+        lines.append(f"        // TODO: implement {method_name}({sig_str}) — {_mcaller or 'caller=?'}")
+        if _is_pgtry_lock:
+            _pn = params[0][1]
+            lines.append(f"        return {mapper_name}.selectPgTryAdvisoryLock({_pn});")
+            if not any(e[0] == "selectPgTryAdvisoryLock"
+                       for e in getattr(pkg, '_extra_mapper_methods', [])):
+                pkg._extra_mapper_methods.append((
+                    "selectPgTryAdvisoryLock",
+                    f"SELECT pg_try_advisory_lock(#{{{_pn}, jdbcType=BIGINT}}) AS val",
+                    "Boolean", f'@Param("{_pn}") Long {_pn}'))
+        elif _UNRESOLVED_CALLEE_POLICY == "throw-at-runtime":
+            NULL_STUB_STATS["throw_stubs"] += 1
+            lines.append("        throw new UnsupportedOperationException("
+                         f"\"unresolved callee {pkg.package_name}.{method_name}({sig_str})"
+                         f" — caller={_mcaller or '?'}\");")
+        elif ret == "Integer" or ret == "int":
+            lines.append(f"        return 0;")
+        elif ret == "Long" or ret == "long":
+            lines.append(f"        return 0L;")
+        elif ret == "java.math.BigDecimal":
+            lines.append(f"        return java.math.BigDecimal.ZERO;")
+        elif ret == "Boolean" or ret == "boolean":
+            lines.append(f"        return false;")
+        else:
+            lines.append(f"        return null;")
+        lines.append(f"    }}")
+    if _abort_violations:
+        raise RuntimeError(
+            "unresolved_callee_policy=abort: 以下未解析 callee 不允许产出桩，"
+            "请改用 throw-at-runtime / null-stub-with-marker 或补实现：\n  "
+            + "\n  ".join(_abort_violations))
 
     # #144 batch6c: _build_service_method 的 post-pass（exception-handler 重渲染、
     # promoted-carrier .get() 重写等）在 all_body_text 快照之后才向方法体注入
@@ -19762,6 +19999,78 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        Integer _c = _sqlNumCmp(a, b);")
         lines.append("        return _c == null ? null : _c != 0;")
         lines.append("    }")
+
+    # ── #162 r4b/F2：branch_reachability 自检 ──────────────────────────
+    # 桩/未解析调用出现在恒真/恒假比较上下文（compareTo/_sqlStr*/==/!=…）
+    # → 转换期告警入报告。F2 三站点（fncGetSplitDate 族）必须被抓到。
+    _stub_java_names = {m for m, _p, _c in _MISSING_OVERLOADS.get(pkg.package_name, [])}
+    if _stub_java_names:
+        _stub_alt = "|".join(re.escape(n) for n in sorted(_stub_java_names))
+        _stub_call_re = re.compile(rf'\bthis\.(?:{_stub_alt})\(')
+        _cmp_re = re.compile(r'compareTo|_sqlStr|_sqlNum|_sqlEq|_sqlNe|==|!=|<=|>=|\.equals\(')
+        for _mi, _mtext in enumerate(methods):
+            _mlines = _mtext.split("\n")
+            _jm = None
+            for _ml in _mlines:
+                _sm = re.match(r'\s*public\s+[\w<>\[\],. ]+?\s+(\w+)\s*\(', _ml)
+                if _sm:
+                    _jm = _sm.group(1)
+                    break
+            for _li, _ll in enumerate(_mlines):
+                if _stub_call_re.search(_ll) and _cmp_re.search(_ll):
+                    BRANCH_REACHABILITY.append(
+                        (class_name, _jm or f"method#{_mi}", _li + 1, _ll.strip()[:160]))
+
+    # ── #162 r4b/F3：事务边界自检 ─────────────────────────────────────
+    # 1) REQUIRES_NEW（is_autonomous）方法的 this. 自调用绕过 Spring 代理
+    #    → 改写为 _self().method()（@Lazy 自代理字段；单测直构回退 this）。
+    _autonomous_names = sorted({
+        java_method_name(p.proc_name) for p in pkg.procedures
+        if getattr(p, "is_autonomous", False)})
+    _self_fixed = 0
+    if _autonomous_names:
+        _alt = "|".join(re.escape(n) for n in _autonomous_names)
+        _self_call_re = re.compile(rf'\bthis\.(?:{_alt})\(')
+        _new_methods = []
+        for _m in methods:
+            _m2 = _self_call_re.sub(lambda mm: "_self()." + mm.group(0)[5:], _m)
+            _self_fixed += len(_self_call_re.findall(_m))
+            _new_methods.append(_m2)
+        methods = _new_methods
+        if _self_fixed:
+            TXN_SELFINVOKE_STATS["fixed"] += _self_fixed
+            lines.append("")
+            lines.append("    // #162/F3：REQUIRES_NEW 自调用经 Spring 代理才生效")
+            lines.append("    @org.springframework.context.annotation.Lazy")
+            lines.append("    @org.springframework.beans.factory.annotation.Autowired")
+            lines.append(f"    private volatile {class_name} _selfProxy;")
+            lines.append("")
+            lines.append(f"    private {class_name} _self() {{")
+            lines.append("        // 单测直构（_selfProxy==null）回退 this，行为与此前一致")
+            lines.append("        return _selfProxy != null ? _selfProxy : this;")
+            lines.append("    }")
+    # 2) 含 COMMIT/ROLLBACK 标记的公共方法必须有事务边界：
+    #    segment 分段脚手架（transactionManager.getTransaction）或
+    #    方法级 @Transactional 均算；缺边界的补 @Transactional。
+    _txn_marker_re = re.compile(r'// COMMIT|// ROLLBACK|__TXN_|TRANSACTION_BOUNDARY|'
+                                r'setRollbackOnly|transactionManager\.(commit|rollback)\(')
+    _new_methods = []
+    for _m in methods:
+        _mlines = _m.split("\n")
+        _sig_idx = next((i for i, l in enumerate(_mlines)
+                         if re.match(r'\s*public\s', l)), None)
+        if _sig_idx is None:
+            _new_methods.append(_m)
+            continue
+        _has_marker = any(_txn_marker_re.search(l) for l in _mlines[_sig_idx:])
+        _has_boundary = (any("@Transactional" in l for l in _mlines[max(0, _sig_idx - 6):_sig_idx + 1])
+                         or "transactionManager.getTransaction(" in _m)
+        if _has_marker and not _has_boundary:
+            TXN_SELFINVOKE_STATS["without_boundary"] += 1
+            _mlines.insert(_sig_idx, "    @Transactional  // #162/F3：补事务边界（含 COMMIT/ROLLBACK 标记）")
+            _m = "\n".join(_mlines)
+        _new_methods.append(_m)
+    methods = _new_methods
 
     for i, method in enumerate(methods):
         if i > 0:
@@ -21386,6 +21695,7 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
     # NULL 保真 lint：仍残留的 `String.valueOf(mapper…)`（检测漏网）→ 转换报错。
     for _nl in body_lines:
         _lint_null_passthrough(_nl, proc)
+        _lint_typed_valueof(_nl, proc)
 
     # Strip REFCURSOR OUT args from mapper calls (removed from method params)
     refcursor_out_java_names = {p.java_name for p in proc.parameters if p.is_out and p.is_refcursor}
@@ -22993,6 +23303,33 @@ def _build_error_branch_test(proc: ProcedureInfo, mapper_name: str,
     return "\n".join(lines)
 
 
+def _proc_hits_unresolved_stub(proc) -> bool:
+    """#162/F1：方法体在**必经路径**上调用了本包 missing-overload 桩 ——
+    throw-at-runtime 下必抛 UnsupportedOperationException，mock/IT 成功
+    路径测试无法执行，需 @Disabled（与 _unresolvedCond 同一判定语义）。
+
+    仅统计顶层 eager 调用（缩进 == 方法体最小缩进）：顶层语句与
+    顶层 if/while/for 条件头的实参每次执行都会求值。嵌套块内（外层
+    if/循环体）的桩调用可能不被 fixture 数据触达，不禁用，
+    避免无谓损失 oracle。"""
+    missing = _MISSING_OVERLOADS.get(getattr(proc, "package", "") or "")
+    if not missing:
+        return False
+    names = "|".join(re.escape(_m) for _m, _p, _c in missing)
+    call_re = re.compile(rf'\bthis\.(?:{names})\(')
+    code_lines = [l for l in proc.java_logic_lines
+                  if l.strip() and not l.strip().startswith("//")]
+    if not code_lines:
+        return False
+    min_indent = min(len(l) - len(l.lstrip()) for l in code_lines)
+    for line in code_lines:
+        if not call_re.search(line):
+            continue
+        if len(line) - len(line.lstrip()) <= min_indent:
+            return True
+    return False
+
+
 def _mock_disabled_annotation(proc: ProcedureInfo) -> Optional[str]:
     """成功路径 mock/IT 共用的 @Disabled 判定（issue145-sem-031c E 起
     异常分支探针复用同一判定，避免 while/递归/unresolved 探针挂死）。"""
@@ -23012,6 +23349,8 @@ def _mock_disabled_annotation(proc: ProcedureInfo) -> Optional[str]:
     if "_unsupportedScalarSublink(" in " ".join(proc.java_logic_lines):
         return "auto-generated mock hits unsupported ScalarSublink predicate"
     if "_unresolvedCond(" in " ".join(proc.java_logic_lines):
+        return "auto-generated mock hits unresolved-callee stub"
+    if _proc_hits_unresolved_stub(proc):
         return "auto-generated mock hits unresolved-callee stub"
     return None
 
@@ -26081,6 +26420,7 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
     )
     has_unresolved_cond = any(
         "_unresolvedCond(" in " ".join(proc.java_logic_lines)
+        or _proc_hits_unresolved_stub(proc)
         for proc in pkg.procedures
     )
     if has_stubs or has_recursive or has_dynamic_sql or has_itest_while or has_gaussdb_only_sql or has_unresolved_cond:
@@ -26338,7 +26678,7 @@ def _itest_write_class(base_path: Path, pkg: PackageInfo, itest_cfg: dict, schem
         elif has_gaussdb_only_sql:
             lines.append("    @Disabled(\"auto-generated itest skipped — SQL uses GaussDB-only extensions (dblink, pg_sleep, etc.)\")")
             _itest_disabled = True
-        elif "_unresolvedCond(" in " ".join(proc.java_logic_lines):
+        elif "_unresolvedCond(" in " ".join(proc.java_logic_lines) or _proc_hits_unresolved_stub(proc):
             lines.append("    @Disabled(\"auto-generated itest hits unresolved-callee stub\")")
             _itest_disabled = True
         if has_dynamic_sql and not _itest_disabled:
@@ -27134,6 +27474,93 @@ def _render_report_markdown(report: ConversionReport) -> str:
             lines.append(f"| `{proc_id}` | {src} | {reason} |")
     lines.append("")
 
+    # ── #162 r4b/F1：未解析 callee（null-stub 族）─────────────────────
+    lines.append("## 🧩 未解析 callee（unresolved_callee）")
+    lines.append("")
+    lines.append(f"`unresolved_callee_policy: {_UNRESOLVED_CALLEE_POLICY}`。"
+                 "XMLType/LOB 成员调用（getclobval/getstringval/extractxml/"
+                 "regexp_substr/emptyclob 等）与集合类型构造器"
+                 "（numtabletype()/arrytype() 等）已映射为 Java 等价表达式"
+                 "（`_extractXmlFragment`/`_regexpSubstr` helper 或恒等/空集合），"
+                 "不再计入桩。")
+    lines.append("")
+    lines.append(f"- null_stub_methods: **{NULL_STUB_STATS['methods']}**"
+                 "（null-stub-with-marker 策略下的 return-null 桩声明）")
+    lines.append(f"- throw_stubs: **{NULL_STUB_STATS['throw_stubs']}**"
+                 "（throw-at-runtime 策略下的 UnsupportedOperationException 桩）")
+    lines.append(f"- null_stub_call_sites: **{NULL_STUB_STATS['call_sites']}**"
+                 "（missing-overload 注册调用点总数）")
+    lines.append(f"- overload_mismatch: **{NULL_STUB_STATS['overload_mismatch']}**"
+                 "（同包已有同名不同元数真实现的重载错配）")
+    if _MISSING_OVERLOAD_CALLSITES:
+        lines.append("")
+        lines.append("| 包 | 调用点数 |")
+        lines.append("|----|---------|")
+        for _pk, _cn in sorted(_MISSING_OVERLOAD_CALLSITES.items()):
+            lines.append(f"| `{_pk}` | {_cn} |")
+    lines.append("")
+
+    # ── #162 r4b/F2：branch_reachability ──────────────────────────────
+    lines.append("## 🌿 分支可达性（branch_reachability）")
+    lines.append("")
+    lines.append("桩/未解析调用出现在恒真/恒假比较上下文"
+                 "（`compareTo`/`_sqlStr*`/`==`/`!=` 等）的站点 —— "
+                 "桩返回 null/抛错会使分支语义偏离源程序，需人工复核：")
+    lines.append("")
+    if BRANCH_REACHABILITY:
+        lines.append(f"共 **{len(BRANCH_REACHABILITY)}** 处：")
+        lines.append("")
+        lines.append("| 服务类 | 方法 | 行 | 代码 |")
+        lines.append("|--------|------|----|------|")
+        for _svc, _jm, _ln, _snip in BRANCH_REACHABILITY[:200]:
+            lines.append(f"| `{_svc}` | `{_jm}` | {_ln} | `{_snip}` |")
+        if len(BRANCH_REACHABILITY) > 200:
+            lines.append(f"| … | … | … | 另有 {len(BRANCH_REACHABILITY) - 200} 处从略 |")
+    else:
+        lines.append("无（✅）")
+    lines.append("")
+
+    # ── #162 r4b/F3：tx_boundary 分级 ─────────────────────────────────
+    lines.append("## 🔐 tx_boundary（事务边界自检）")
+    lines.append("")
+    lines.append(f"- self_invocation_fixed: **{TXN_SELFINVOKE_STATS['fixed']}**"
+                 "（REQUIRES_NEW 方法经 `this.` 自调用 → `_self()` 代理改写）")
+    lines.append(f"- self_invocation_flagged: **{TXN_SELFINVOKE_STATS['flagged']}**"
+                 "（无法改写、删除注解并标记的自调用）")
+    lines.append(f"- methods_without_boundary: **{TXN_SELFINVOKE_STATS['without_boundary']}**"
+                 "（含 COMMIT/ROLLBACK 标记但无事务边界的公共方法 —— 已补 "
+                 "`@Transactional`，残留 0）")
+    lines.append("")
+
+    # ── #162 r4b/F4：字面量类型校验 ───────────────────────────────────
+    if LITERAL_TYPE_VIOLATIONS:
+        lines.append("## 🔢 literal_type_violations（字符串常量→数值域）")
+        lines.append("")
+        lines.append("以下站点源程序将字符串常量赋给数值 OUT/变量 —— "
+                     "已改写为 `_toLong(...)`（null 透传 + 非数字抛 "
+                     "BusinessException，对齐 DB 隐式转换失败语义）：")
+        lines.append("")
+        lines.append("| 过程 | 源文件 | 详情 |")
+        lines.append("|------|--------|------|")
+        for _pid, _src, _det in LITERAL_TYPE_VIOLATIONS[:100]:
+            lines.append(f"| `{_pid}` | {_src} | {_det} |")
+        lines.append("")
+
+    # ── #162 r4b/F5：VariableSet/Reset ────────────────────────────────
+    if VARIABLE_SET_STATS["set"] or VARIABLE_SET_STATS["reset"]:
+        lines.append("## 🔧 session_variable_set（VariableSet/Reset）")
+        lines.append("")
+        lines.append(f"- VariableSet: **{VARIABLE_SET_STATS['set']}** 处"
+                     "（`SET <guc> = <val>` 会话级设置）")
+        lines.append(f"- VariableReset: **{VARIABLE_SET_STATS['reset']}** 处"
+                     "（`RESET <guc>`）")
+        lines.append("")
+        lines.append("均为会话级 GUC 配置（如 `set xmloption`），Java 侧无等价物 —— "
+                     "已在代码中以 `[SESSION-VARIABLESET/VARIABLERESET: …]` 显式标记"
+                     "（语句计数含随后被死代码消除/过程排除的站点，"
+                     "生成代码中的标记数可能略少），未静默丢弃。")
+        lines.append("")
+
     # ── #154 r3-B：除法 helper 语义披露 ──
     if DIV_HELPER_PROCS:
         lines.append("---")
@@ -27606,6 +28033,14 @@ def _run_mcp_server():
         TXN_BOUNDARY_STATS["unsegmented"] = 0
         TXN_UNSEGMENTED.clear()
         DIV_HELPER_PROCS.clear()
+        NULL_STUB_STATS.update({"methods": 0, "call_sites": 0,
+                                "overload_mismatch": 0, "throw_stubs": 0})
+        _MISSING_OVERLOAD_CALLSITES.clear()
+        _MISSING_OVERLOADS.clear()
+        BRANCH_REACHABILITY.clear()
+        TXN_SELFINVOKE_STATS.update({"fixed": 0, "flagged": 0, "without_boundary": 0})
+        LITERAL_TYPE_VIOLATIONS.clear()
+        VARIABLE_SET_STATS.update({"set": 0, "reset": 0})
         for _glk in TEST_GREENLIGHT.values():
             _glk.update({"verified": 0, "unverified_disabled": 0,
                          "asserted": 0, "not_asserted": 0, "not_asserted_items": [],
@@ -27973,9 +28408,11 @@ def main():
         # #161/#159：transaction_mode 在 analyze 阶段（COMMIT/Rollback 语句
         # 发射标记）即被读取，必须在 Phase 2 分析前落定，不能等到
         # generate_project。
-        global _TRANSACTION_MODE
+        global _TRANSACTION_MODE, _UNRESOLVED_CALLEE_POLICY
         _tm = str(config.get("transaction_mode", "segment")).strip().lower() or "segment"
         _TRANSACTION_MODE = _tm if _tm in ("segment", "single") else "segment"
+        _ucp = str(config.get("unresolved_callee_policy", "abort")).strip().lower() or "abort"
+        _UNRESOLVED_CALLEE_POLICY = _ucp if _ucp in ("abort", "throw-at-runtime", "null-stub-with-marker") else "abort"
         output_dir = config.get('output_dir', './dest')
         sql_files, config_ddl_files = _resolve_config_file_sets(config)
         if config.get('base_package'):
@@ -28418,6 +28855,14 @@ def main():
     TXN_BOUNDARY_STATS["unsegmented"] = 0
     TXN_UNSEGMENTED.clear()
     DIV_HELPER_PROCS.clear()
+    NULL_STUB_STATS.update({"methods": 0, "call_sites": 0,
+                            "overload_mismatch": 0, "throw_stubs": 0})
+    _MISSING_OVERLOAD_CALLSITES.clear()
+    _MISSING_OVERLOADS.clear()
+    BRANCH_REACHABILITY.clear()
+    TXN_SELFINVOKE_STATS.update({"fixed": 0, "flagged": 0, "without_boundary": 0})
+    LITERAL_TYPE_VIOLATIONS.clear()
+    VARIABLE_SET_STATS.update({"set": 0, "reset": 0})
     for _glk in TEST_GREENLIGHT.values():
         _glk.update({"verified": 0, "unverified_disabled": 0,
                      "asserted": 0, "not_asserted": 0, "not_asserted_items": [],

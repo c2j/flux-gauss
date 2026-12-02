@@ -84,6 +84,16 @@ def _reset_global_state():
     fg._TABLE_DDL_SOURCE.clear()
     fg._SQL_FILE_CACHE.clear()
 
+    # #162 r4b：F1–F5 新增模块级状态
+    fg.NULL_STUB_STATS.update({"methods": 0, "call_sites": 0,
+                               "overload_mismatch": 0, "throw_stubs": 0})
+    fg._MISSING_OVERLOAD_CALLSITES.clear()
+    fg.BRANCH_REACHABILITY.clear()
+    fg.TXN_SELFINVOKE_STATS.update({"fixed": 0, "flagged": 0, "without_boundary": 0})
+    fg.LITERAL_TYPE_VIOLATIONS.clear()
+    fg.VARIABLE_SET_STATS.update({"set": 0, "reset": 0})
+    fg._UNRESOLVED_CALLEE_POLICY = "abort"
+
     # TYPE_OVERRIDES is a config dict — save/restore
     original_overrides = dict(fg.TYPE_OVERRIDES)
     yield
