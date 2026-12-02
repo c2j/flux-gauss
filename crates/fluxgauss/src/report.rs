@@ -17,8 +17,14 @@ pub struct SeverityItem {
 }
 
 /// The kinds rendered under the graded severity section (#149).
-pub const SEVERITY_KINDS: [&str; 5] =
-    ["unresolved_call", "silent_stub", "unreachable_branch", "it_assertion_missing", "fixture_schema_drift"];
+pub const SEVERITY_KINDS: [&str; 6] = [
+    "unresolved_call",
+    "silent_stub",
+    "unreachable_branch",
+    "it_assertion_missing",
+    "fixture_schema_drift",
+    "dynamic_table_name",
+];
 
 #[derive(Debug, Clone)]
 pub struct ConversionReport {
@@ -45,6 +51,24 @@ pub struct ConversionReport {
     /// Issue #149: structured severity list (graded, each with seed/caller/
     /// callee/file/line)
     pub severity_items: Vec<SeverityItem>,
+    /// Issue #153 r3-A: effective-oracle scan of generated unit/IT tests
+    /// (set post-`build_report`; None when generation produced no tests).
+    pub test_oracle: Option<crate::test_oracle::TestOracleScan>,
+    /// Issue #153 r3-B: per-seed IT enabled/disabled status rows.
+    pub itest_seed_status: Vec<ItestSeedStatus>,
+}
+
+/// Issue #153 r3-B: one `procedure_filter` target's IT gate status.
+#[derive(Debug, Clone)]
+pub struct ItestSeedStatus {
+    pub seed: String,
+    pub proc: String,
+    /// matched generated IT method names (empty = no IT emitted)
+    pub methods: Vec<String>,
+    pub enabled: usize,
+    pub disabled: usize,
+    /// "method → reason → unblock" detail rows for gated/disabled methods
+    pub gate_details: Vec<String>,
 }
 
 impl Default for ConversionReport {
@@ -74,6 +98,8 @@ impl ConversionReport {
             excluded_procedures: Vec::new(),
             unmatched_filter: Vec::new(),
             severity_items: Vec::new(),
+            test_oracle: None,
+            itest_seed_status: Vec::new(),
         }
     }
 
@@ -99,6 +125,7 @@ impl ConversionReport {
                 "fixture_schema_drift" => {
                     "### FIXTURE_SCHEMA_DRIFT（remote fixture/表结构漂移 — 运行时 assumeTrue 中止，计入 not-asserted）"
                 }
+                "dynamic_table_name" => "### dynamic_table_name（动态表名/片段 ${} — 绑定可运行 / 未绑定已 stub）",
                 _ => "### IT ASSERTION MISSING（集成测试缺有效断言）",
             };
             lines.push(title.to_string());
@@ -159,6 +186,7 @@ impl ConversionReport {
                         "silent_stub" => "⚠️ 分级: silent stub",
                         "unreachable_branch" => "⚠️ 分级: unreachable branch",
                         "fixture_schema_drift" => "⚠️ 分级: FIXTURE_SCHEMA_DRIFT",
+                        "dynamic_table_name" => "⚠️ 分级: dynamic_table_name",
                         _ => "⚠️ 分级: IT ASSERTION MISSING",
                     };
                     lines.push(format!("| {} | {} |", label, n));
@@ -265,6 +293,7 @@ impl ConversionReport {
         }
 
         lines.extend(self.severity_markdown());
+        lines.extend(self.oracle_markdown());
 
         if !self.warnings.is_empty() {
             lines.push("---".into());
@@ -288,6 +317,116 @@ impl ConversionReport {
         }
 
         lines.join("\n")
+    }
+
+    /// Issue #153 r3-A/B: effective-oracle metrics, skipped distribution,
+    /// and per-seed IT gate status.
+    fn oracle_markdown(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let Some(oracle) = &self.test_oracle else {
+            return lines;
+        };
+        lines.push("---".into());
+        lines.push(String::new());
+        lines.push("## 🧪 测试有效性（effective oracle / skipped 分布 / IT 门控，#153 r3）".into());
+        lines.push(String::new());
+        lines.push("effective oracle = enabled 方法中含 ≥1 条未门控（非 assumeTrue 后件、非 @Disabled）断言的方法数 / 断言数；`verify(..., atLeast(0))` 视为恒真不计。".into());
+        lines.push(String::new());
+        lines.push("| 类别 | enabled 方法 | 有未门控断言的方法 | 未门控断言 | 门控断言 | 恒真 verify |".into());
+        lines.push("|---|---|---|---|---|---|".into());
+        for (label, s) in [("unit", &oracle.unit), ("itest", &oracle.itest)] {
+            lines.push(format!(
+                "| {} | {} | {} ({:.0}%) | {} | {} | {} |",
+                label,
+                s.enabled_methods,
+                s.methods_with_unguarded,
+                if s.enabled_methods > 0 {
+                    100.0 * s.methods_with_unguarded as f64 / s.enabled_methods as f64
+                } else {
+                    0.0
+                },
+                s.unguarded_asserts,
+                s.gated_asserts,
+                s.vacuous_verifies,
+            ));
+        }
+        lines.push(String::new());
+
+        // Skipped distribution (static, from generated sources).
+        let mut buckets: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let mut gated_methods = 0usize;
+        let mut gated_sites = 0usize;
+        for m in &oracle.methods {
+            if let Some(r) = &m.disabled_reason {
+                *buckets.entry(crate::test_oracle::disabled_bucket(r)).or_default() += 1;
+            } else if m.is_itest && m.gating_assumes > 0 {
+                gated_methods += 1;
+                gated_sites += m.gating_assumes;
+            }
+        }
+        lines.push("### skipped 分布（静态口径）".into());
+        lines.push(String::new());
+        lines.push("| 类别 | 方法数 |".into());
+        lines.push("|---|---|".into());
+        lines.push(format!(
+            "| assumption-abort（assumeTrue 门控方法 / 门控点） | {} / {} |",
+            gated_methods, gated_sites
+        ));
+        for (k, label) in [
+            ("disabled_fail_closed", "@Disabled fail-closed（无有效断言/动态SQL/converter stub）"),
+            ("disabled_unresolved_stub", "@Disabled unresolved stub 传染"),
+            ("disabled_while_loop", "@Disabled while 不可终止"),
+            ("disabled_other", "@Disabled 其他"),
+        ] {
+            lines.push(format!("| {} | {} |", label, buckets.get(k).copied().unwrap_or(0)));
+        }
+        lines.push(String::new());
+
+        // Per-seed IT status (#153 r3-B).
+        if !self.itest_seed_status.is_empty() {
+            lines.push("### 每 seed IT 状态（procedure_filter 目标）".into());
+            lines.push(String::new());
+            lines.push("| seed | proc | IT 方法 | enabled | disabled | 门控明细 |".into());
+            lines.push("|---|---|---|---|---|---|".into());
+            for s in &self.itest_seed_status {
+                lines.push(format!(
+                    "| `{}` | `{}` | {} | {} | {} | {} |",
+                    s.seed,
+                    s.proc,
+                    if s.methods.is_empty() { "—".into() } else { s.methods.join(", ") },
+                    s.enabled,
+                    s.disabled,
+                    if s.gate_details.is_empty() { "—".into() } else { s.gate_details.join("<br>") },
+                ));
+            }
+            lines.push(String::new());
+        }
+
+        // 逐条门控清单：disabled 或含门控断言的 itest 方法 → 原因 → 解除条件。
+        let gated: Vec<&crate::test_oracle::TestMethodGate> = oracle
+            .methods
+            .iter()
+            .filter(|m| m.is_itest && (m.disabled_reason.is_some() || m.gating_assumes > 0 || m.gated_asserts > 0))
+            .collect();
+        if !gated.is_empty() {
+            lines.push("### IT 门控明细（方法 → 原因 → 解除条件）".into());
+            lines.push(String::new());
+            lines.push("| 类 | 方法 | 状态 | 原因 | 解除条件 |".into());
+            lines.push("|---|---|---|---|---|".into());
+            for m in gated {
+                let (status, reason) = match &m.disabled_reason {
+                    Some(r) => ("@Disabled".to_string(), r.clone()),
+                    None if m.gating_assumes > 0 => {
+                        ("assumption-gated".to_string(), format!("{} 处 assumeTrue 门控断言", m.gating_assumes))
+                    }
+                    None => ("enabled".to_string(), format!("{} 处断言在 assumeTrue 之后", m.gated_asserts)),
+                };
+                let unblock = m.disabled_reason.as_deref().map(crate::test_oracle::unblock_condition).unwrap_or("—");
+                lines.push(format!("| `{}` | `{}` | {} | {} | {} |", m.class_name, m.method, status, reason, unblock));
+            }
+            lines.push(String::new());
+        }
+        lines
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -375,6 +514,8 @@ pub fn build_report(
         excluded_procedures,
         unmatched_filter: Vec::new(),
         severity_items,
+        test_oracle: None,
+        itest_seed_status: Vec::new(),
     }
 }
 

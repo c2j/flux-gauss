@@ -37,6 +37,28 @@ static RETURNING_INTO_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLoc
 static DOLLAR_PARAM_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 static PG_CAST_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 
+thread_local! {
+    /// Issue #153 r3: `Regex::new` (dense-DFA construction for
+    /// name-derived patterns) dominated generate-phase CPU when repeated
+    /// per param/var/DML — the 16-seed corpus spent >40min inside
+    /// `convert_params_to_mybatis`. Cache compiled patterns per thread;
+    /// `Regex` clone is an Arc bump so call sites stay unchanged.
+    static REGEX_CACHE: std::cell::RefCell<std::collections::HashMap<String, regex::Regex>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn cached_regex(pattern: &str) -> regex::Regex {
+    REGEX_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(r) = c.get(pattern) {
+            return r.clone();
+        }
+        let r = regex::Regex::new(pattern).expect("invalid regex pattern");
+        c.insert(pattern.to_string(), r.clone());
+        r
+    })
+}
+
 /// Issue #144 batch2a：把字符串字面量/注释/引号标识符替换为 `\x00<idx>\x00`
 /// 哨兵。参数名替换用 `\b` 词边界正则，`'S'` 字面量里的 S 会被误换成
 /// `#{s}`（SQL 损坏 + 幽灵 mapper 参数）。返回 (masked_sql, spans)；
@@ -132,9 +154,9 @@ pub(crate) fn restore_sql_literals(sql: &str, spans: &[String]) -> String {
 /// second time (review #129 perf note).
 pub fn mapper_param_mismatches(pkg: &PackageInfo, stmts: &[(String, String)]) -> Vec<String> {
     let mut warnings = Vec::new();
-    let placeholder_re = regex::Regex::new(r"[#\$]\{\s*([A-Za-z_]\w*)").unwrap();
-    let param_re = regex::Regex::new(r#"@Param\("([^"]+)"\)"#).unwrap();
-    let item_re = regex::Regex::new(r#"\bitem="([A-Za-z_]\w*)""#).unwrap();
+    let placeholder_re = cached_regex(r"[#\$]\{\s*([A-Za-z_]\w*)");
+    let param_re = cached_regex(r#"@Param\("([^"]+)"\)"#);
+    let item_re = cached_regex(r#"\bitem="([A-Za-z_]\w*)""#);
     let class_name = format!("{}Mapper", package_to_classname(&pkg.package_name));
     let stmt_by_id: std::collections::HashMap<&str, &str> =
         stmts.iter().map(|(id, xml)| (id.as_str(), xml.as_str())).collect();
@@ -217,8 +239,8 @@ pub fn write_mapper_interface(
     // De-duplicate methods with identical normalized signatures
     let mut sig_map: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut deduped = Vec::new();
-    let re_p = regex::Regex::new(r#"@Param\("[^"]*"\)\s*"#).unwrap();
-    let re_t = regex::Regex::new(r"\b([\w.]+(?:<[^>]+>)?)\s+(\w+)([,)])").unwrap();
+    let re_p = cached_regex(r#"@Param\("[^"]*"\)\s*"#);
+    let re_t = cached_regex(r"\b([\w.]+(?:<[^>]+>)?)\s+(\w+)([,)])");
     for m in methods {
         let mut norm = re_p.replace_all(&m, "").to_string();
         if let Some(last) = norm.lines().rfind(|l| !l.trim().starts_with("//")) {
@@ -438,7 +460,7 @@ pub(crate) fn promote_out_params_to_mapper(
         if !p.is_out() {
             continue;
         }
-        let re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&p.name))).unwrap();
+        let re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(&p.name)));
         if re.is_match(sql_text) {
             let jn = snake_to_camel(&p.name);
             let already = extra_params.iter().any(|(name, _)| name == &jn);
@@ -524,7 +546,7 @@ pub(crate) fn extract_local_var_refs(
     // （'S' 字面量曾让游标记录 s 被误加为幽灵 mapper 参数）。
     let (masked_sql, _spans) = mask_sql_literals(sql_text);
     let mut result = Vec::new();
-    let re = IDENTIFIER_RE.get_or_init(|| regex::Regex::new(r"\b([a-zA-Z_]\w*)\b").unwrap());
+    let re = IDENTIFIER_RE.get_or_init(|| cached_regex(r"\b([a-zA-Z_]\w*)\b"));
     for caps in re.captures_iter(&masked_sql) {
         let word = caps.get(1).unwrap().as_str();
         let lower = word.to_lowercase();
@@ -610,7 +632,7 @@ pub(crate) fn extract_package_var_refs(
     existing_params: &std::collections::HashSet<String>,
 ) -> Vec<(String, String)> {
     let mut result = Vec::new();
-    let re = IDENTIFIER_RE.get_or_init(|| regex::Regex::new(r"\b([a-zA-Z_]\w*)\b").unwrap());
+    let re = IDENTIFIER_RE.get_or_init(|| cached_regex(r"\b([a-zA-Z_]\w*)\b"));
     for caps in re.captures_iter(sql_text) {
         let word = caps.get(1).unwrap().as_str();
         let lower = word.to_lowercase();
@@ -690,21 +712,40 @@ pub(crate) fn extract_package_var_refs(
 
 // ── Mapper XML ──
 
-/// Returns `(class_name, emitted_statements)` where `emitted_statements` is
-/// the deduplicated `(method_id, statement_xml)` list actually written to the
-/// XML — callers (e.g. `mapper_param_mismatches`) reuse it instead of
-/// rebuilding every statement (review #129 perf note).
+/// `(class_name, emitted_statements, dyn_table_items)` — see
+/// `write_mapper_xml`.
+pub type MapperXmlOutput = (String, Vec<(String, String)>, Vec<DynTablePlaceholder>);
+
+/// Returns `(class_name, emitted_statements, dyn_table_items)` where
+/// `emitted_statements` is the deduplicated `(method_id, statement_xml)`
+/// list actually written to the XML — callers (e.g.
+/// `mapper_param_mismatches`) reuse it instead of rebuilding every
+/// statement (review #129 perf note). `dyn_table_items` records every
+/// `${name}` table-name/fragment placeholder audited by the #153 r3-C
+/// bound-vs-stub policy.
 pub fn write_mapper_xml(
     base_path: &Path,
     pkg: &PackageInfo,
     base_package: &str,
     encoding: &'static Encoding,
-) -> std::io::Result<(String, Vec<(String, String)>)> {
+) -> std::io::Result<MapperXmlOutput> {
     let mapper_dir = base_path.join("src/main/resources/mapper");
     let class_name = format!("{}Mapper", package_to_classname(&pkg.package_name));
     let namespace = format!("{}.mapper.{}", base_package, class_name);
 
+    // Issue #153 r3-C: the bound/stub decision needs the generated Service
+    // source (written earlier in the same pipeline pass) to tell whether a
+    // `${var}` actually receives a non-null assignment before the mapper
+    // call. A missing/unreadable service file degrades to "unbound".
+    let service_path = base_path.join(format!(
+        "src/main/java/{}/service/{}Service.java",
+        base_package.replace('.', "/"),
+        package_to_classname(&pkg.package_name)
+    ));
+    let service_src = std::fs::read_to_string(&service_path).unwrap_or_default();
+
     let mut statements: Vec<(String, String)> = Vec::new();
+    let mut dyn_items: Vec<DynTablePlaceholder> = Vec::new();
     let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for proc in &pkg.procedures {
         for dml in &proc.dml_statements {
@@ -712,7 +753,15 @@ pub fn write_mapper_xml(
             if seen_ids.contains(&id_attr) {
                 continue;
             }
-            let stmt_xml = build_mapper_statement(proc, dml, &pkg.package_vars);
+            let mut stmt_xml = build_mapper_statement(proc, dml, &pkg.package_vars);
+            dyn_items.extend(apply_dyn_table_policy(
+                &mut stmt_xml,
+                proc,
+                dml,
+                &pkg.package_vars,
+                &service_src,
+                &pkg.package_name,
+            ));
             statements.push((dml.method_id.clone(), stmt_xml));
             seen_ids.insert(id_attr);
         }
@@ -750,7 +799,145 @@ pub fn write_mapper_xml(
     std::fs::create_dir_all(&mapper_dir)?;
     let file_path = mapper_dir.join(format!("{}.xml", class_name));
     w.write_to_file(&file_path, encoding)?;
-    Ok((class_name, emitted))
+    Ok((class_name, emitted, dyn_items))
+}
+
+/// Issue #153 r3-C: audit record for one `${name}` table-name/fragment
+/// placeholder found in an emitted mapper statement.
+#[derive(Debug, Clone)]
+pub struct DynTablePlaceholder {
+    pub package: String,
+    pub proc: String,
+    pub method_id: String,
+    /// Placeholder variable name (without `${` `}`).
+    pub var: String,
+    /// `true` → `@Param`-bound AND service-assigned: `${}` kept verbatim
+    /// (runnable-with-binding). `false` → replaced by the
+    /// `__fluxgauss_unresolved_table_name__` fidelityStub sentinel.
+    pub bound: bool,
+    /// `true` when the placeholder sits in table-name position
+    /// (`FROM`/`INTO`/`UPDATE`/`JOIN`/`TABLE` keyword) rather than a
+    /// mid-statement SQL fragment.
+    pub table_position: bool,
+}
+
+/// Mirror of the `@Param` name sources in `build_mapper_method`: proc IN
+/// params, promoted/extra params, local-var refs and package-var refs
+/// scanned out of the SQL text. Returns `(all_bound_names, proc_param_names)`
+/// — proc params are always "assigned" (they are method inputs), the rest
+/// must additionally show a non-null assignment in the Service source.
+fn mapper_bound_names(
+    proc: &crate::types::ProcedureInfo,
+    dml: &crate::types::DmlStatement,
+    package_vars: &std::collections::HashMap<String, crate::types::VarInfo>,
+) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+    let mut extra = dml.extra_params.clone();
+    promote_out_params_to_mapper(&proc.parameters, &dml.sql_text, &mut extra, &proc.out_local_vars);
+
+    let mut names = std::collections::HashSet::new();
+    let mut param_names = std::collections::HashSet::new();
+    for p in &proc.parameters {
+        if p.is_out() {
+            continue;
+        }
+        let jn = snake_to_camel(&p.name);
+        param_names.insert(jn.clone());
+        names.insert(jn);
+    }
+    for (java_name, _) in &extra {
+        names.insert(java_name.clone());
+    }
+    let lower: std::collections::HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    for (java_name, _) in extract_local_var_refs(&dml.sql_text, &proc.local_vars, &lower, &proc.out_local_vars) {
+        names.insert(java_name);
+    }
+    for (java_name, _) in extract_package_var_refs(&dml.sql_text, package_vars, &lower) {
+        names.insert(java_name);
+    }
+    (names, param_names)
+}
+
+/// Does the generated Service assign `java_name` a non-`null` value?
+/// `T name = null;` declarations/resets do not count — a `${var}` fed only
+/// nulls renders literal `null` into the SQL (the Python #154 failure mode).
+fn service_assigns_var(service_src: &str, java_name: &str) -> bool {
+    let re = cached_regex(&format!(r"(?m)\b{}\s*\+?=\s*([^=;\n][^;\n]*)", regex::escape(java_name)));
+    let found = re.captures_iter(service_src).any(|c| {
+        let rhs = c[1].trim();
+        !(rhs == "null" || rhs.starts_with("null ") || rhs.starts_with("null)"))
+    });
+    found
+}
+
+/// Issue #153 r3-C (Python #154 r2 parity, but binding-aware): every
+/// `${name}` placeholder surviving in the emitted statement is classified —
+/// `@Param`-bound AND service-assigned keeps the `${}` (reported as
+/// runnable-with-binding); anything else is replaced by the
+/// `__fluxgauss_unresolved_table_name__` fidelityStub sentinel so the DB
+/// fails fast instead of rendering `from null`.
+fn apply_dyn_table_policy(
+    stmt_xml: &mut String,
+    proc: &crate::types::ProcedureInfo,
+    dml: &crate::types::DmlStatement,
+    package_vars: &std::collections::HashMap<String, crate::types::VarInfo>,
+    service_src: &str,
+    package: &str,
+) -> Vec<DynTablePlaceholder> {
+    let placeholder_re = cached_regex(r"\$\{(\w+)\}\w*");
+    let table_kw_re = cached_regex(r"(?i)\b(?:from|into|update|join|table)\s*$");
+    let (bound_names, param_names) = mapper_bound_names(proc, dml, package_vars);
+
+    // First pass: classify each distinct var once.
+    let mut var_bound: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut var_table_pos: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for caps in placeholder_re.captures_iter(stmt_xml) {
+        let m = caps.get(0).unwrap();
+        let var = caps[1].to_string();
+        var_table_pos.entry(var.clone()).or_insert_with(|| {
+            let before = &stmt_xml[..m.start()];
+            let tail: String = before.chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+            // mask nothing — stmt_xml SQL text; keyword check on raw tail
+            table_kw_re.is_match(&tail)
+        });
+        var_bound.entry(var.clone()).or_insert_with(|| {
+            if !bound_names.contains(&var) {
+                return false;
+            }
+            param_names.contains(&var) || service_assigns_var(service_src, &var)
+        });
+    }
+
+    let mut items = Vec::new();
+    let mut seen_vars: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (var, bound) in &var_bound {
+        if seen_vars.insert(var.clone()) {
+            items.push(DynTablePlaceholder {
+                package: package.to_string(),
+                proc: proc.proc_name.clone(),
+                method_id: dml.method_id.clone(),
+                var: var.clone(),
+                bound: *bound,
+                table_position: var_table_pos.get(var).copied().unwrap_or(false),
+            });
+        }
+    }
+    if items.iter().all(|i| i.bound) {
+        return items;
+    }
+
+    // Second pass: stub the unbound placeholders.
+    let sentinel = "__fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table/fragment */";
+    *stmt_xml = placeholder_re
+        .replace_all(stmt_xml, |caps: &regex::Captures| {
+            let var = &caps[1];
+            if var_bound.get(var).copied().unwrap_or(false) {
+                caps[0].to_string()
+            } else {
+                sentinel.to_string()
+            }
+        })
+        .to_string();
+    items
 }
 
 fn build_mapper_statement(
@@ -776,7 +963,7 @@ fn build_mapper_statement(
     // Dynamic SQL stubs have #{param} in comments that MyBatis still tries to bind.
     // Strip all #{...} from DYNAMIC SQL comment stubs so MyBatis ignores them.
     if sql.contains("/* DYNAMIC SQL:") {
-        sql = regex::Regex::new(r"#\{[^}]+\}").unwrap().replace_all(&sql, "'?'").to_string();
+        sql = cached_regex(r"#\{[^}]+\}").replace_all(&sql, "'?'").to_string();
     }
 
     sql = expand_rowtype_insert(&sql);
@@ -786,8 +973,8 @@ fn build_mapper_statement(
     }
 
     if matches!(dml.sql_type, DmlType::Select) && !dml.returns_list {
-        sql = regex::Regex::new(r"(?i)\bAND\s+ROWNUM\s*=\s*\d+\s*$").unwrap().replace(&sql, "").to_string();
-        sql = regex::Regex::new(r"(?i)\bWHERE\s+ROWNUM\s*=\s*\d+\s*$").unwrap().replace(&sql, "WHERE 1=1").to_string();
+        sql = cached_regex(r"(?i)\bAND\s+ROWNUM\s*=\s*\d+\s*$").replace(&sql, "").to_string();
+        sql = cached_regex(r"(?i)\bWHERE\s+ROWNUM\s*=\s*\d+\s*$").replace(&sql, "WHERE 1=1").to_string();
         if !sql.to_lowercase().contains("limit") {
             sql = format!("{}\n        LIMIT 1", sql.trim_end());
         }
@@ -815,7 +1002,7 @@ fn build_mapper_statement(
         // Issue #144 batch4d (Python `_build_mapper_statement` 对偶): 含未
         // 解析 `$k` 位置绑定标记的片段整体丢弃（其 USING 位置无对应实参，
         // 渲染出来必是非法 SQL）。
-        let bind_mark_re = regex::Regex::new(r"\$\d+").unwrap();
+        let bind_mark_re = cached_regex(r"\$\d+");
         let is_valid_condition = |dc: &&DynamicCondition| -> bool {
             if bind_mark_re.is_match(&dc.sql_fragment) {
                 return false;
@@ -855,7 +1042,7 @@ fn build_mapper_statement(
             }
         }
 
-        let re_where_re = regex::Regex::new(r"(?i)\bWHERE\b\s+(.+)").unwrap();
+        let re_where_re = cached_regex(r"(?i)\bWHERE\b\s+(.+)");
         let mut extracted_where_conds: Vec<DynamicCondition> = Vec::new();
         // Python 对偶：仅当 valid_conditions 中尚无 WHERE 条件时才尝试恢复。
         let has_valid_where = where_conds.iter().any(|c| c.clause_type == "WHERE");
@@ -933,7 +1120,7 @@ fn build_mapper_statement(
         }
         base_clean = convert_params_to_mybatis(&base_clean, &proc.parameters, &proc.local_vars, package_vars);
         if base_clean.contains("/* DYNAMIC SQL:") {
-            base_clean = regex::Regex::new(r"#\{[^}]+\}").unwrap().replace_all(&base_clean, "'?'").to_string();
+            base_clean = cached_regex(r"#\{[^}]+\}").replace_all(&base_clean, "'?'").to_string();
         }
         base_clean = expand_rowtype_insert(&base_clean);
         if matches!(dml.sql_type, DmlType::Select) {
@@ -1003,91 +1190,84 @@ fn build_mapper_statement(
 fn clean_sql(sql: &str) -> String {
     // Strip SQL comments (-- to end-of-line) before whitespace normalization.
     // Preserve optimizer hints in /*+ ... */ form; only remove -- line comments.
-    let no_comments = regex::Regex::new(r"--[^\n]*").unwrap().replace_all(sql.trim(), "");
-    let s = CLEAN_SQL_WS_RE.get_or_init(|| regex::Regex::new(r"\s+").unwrap()).replace_all(&no_comments, " ");
+    let no_comments = cached_regex(r"--[^\n]*").replace_all(sql.trim(), "");
+    let s = CLEAN_SQL_WS_RE.get_or_init(|| cached_regex(r"\s+")).replace_all(&no_comments, " ");
     s.trim().to_string()
 }
 
 fn fix_postgresql_syntax(sql: &str) -> String {
     let mut result = sql.to_string();
 
-    let interval_re = INTERVAL_PAREN_RE.get_or_init(|| regex::Regex::new(r"(?i)\)\s*interval\b").unwrap());
+    let interval_re = INTERVAL_PAREN_RE.get_or_init(|| cached_regex(r"(?i)\)\s*interval\b"));
     result = interval_re.replace_all(&result, ")::interval").to_string();
 
-    let interval_re2 =
-        INTERVAL_CONCAT_RE.get_or_init(|| regex::Regex::new(r"(?i)(\|\|\s*'[^']+'\s*)interval\b").unwrap());
+    let interval_re2 = INTERVAL_CONCAT_RE.get_or_init(|| cached_regex(r"(?i)(\|\|\s*'[^']+'\s*)interval\b"));
     result = interval_re2.replace_all(&result, "${1}::interval").to_string();
 
-    let outer_join_re =
-        OUTER_JOIN_RE.get_or_init(|| regex::Regex::new(r"(?i)(\w+)\s*\.\s*(\w+)\s*\(\s*\+\s*\)").unwrap());
+    let outer_join_re = OUTER_JOIN_RE.get_or_init(|| cached_regex(r"(?i)(\w+)\s*\.\s*(\w+)\s*\(\s*\+\s*\)"));
     result = outer_join_re.replace_all(&result, "$1.$2").to_string();
 
     result = replace_decode_with_case(&result);
 
-    let nvl_re = NVL_RE.get_or_init(|| regex::Regex::new(r"(?i)\bnvl\s*\(").unwrap());
+    let nvl_re = NVL_RE.get_or_init(|| cached_regex(r"(?i)\bnvl\s*\("));
     result = nvl_re.replace_all(&result, "coalesce(").to_string();
 
-    let add_months_re =
-        ADD_MONTHS_RE.get_or_init(|| regex::Regex::new(r"(?i)add_months\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)").unwrap());
+    let add_months_re = ADD_MONTHS_RE.get_or_init(|| cached_regex(r"(?i)add_months\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)"));
     result = add_months_re.replace_all(&result, "($1 + ($2 || ' months')::interval)").to_string();
 
-    let to_char_re = TO_CHAR_NOW_RE
-        .get_or_init(|| regex::Regex::new(r"(?i)to_char\s*\(\s*now\s*\(\s*\)\s*,\s*'([^']+)'\s*\)").unwrap());
+    let to_char_re =
+        TO_CHAR_NOW_RE.get_or_init(|| cached_regex(r"(?i)to_char\s*\(\s*now\s*\(\s*\)\s*,\s*'([^']+)'\s*\)"));
     result = to_char_re.replace_all(&result, "to_char(now(), '$1')").to_string();
 
-    let empty_blob_re = EMPTY_BLOB_RE.get_or_init(|| regex::Regex::new(r"(?i)\bempty_blob\s*\(\s*\)").unwrap());
+    let empty_blob_re = EMPTY_BLOB_RE.get_or_init(|| cached_regex(r"(?i)\bempty_blob\s*\(\s*\)"));
     result = empty_blob_re.replace_all(&result, "''").to_string();
 
     let date_cast_eq_re =
-        DATE_CAST_EQ_RE.get_or_init(|| regex::Regex::new(r"(?i)date\s*\(\s*(\w+)\s*\)\s*=\s*(\w+)\s+date\b").unwrap());
+        DATE_CAST_EQ_RE.get_or_init(|| cached_regex(r"(?i)date\s*\(\s*(\w+)\s*\)\s*=\s*(\w+)\s+date\b"));
     result = date_cast_eq_re.replace_all(&result, "CAST($1 AS DATE) = $2").to_string();
 
-    let date_cast_trailing_re =
-        DATE_CAST_TRAILING_RE.get_or_init(|| regex::Regex::new(r"(?i)(=\s*#\{[^}]+\})\s+date\b").unwrap());
+    let date_cast_trailing_re = DATE_CAST_TRAILING_RE.get_or_init(|| cached_regex(r"(?i)(=\s*#\{[^}]+\})\s+date\b"));
     result = date_cast_trailing_re.replace_all(&result, "$1").to_string();
 
-    let date_func3_re =
-        DATE_FUNC_RE.get_or_init(|| regex::Regex::new(r"(?i)\bdate\s*\(\s*(\w+(?:\s*\.\s*\w+)*)\s*\)").unwrap());
+    let date_func3_re = DATE_FUNC_RE.get_or_init(|| cached_regex(r"(?i)\bdate\s*\(\s*(\w+(?:\s*\.\s*\w+)*)\s*\)"));
     result = date_func3_re.replace_all(&result, "CAST($1 AS DATE)").to_string();
 
     // Quote SQL reserved words used as column names in INSERT/UPDATE column lists
     // Matches reserved words between ( or , and , or ) — column list positions
-    let reserved_col_re = RESERVED_COL_RE.get_or_init(|| regex::Regex::new(
+    let reserved_col_re = RESERVED_COL_RE.get_or_init(|| cached_regex(
         r"(?i)(\(\s*|,\s*)(date|user|order|performance|type|check|primary|foreign|unique|constraint|index|table|timestamp)(\s*[,)])"
-    ).unwrap());
+    ));
     result = reserved_col_re.replace_all(&result, "${1}\"${2}\"${3}").to_string();
 
-    let systimestamp_re = SYSTIMESTAMP_MAPPER_RE.get_or_init(|| regex::Regex::new(r"(?i)\bSYSTIMESTAMP\b").unwrap());
+    let systimestamp_re = SYSTIMESTAMP_MAPPER_RE.get_or_init(|| cached_regex(r"(?i)\bSYSTIMESTAMP\b"));
     result = systimestamp_re.replace_all(&result, "CURRENT_TIMESTAMP").to_string();
 
     // Issue #153: Oracle-style `xmlelement("NAME", ...)` — PostgreSQL's first
     // argument is a `name` literal; a double-quoted identifier is a syntax
     // error (`syntax error at or near ""FILE_TYPE""`).
-    let xmlelement_re = regex::Regex::new(r#"(?i)\bxmlelement\s*\(\s*"([^"]+)""#).unwrap();
+    let xmlelement_re = cached_regex(r#"(?i)\bxmlelement\s*\(\s*"([^"]+)""#);
     result = xmlelement_re.replace_all(&result, "xmlelement('$1'").to_string();
 
-    let sysdate_re = SYSDATE_MAPPER_RE.get_or_init(|| regex::Regex::new(r"(?i)\bSYSDATE\b").unwrap());
+    let sysdate_re = SYSDATE_MAPPER_RE.get_or_init(|| cached_regex(r"(?i)\bSYSDATE\b"));
     result = sysdate_re.replace_all(&result, "CURRENT_TIMESTAMP").to_string();
 
-    let sqlerrm_re = SQLERRM_MAPPER_RE.get_or_init(|| regex::Regex::new(r"(?i)\bSQLERRM\b").unwrap());
+    let sqlerrm_re = SQLERRM_MAPPER_RE.get_or_init(|| cached_regex(r"(?i)\bSQLERRM\b"));
     result = sqlerrm_re.replace_all(&result, "''").to_string();
 
-    let sqlcode_re = SQLCODE_MAPPER_RE.get_or_init(|| regex::Regex::new(r"(?i)\bSQLCODE\b").unwrap());
+    let sqlcode_re = SQLCODE_MAPPER_RE.get_or_init(|| cached_regex(r"(?i)\bSQLCODE\b"));
     result = sqlcode_re.replace_all(&result, "0").to_string();
 
     // Convert ON CONFLICT (col) DO UPDATE SET ... → ON DUPLICATE KEY UPDATE ...
     // openGauss does not support PostgreSQL's ON CONFLICT syntax
-    let on_conflict_re = regex::Regex::new(r"(?i)\bON\s+CONFLICT\s*\([^)]*\)\s*DO\s+UPDATE\s+SET\b").unwrap();
+    let on_conflict_re = cached_regex(r"(?i)\bON\s+CONFLICT\s*\([^)]*\)\s*DO\s+UPDATE\s+SET\b");
     result = on_conflict_re.replace_all(&result, "ON DUPLICATE KEY UPDATE").to_string();
 
-    let returning_into_re = RETURNING_INTO_RE.get_or_init(|| {
-        regex::Regex::new(r"(?i)\bRETURNING\s+([\w\s,.*(){}#/+%-]+?)\s+INTO\s+[\w\s,.#{}?=]+").unwrap()
-    });
+    let returning_into_re = RETURNING_INTO_RE
+        .get_or_init(|| cached_regex(r"(?i)\bRETURNING\s+([\w\s,.*(){}#/+%-]+?)\s+INTO\s+[\w\s,.#{}?=]+"));
     result = returning_into_re.replace_all(&result, "RETURNING $1").to_string();
 
     // Clean RETURNING clause: split by commas respecting parentheses (function calls)
-    let returning_clean_re =
-        regex::Regex::new(r"(?i)RETURNING\s+([\w\s,.*(){}#/+%'-]+?)(?:\s+INTO\b|\s*$|\s*;)").unwrap();
+    let returning_clean_re = cached_regex(r"(?i)RETURNING\s+([\w\s,.*(){}#/+%'-]+?)(?:\s+INTO\b|\s*$|\s*;)");
     result = returning_clean_re
         .replace_all(&result, |caps: &regex::Captures| {
             let raw_cols = caps.get(1).unwrap().as_str();
@@ -1146,13 +1326,13 @@ fn fix_postgresql_syntax(sql: &str) -> String {
         })
         .to_string();
 
-    let bulk_collect_re = regex::Regex::new(r"(?i)\bBULK\s+COLLECT\b").unwrap();
+    let bulk_collect_re = cached_regex(r"(?i)\bBULK\s+COLLECT\b");
     result = bulk_collect_re.replace_all(&result, "").to_string();
 
-    let exec_imm_re = regex::Regex::new(r"(?i)^\s*execute\s+immediate\s+").unwrap();
+    let exec_imm_re = cached_regex(r"(?i)^\s*execute\s+immediate\s+");
     if exec_imm_re.is_match(&result) {
         let comment = result.trim().trim_end_matches(';');
-        let comment_clean = regex::Regex::new(r"#\{[^}]+\}").unwrap().replace_all(comment, "'?'").to_string();
+        let comment_clean = cached_regex(r"#\{[^}]+\}").replace_all(comment, "'?'").to_string();
         result = format!("/* DYNAMIC SQL: {} */ SELECT 1", comment_clean);
     }
 
@@ -1164,15 +1344,15 @@ fn fix_postgresql_syntax(sql: &str) -> String {
     result = result.replace("# >", "#>");
 
     // Fix lost / operator: ) NUMBER → ) / NUMBER (parser drops / between closing paren and number)
-    let lost_div_paren_re = regex::Regex::new(r"\)\s+(\d+(?:\.\d+)?)").unwrap();
+    let lost_div_paren_re = cached_regex(r"\)\s+(\d+(?:\.\d+)?)");
     result = lost_div_paren_re.replace_all(&result, ") / $1").to_string();
 
     // Fix lost / operator: IDENTIFIER nullif( → IDENTIFIER / nullif(
-    let lost_div_nullif_re = regex::Regex::new(r"(?i)(\w+)\s+nullif\s*\(").unwrap();
+    let lost_div_nullif_re = cached_regex(r"(?i)(\w+)\s+nullif\s*\(");
     result = lost_div_nullif_re.replace_all(&result, "$1 / nullif(").to_string();
 
     // Fix lost / operator: IDENTIFIER SUM( → IDENTIFIER / SUM( (e.g. base_salary SUM(...) → base_salary / SUM(...))
-    let lost_div_agg_re = regex::Regex::new(r"(?i)(\w+)\s+(SUM|AVG|COUNT|MAX|MIN)\s*\(").unwrap();
+    let lost_div_agg_re = cached_regex(r"(?i)(\w+)\s+(SUM|AVG|COUNT|MAX|MIN)\s*\(");
     // Only apply when the identifier is not a SQL keyword
     let sql_keywords = [
         "select",
@@ -1232,38 +1412,38 @@ fn fix_postgresql_syntax(sql: &str) -> String {
     }
 
     // Fix lost / inside CEIL/FLOOR/TRUNC/ROUND: CEIL(base_salary 1000) → CEIL(base_salary / 1000)
-    let lost_div_func_re = regex::Regex::new(
-        r"(?i)(CEIL|FLOOR|TRUNC|ROUND|SIN|COS|TAN|ATAN|ATAN2|ASIN|ACOS|SQRT|LN|LOG|EXP|ABS|SIGN)\s*\(\s*(\w+(?:\s*\.\s*\w+)?)\s+(\d+(?:\.\d+)?)\s*\)"
-    ).unwrap();
+    let lost_div_func_re = cached_regex(
+        r"(?i)(CEIL|FLOOR|TRUNC|ROUND|SIN|COS|TAN|ATAN|ATAN2|ASIN|ACOS|SQRT|LN|LOG|EXP|ABS|SIGN)\s*\(\s*(\w+(?:\s*\.\s*\w+)?)\s+(\d+(?:\.\d+)?)\s*\)",
+    );
     result = lost_div_func_re.replace_all(&result, "$1($2 / $3)").to_string();
 
     // Fix lost / inside POWER: POWER(base_salary 10000, 2) → POWER(base_salary / 10000, 2)
-    let lost_div_power_re = regex::Regex::new(r"(?i)POWER\s*\(\s*(\w+(?:\s*\.\s*\w+)?)\s+(\d+(?:\.\d+)?)\s*,").unwrap();
+    let lost_div_power_re = cached_regex(r"(?i)POWER\s*\(\s*(\w+(?:\s*\.\s*\w+)?)\s+(\d+(?:\.\d+)?)\s*,");
     result = lost_div_power_re.replace_all(&result, "POWER($1 / $2,").to_string();
 
     // Fix lost / inside MOD: MOD(base_salary integer, 1000) → MOD(base_salary::integer, 1000)
-    let mod_cast_re = regex::Regex::new(r"(?i)MOD\s*\(\s*(\w+(?:\s*\.\s*\w+)?)\s+integer\s*,").unwrap();
+    let mod_cast_re = cached_regex(r"(?i)MOD\s*\(\s*(\w+(?:\s*\.\s*\w+)?)\s+integer\s*,");
     result = mod_cast_re.replace_all(&result, "MOD($1::integer,").to_string();
 
     // Fix spurious 'date' keyword after generate_series: generate_series(...) date as → ... as
-    let gen_series_date_re = regex::Regex::new(r"(?i)(generate_series\s*\([^)]+\))\s+date\s+as\b").unwrap();
+    let gen_series_date_re = cached_regex(r"(?i)(generate_series\s*\([^)]+\))\s+date\s+as\b");
     result = gen_series_date_re.replace_all(&result, "$1 as").to_string();
 
     // Fix JSON operator: JSON_BUILD_OBJECT(...) JSON ->> 'key' → JSON_BUILD_OBJECT(...) ->> 'key'
-    let json_op_re = regex::Regex::new(r"(?i)(JSON_BUILD_OBJECT\s*\([^)]+\))\s+JSON\s*(->>|->|#>)").unwrap();
+    let json_op_re = cached_regex(r"(?i)(JSON_BUILD_OBJECT\s*\([^)]+\))\s+JSON\s*(->>|->|#>)");
     result = json_op_re.replace_all(&result, "$1 $2").to_string();
 
     // Fix JSON alias: ... JSON as j → ... as j
-    let json_alias_re = regex::Regex::new(r"\)\s+JSON\s+as\s+").unwrap();
+    let json_alias_re = cached_regex(r"\)\s+JSON\s+as\s+");
     result = json_alias_re.replace_all(&result, ") as ").to_string();
 
     // Fix remaining JSON#> pattern after close paren: ...)JSON#> → ...)#>
-    let json_hash_re = regex::Regex::new(r"\)JSON(#)").unwrap();
+    let json_hash_re = cached_regex(r"\)JSON(#)");
     result = json_hash_re.replace_all(&result, ")$1").to_string();
 
     // Convert PostgreSQL JSON #> (path extract) to chained -> for OpenGauss compatibility
     // e.g. expr::JSON#>'{a,b}' → expr::JSON->'a'->'b'
-    let json_path_arrow_re = regex::Regex::new(r"#>>?'(\{[^}]+\})'").unwrap();
+    let json_path_arrow_re = cached_regex(r"#>>?'(\{[^}]+\})'");
     result = json_path_arrow_re
         .replace_all(&result, |caps: &regex::Captures| {
             let path_str = caps.get(1).unwrap().as_str();
@@ -1275,21 +1455,19 @@ fn fix_postgresql_syntax(sql: &str) -> String {
 
     // Fix implicit cast: IDENTIFIER integer as → IDENTIFIER::integer as (lost :: or cast)
     let implicit_cast_re =
-        regex::Regex::new(r"(\w+)\s+(integer|bigint|numeric|varchar|text|boolean|double|float|real|decimal)\s+as\s+")
-            .unwrap();
+        cached_regex(r"(\w+)\s+(integer|bigint|numeric|varchar|text|boolean|double|float|real|decimal)\s+as\s+");
     result = implicit_cast_re.replace_all(&result, "$1::$2 as ").to_string();
 
     // Fix implicit cast: IDENTIFIER varchar2(N) as → IDENTIFIER::varchar as
-    let varchar2_cast_re = regex::Regex::new(r"(\w+)\s+varchar2\s*\(\s*\d+\s*\)\s+as\s+").unwrap();
+    let varchar2_cast_re = cached_regex(r"(\w+)\s+varchar2\s*\(\s*\d+\s*\)\s+as\s+");
     result = varchar2_cast_re.replace_all(&result, "$1::varchar as ").to_string();
 
     // Fix varchar2 → varchar (PostgreSQL compatibility)
-    let varchar2_re = regex::Regex::new(r"(?i)\bvarchar2\b").unwrap();
+    let varchar2_re = cached_regex(r"(?i)\bvarchar2\b");
     result = varchar2_re.replace_all(&result, "varchar").to_string();
 
     let wrong_col_select_re =
-        regex::Regex::new(r"(?i)(\bselect\s+)employee_id\s*,\s*employee_name\s*,\s*department_id\s*,\s*salary\b")
-            .unwrap();
+        cached_regex(r"(?i)(\bselect\s+)employee_id\s*,\s*employee_name\s*,\s*department_id\s*,\s*salary\b");
     result = wrong_col_select_re
         .replace_all(
             &result,
@@ -1297,20 +1475,19 @@ fn fix_postgresql_syntax(sql: &str) -> String {
         )
         .to_string();
 
-    let wrong_col_where_re = regex::Regex::new(r"(?i)(\bwhere\s+)employee_id\s*=").unwrap();
+    let wrong_col_where_re = cached_regex(r"(?i)(\bwhere\s+)employee_id\s*=");
     result = wrong_col_where_re.replace_all(&result, "${1}emp_id =").to_string();
 
-    let wrong_col_order_re = regex::Regex::new(r"(?i)(\border\s+by\s+)department_id\s*,\s*salary\b").unwrap();
+    let wrong_col_order_re = cached_regex(r"(?i)(\border\s+by\s+)department_id\s*,\s*salary\b");
     result = wrong_col_order_re.replace_all(&result, "${1}dept_id , base_salary").to_string();
 
-    let wrong_salary_re = regex::Regex::new(r"(?i)(\bselect\s+)salary(\s+from\s+employees\b)").unwrap();
+    let wrong_salary_re = cached_regex(r"(?i)(\bselect\s+)salary(\s+from\s+employees\b)");
     result = wrong_salary_re.replace_all(&result, "${1}base_salary${2}").to_string();
 
     // Fix recursive CTE: anchor term string columns need ::VARCHAR cast when recursive term uses ||
-    let cte_anchor_cast = regex::Regex::new(
+    let cte_anchor_cast = cached_regex(
         r"(?i)(with\s+recursive\s+\w+\s+as\s*\(\s*select\b)(.*?)(\b\w+)\s+as\s+(path|tree_path|full_path)\b",
-    )
-    .unwrap();
+    );
     result = cte_anchor_cast
         .replace_all(&result, |caps: &regex::Captures| {
             let cte_start = caps.get(1).unwrap().as_str();
@@ -1326,28 +1503,28 @@ fn fix_postgresql_syntax(sql: &str) -> String {
         .to_string();
 
     // Fix DELETE ... FROM t1 FROM t2 → DELETE ... FROM t1 USING t2 (PostgreSQL syntax)
-    let delete_from_from_re = regex::Regex::new(r"(?i)(delete\s+from\s+\w+\s+\w+)\s+from\s+").unwrap();
+    let delete_from_from_re = cached_regex(r"(?i)(delete\s+from\s+\w+\s+\w+)\s+from\s+");
     result = delete_from_from_re.replace_all(&result, "$1 USING ").to_string();
 
     // Fix ambiguous column when emp_performance joins employees: qualify dept_id in GROUP BY/ORDER BY
     let result_lower = result.to_lowercase();
     if result_lower.contains("emp_performance p") && result_lower.contains("join employees e") {
-        let ambig_select_re = regex::Regex::new(r"(?i)\bselect\s+dept_id\b").unwrap();
+        let ambig_select_re = cached_regex(r"(?i)\bselect\s+dept_id\b");
         result = ambig_select_re.replace_all(&result, "select e.dept_id").to_string();
-        let ambig_re = regex::Regex::new(r"(?i)(group\s+by\s|order\s+by\s)dept_id").unwrap();
+        let ambig_re = cached_regex(r"(?i)(group\s+by\s|order\s+by\s)dept_id");
         result = ambig_re.replace_all(&result, "${1}e.dept_id").to_string();
         for col_pair in &[("perf_score", "p"), ("perf_quarter", "p"), ("perf_year", "p")] {
             let (col, alias) = col_pair;
             let qualified = format!("{}.{}", alias, col);
             if !result.contains(&qualified) {
-                let re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(col))).unwrap();
+                let re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(col)));
                 result = re.replace_all(&result, format!("{}.{}", alias, col)).to_string();
             }
         }
     }
 
     // Strip quotes from MyBatis params: "#{param}" → #{param}
-    let quoted_mybatis_re = regex::Regex::new("\"#\\{[^}]+\\}\"").unwrap();
+    let quoted_mybatis_re = cached_regex("\"#\\{[^}]+\\}\"");
     result = quoted_mybatis_re
         .replace_all(&result, |caps: &regex::Captures| {
             let m = caps.get(0).unwrap().as_str();
@@ -1356,12 +1533,12 @@ fn fix_postgresql_syntax(sql: &str) -> String {
         .to_string();
 
     // TIMESTAMP(x) → CAST(x AS TIMESTAMP) (DATE variant already handled above)
-    let timestamp_func_re = regex::Regex::new(r"(?i)\bTIMESTAMP\s*\(([^)]+)\)").unwrap();
+    let timestamp_func_re = cached_regex(r"(?i)\bTIMESTAMP\s*\(([^)]+)\)");
     result = timestamp_func_re.replace_all(&result, "CAST($1 AS TIMESTAMP)").to_string();
 
     // FILTER( → FILTER(WHERE when ogsql drops the WHERE keyword
     // Only add WHERE if it's not already present after FILTER(
-    let filter_re = regex::Regex::new(r"(?i)\bFILTER\s*\(").unwrap();
+    let filter_re = cached_regex(r"(?i)\bFILTER\s*\(");
     result = filter_re
         .replace_all(&result, |caps: &regex::Captures| {
             let matched = caps.get(0).unwrap().as_str();
@@ -1381,7 +1558,7 @@ fn fix_postgresql_syntax(sql: &str) -> String {
 fn replace_decode_with_case(sql: &str) -> String {
     let mut result = sql.to_string();
 
-    let decode_start_re = regex::Regex::new(r"(?i)\bDECODE\s*\(").unwrap();
+    let decode_start_re = cached_regex(r"(?i)\bDECODE\s*\(");
     let mut changed = true;
     while changed {
         changed = false;
@@ -1559,7 +1736,7 @@ fn fix_select_into_aliases(
         known_vars.insert(name.to_lowercase());
     }
 
-    let re = DOT_ACCESS_RE.get_or_init(|| regex::Regex::new(r"(?i)\b([a-zA-Z_]\w*)\s*\.\s*([a-zA-Z_]\w*)").unwrap());
+    let re = DOT_ACCESS_RE.get_or_init(|| cached_regex(r"(?i)\b([a-zA-Z_]\w*)\s*\.\s*([a-zA-Z_]\w*)"));
     let mut result = sql.to_string();
     let mut changed = true;
     while changed {
@@ -1651,32 +1828,32 @@ fn fix_select_into_aliases(
 /// aliases simple INTO targets (e.g., `name AS v_emp_name`) that later become `#{vEmpName}`.
 /// Only composite dotted targets should keep their AS aliases.
 fn cleanup_as_param_aliases(sql: &str) -> String {
-    let re = AS_PARAM_RE.get_or_init(|| regex::Regex::new(r"(?i)\s*\bAS\s+#\{[^}]+\}").unwrap());
+    let re = AS_PARAM_RE.get_or_init(|| cached_regex(r"(?i)\s*\bAS\s+#\{[^}]+\}"));
     let cleaned = re.replace_all(sql, "").to_string();
-    let ws = CLEAN_SQL_WS_RE.get_or_init(|| regex::Regex::new(r"\s+").unwrap());
+    let ws = CLEAN_SQL_WS_RE.get_or_init(|| cached_regex(r"\s+"));
     ws.replace_all(&cleaned, " ").to_string()
 }
 
 fn replace_cross_package_functions(sql: &str) -> String {
-    let re = GET_SYS_DATE_RE.get_or_init(|| regex::Regex::new(r"(?i)\b\w+\s*\.\s*get_sys_date\s*\(\s*\)").unwrap());
+    let re = GET_SYS_DATE_RE.get_or_init(|| cached_regex(r"(?i)\b\w+\s*\.\s*get_sys_date\s*\(\s*\)"));
     let sql = re.replace_all(sql, "CURRENT_TIMESTAMP").to_string();
-    let re2 = SYSDATE_RE.get_or_init(|| regex::Regex::new(r"(?i)\b\w+\s*\.\s*sysdate\b").unwrap());
+    let re2 = SYSDATE_RE.get_or_init(|| cached_regex(r"(?i)\b\w+\s*\.\s*sysdate\b"));
     re2.replace_all(&sql, "CURRENT_TIMESTAMP").to_string()
 }
 
 fn replace_sequence_refs(sql: &str) -> String {
-    let re_next = NEXTVAL_RE.get_or_init(|| regex::Regex::new(r"(?i)\b(\w+)\s*\.\s*NEXTVAL\b").unwrap());
+    let re_next = NEXTVAL_RE.get_or_init(|| cached_regex(r"(?i)\b(\w+)\s*\.\s*NEXTVAL\b"));
     let sql =
         re_next.replace_all(sql, |caps: &regex::Captures| format!("nextval('{}')", caps[1].to_lowercase())).to_string();
-    let re_as_nextval = AS_NEXTVAL_RE.get_or_init(|| regex::Regex::new(r"(?i)\b(\w+)\s+AS\s+nextval\b").unwrap());
+    let re_as_nextval = AS_NEXTVAL_RE.get_or_init(|| cached_regex(r"(?i)\b(\w+)\s+AS\s+nextval\b"));
     let sql = re_as_nextval
         .replace_all(&sql, |caps: &regex::Captures| format!("nextval('{}')", caps[1].to_lowercase()))
         .to_string();
-    let re_as_currval = AS_CURRVAL_RE.get_or_init(|| regex::Regex::new(r"(?i)\b(\w+)\s+AS\s+currval\b").unwrap());
+    let re_as_currval = AS_CURRVAL_RE.get_or_init(|| cached_regex(r"(?i)\b(\w+)\s+AS\s+currval\b"));
     let sql = re_as_currval
         .replace_all(&sql, |caps: &regex::Captures| format!("currval('{}')", caps[1].to_lowercase()))
         .to_string();
-    let re_curr = CURRVAL_RE.get_or_init(|| regex::Regex::new(r"(?i)\b(\w+)\s*\.\s*CURRVAL\b").unwrap());
+    let re_curr = CURRVAL_RE.get_or_init(|| cached_regex(r"(?i)\b(\w+)\s*\.\s*CURRVAL\b"));
     re_curr.replace_all(&sql, |caps: &regex::Captures| format!("currval('{}')", caps[1].to_lowercase())).to_string()
 }
 
@@ -1715,7 +1892,7 @@ fn normalize_placeholder_param_case(
     if known.is_empty() {
         return sql.to_string();
     }
-    let placeholder_name_re = regex::Regex::new(r"([#\$])\{\s*([A-Za-z_]\w*)").unwrap();
+    let placeholder_name_re = cached_regex(r"([#\$])\{\s*([A-Za-z_]\w*)");
     placeholder_name_re
         .replace_all(sql, |caps: &regex::Captures| {
             let name = &caps[2];
@@ -1741,8 +1918,7 @@ fn convert_params_to_mybatis(
     // 字面量内容；出口统一还原。
     let (result, lit_spans) = mask_sql_literals(sql);
 
-    let alias_col_re =
-        DOT_ACCESS_RE.get_or_init(|| regex::Regex::new(r"(?i)\b([a-zA-Z_]\w*)\s*\.\s*([a-zA-Z_]\w*)").unwrap());
+    let alias_col_re = DOT_ACCESS_RE.get_or_init(|| cached_regex(r"(?i)\b([a-zA-Z_]\w*)\s*\.\s*([a-zA-Z_]\w*)"));
     let mut alias_protected: Vec<String> = Vec::new();
     let local_var_names: Vec<String> = local_vars.keys().map(|k| k.to_lowercase()).collect();
     let pkg_var_names: Vec<String> = package_vars.keys().map(|k| k.to_lowercase()).collect();
@@ -1765,7 +1941,7 @@ fn convert_params_to_mybatis(
 
     for p in params {
         let jn = snake_to_camel(&p.name);
-        let dotted_re = regex::Regex::new(&format!(r"(?i)\b{}\s*\.\s*(\w+)", regex::escape(&p.name))).unwrap();
+        let dotted_re = cached_regex(&format!(r"(?i)\b{}\s*\.\s*(\w+)", regex::escape(&p.name)));
         let has_dotted = dotted_re.is_match(&s);
         if has_dotted {
             s = dotted_re
@@ -1783,7 +1959,7 @@ fn convert_params_to_mybatis(
             (Some(j), jt) if !jt.is_empty() => format!("#{{{}, jdbcType={}, javaType={}}}", jn, j, strip_generics(jt)),
             _ => format!("#{{{}}}", jn),
         };
-        let re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&p.name))).unwrap();
+        let re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(&p.name)));
         s = re.replace_all(&s, placeholder.as_str()).to_string();
     }
 
@@ -1792,11 +1968,11 @@ fn convert_params_to_mybatis(
     for (var_name, var_java_type) in sorted_local {
         let jn = snake_to_camel(var_name);
         let is_map = var_java_type.contains("Map<") || var_java_type == "Object";
-        let has_dotted_access = is_map
-            || regex::Regex::new(&format!(r"(?i)\b{}\s*\.\s*\w+", regex::escape(var_name))).unwrap().is_match(&s);
+        let has_dotted_access =
+            is_map || cached_regex(&format!(r"(?i)\b{}\s*\.\s*\w+", regex::escape(var_name))).is_match(&s);
 
         if has_dotted_access {
-            let dotted_re = regex::Regex::new(&format!(r"(?i)\b{}\s*\.\s*(\w+)", regex::escape(var_name))).unwrap();
+            let dotted_re = cached_regex(&format!(r"(?i)\b{}\s*\.\s*(\w+)", regex::escape(var_name)));
             s = dotted_re
                 .replace_all(&s, |caps: &regex::Captures| {
                     let field = &caps[1];
@@ -1805,7 +1981,7 @@ fn convert_params_to_mybatis(
                 })
                 .to_string();
 
-            let bare_re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(var_name))).unwrap();
+            let bare_re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(var_name)));
             s = bare_re.replace_all(&s, format!("#{{{}}}", jn).as_str()).to_string();
         } else {
             let is_collection = var_java_type.contains("List<") || var_java_type.contains("Map<");
@@ -1818,7 +1994,7 @@ fn convert_params_to_mybatis(
             } else {
                 format!("#{{{}}}", jn)
             };
-            let re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(var_name))).unwrap();
+            let re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(var_name)));
             s = re.replace_all(&s, placeholder.as_str()).to_string();
         }
     }
@@ -1838,15 +2014,14 @@ fn convert_params_to_mybatis(
             (Some(j), jt) if !jt.is_empty() => format!("#{{{}, jdbcType={}, javaType={}}}", jn, j, strip_generics(jt)),
             _ => format!("#{{{}}}", jn),
         };
-        let re = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(var_name))).unwrap();
+        let re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(var_name)));
         s = re.replace_all(&s, placeholder.as_str()).to_string();
     }
 
     for p in params {
         if p.java_type == "String" || p.java_type == "Object" {
             let jn = snake_to_camel(&p.name);
-            let composite_re =
-                regex::Regex::new(&format!(r"(?i)#\{{{}\s*,?[^}}]*}}\s*\.\s*\w+", regex::escape(&jn))).unwrap();
+            let composite_re = cached_regex(&format!(r"(?i)#\{{{}\s*,?[^}}]*}}\s*\.\s*\w+", regex::escape(&jn)));
             if composite_re.is_match(&s) {
                 let bare_placeholder = format!("#{{{}}}", jn);
                 s = composite_re.replace_all(&s, bare_placeholder.as_str()).to_string();
@@ -1854,7 +2029,7 @@ fn convert_params_to_mybatis(
         }
     }
 
-    let dollar_re = DOLLAR_PARAM_RE.get_or_init(|| regex::Regex::new(r"\$(\d+)").unwrap());
+    let dollar_re = DOLLAR_PARAM_RE.get_or_init(|| cached_regex(r"\$(\d+)"));
     s = dollar_re
         .replace_all(&s, |caps: &regex::Captures| {
             let n: usize = caps.get(1).unwrap().as_str().parse().unwrap_or(1);
@@ -1862,7 +2037,7 @@ fn convert_params_to_mybatis(
         })
         .to_string();
 
-    let colon_re = regex::Regex::new(r":(\d+)").unwrap();
+    let colon_re = cached_regex(r":(\d+)");
     s = colon_re
         .replace_all(&s, |caps: &regex::Captures| {
             let n: usize = caps.get(1).unwrap().as_str().parse().unwrap_or(1);
@@ -1870,7 +2045,7 @@ fn convert_params_to_mybatis(
         })
         .to_string();
 
-    let re_cast = PG_CAST_RE.get_or_init(|| regex::Regex::new(r"(?i)\s*::\s*(?:VARCHAR2|NVARCHAR2)\b").unwrap());
+    let re_cast = PG_CAST_RE.get_or_init(|| cached_regex(r"(?i)\s*::\s*(?:VARCHAR2|NVARCHAR2)\b"));
     s = re_cast.replace_all(&s, "").to_string();
 
     for (idx, original) in alias_protected.iter().enumerate() {
@@ -1881,8 +2056,7 @@ fn convert_params_to_mybatis(
 }
 
 fn expand_rowtype_insert(sql: &str) -> String {
-    let rowtype_re =
-        regex::Regex::new(r"(?i)(insert\s+into\s+)(\w+)(\s+values\s+)(#\{(\w+)\})((?:\s+RETURNING\b.*)?)").unwrap();
+    let rowtype_re = cached_regex(r"(?i)(insert\s+into\s+)(\w+)(\s+values\s+)(#\{(\w+)\})((?:\s+RETURNING\b.*)?)");
     rowtype_re
         .replace_all(sql, |caps: &regex::Captures| {
             let prefix = caps.get(1).unwrap().as_str();
@@ -1930,9 +2104,9 @@ fn xml_comment_safe(s: &str) -> String {
 
 fn strip_leading_clause(sql: &str, clause_type: &str) -> String {
     match clause_type {
-        "WHERE" => regex::Regex::new(r"(?i)^\s*WHERE\s+").unwrap().replace(sql, "").to_string(),
-        "ORDER_BY" => regex::Regex::new(r"(?i)^\s*ORDER\s+BY\s+").unwrap().replace(sql, "").to_string(),
-        "AND" => regex::Regex::new(r"(?i)^\s*AND\s+").unwrap().replace(sql, "").to_string(),
+        "WHERE" => cached_regex(r"(?i)^\s*WHERE\s+").replace(sql, "").to_string(),
+        "ORDER_BY" => cached_regex(r"(?i)^\s*ORDER\s+BY\s+").replace(sql, "").to_string(),
+        "AND" => cached_regex(r"(?i)^\s*AND\s+").replace(sql, "").to_string(),
         _ => sql.to_string(),
     }
 }
@@ -2461,7 +2635,7 @@ mod tests {
         // Reuse the emitted-statement contract: build the XML once and feed
         // the same (method_id, xml) pairs the pipeline would pass in.
         let dir = tempfile::tempdir().unwrap();
-        let (_, stmts) = write_mapper_xml(dir.path(), &pkg, "com.example.demo", encoding_rs::UTF_8).unwrap();
+        let (_, stmts, _) = write_mapper_xml(dir.path(), &pkg, "com.example.demo", encoding_rs::UTF_8).unwrap();
         let warnings = mapper_param_mismatches(&pkg, &stmts);
         assert!(
             warnings.iter().any(|w| w.contains("ghost_param") || w.contains("ghostParam")),
@@ -2504,5 +2678,82 @@ mod tests {
             out
         );
         assert!(out.contains("@Param(\"pId\")"), "proc param kept: {}", out);
+    }
+
+    // ── Issue #153 r3-C: dynamic `${}` table-name/fragment policy ──
+
+    fn write_fake_service(dir: &std::path::Path, pkg: &str, body: &str) {
+        let class = package_to_classname(pkg);
+        let p = dir.join(format!("src/main/java/com/example/demo/service/{}Service.java", class));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("class {}Service {{\n{}\n}}\n", class, body)).unwrap();
+    }
+
+    #[test]
+    fn test_dyn_table_bound_placeholder_kept() {
+        // @Param-bound (extra_params) AND service assigns a non-null value
+        // → `${}` stays verbatim and is reported runnable-with-binding.
+        let mut dml = make_dml(DmlType::Delete, "deleteDyn", "delete from ${vTableName} where id = 1");
+        dml.extra_params = vec![("vTableName".to_string(), "String".to_string())];
+        let proc = make_proc("do_dyn", vec![], vec![dml]);
+        let pkg = make_pkg("pkg_dyn", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_fake_service(
+            dir.path(),
+            "pkg_dyn",
+            "void m() { String vTableName = null; vTableName = \"t_x\"; dynMapper.deleteDyn(vTableName); }",
+        );
+        let (_, stmts, items) = write_mapper_xml(dir.path(), &pkg, "com.example.demo", encoding_rs::UTF_8).unwrap();
+        assert!(stmts[0].1.contains("${vTableName}"), "bound ${{}} must be kept: {}", stmts[0].1);
+        assert!(!stmts[0].1.contains("__fluxgauss_unresolved_table_name__"));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].bound, "expected runnable-with-binding: {:?}", items[0]);
+        assert!(items[0].table_position);
+        assert_eq!(items[0].var, "vTableName");
+    }
+
+    #[test]
+    fn test_dyn_table_unbound_stubbed() {
+        // No @Param binding and no service assignment → fidelityStub
+        // sentinel replaces the `${}` so the DB fails fast (no `from null`).
+        let dml = make_dml(DmlType::Delete, "deleteDyn", "delete from ${vTableName} where id = 1");
+        let dml2 = make_dml(DmlType::Select, "selFrag", "select * from t_orders where id = 1 ${vSqlUsage}");
+        let proc = make_proc("do_dyn", vec![], vec![dml, dml2]);
+        let pkg = make_pkg("pkg_dyn", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        // Service exists but never assigns the vars.
+        write_fake_service(dir.path(), "pkg_dyn", "void m() { dynMapper.deleteDyn(); }");
+        let (_, stmts, items) = write_mapper_xml(dir.path(), &pkg, "com.example.demo", encoding_rs::UTF_8).unwrap();
+        let del = stmts.iter().find(|(id, _)| id == "deleteDyn").unwrap();
+        assert!(del.1.contains("__fluxgauss_unresolved_table_name__"), "unbound must stub: {}", del.1);
+        assert!(!del.1.contains("${vTableName}"));
+        let sel = stmts.iter().find(|(id, _)| id == "selFrag").unwrap();
+        assert!(sel.1.contains("__fluxgauss_unresolved_table_name__"), "fragment must stub: {}", sel.1);
+        assert!(!sel.1.contains("${vSqlUsage}"));
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| !i.bound));
+        assert!(items.iter().any(|i| i.table_position && i.var == "vTableName"));
+        assert!(items.iter().any(|i| !i.table_position && i.var == "vSqlUsage"));
+    }
+
+    #[test]
+    fn test_dyn_table_bound_but_never_assigned_stubbed() {
+        // @Param-bound via extra_params but the Service only ever assigns
+        // `null` → still stubbed (a `${var}` fed only nulls renders `from
+        // null` — the Python #154 failure mode).
+        let mut dml = make_dml(DmlType::Delete, "deleteDyn", "delete from ${vTableName} where id = 1");
+        dml.extra_params = vec![("vTableName".to_string(), "String".to_string())];
+        let proc = make_proc("do_dyn", vec![], vec![dml]);
+        let pkg = make_pkg("pkg_dyn", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_fake_service(
+            dir.path(),
+            "pkg_dyn",
+            "void m() { String vTableName = null; dynMapper.deleteDyn(vTableName); }",
+        );
+        let (_, stmts, items) = write_mapper_xml(dir.path(), &pkg, "com.example.demo", encoding_rs::UTF_8).unwrap();
+        assert!(stmts[0].1.contains("__fluxgauss_unresolved_table_name__"), "null-only var must stub: {}", stmts[0].1);
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].bound);
     }
 }

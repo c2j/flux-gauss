@@ -41,6 +41,9 @@ pub struct PipelineResult {
     pub itest_file_count: usize,
     /// Issue #148: integration tests that got no effective assertion
     pub it_assertion_gaps: Vec<crate::generate::itest::ItestAssertionGap>,
+    /// Issue #153 r3-C: `${}` table-name/fragment placeholders audited by
+    /// the bound-vs-stub policy (bound kept / unbound stubbed).
+    pub dyn_table_items: Vec<crate::generate::mapper::DynTablePlaceholder>,
     /// Issue #151: selected routines calling unresolvable callees even
     /// after the dependency_graph file-level fallback. Non-empty → the
     /// conversion must fail rather than emit non-compiling Java.
@@ -403,7 +406,7 @@ pub fn run_pipeline(
         ctx = re_ctx;
         analyzed = re_analyzed;
     }
-    let (generated, test_count, itest_count, errors, itest_assertion_gaps) =
+    let (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items) =
         phase3_generate(&mut analyzed, config, incremental, &schema_files, debug);
 
     // Remove generated files for packages that left the source set — including
@@ -436,6 +439,7 @@ pub fn run_pipeline(
         test_file_count: test_count,
         itest_file_count: itest_count,
         it_assertion_gaps: itest_assertion_gaps,
+        dyn_table_items,
         filter_missing_callees,
         total_dml,
         total_cross_calls,
@@ -1152,7 +1156,14 @@ fn phase3_generate(
     _incremental: &IncrementalState,
     sql_files: &[PathBuf],
     debug: bool,
-) -> (Vec<String>, usize, usize, Vec<ConversionError>, Vec<crate::generate::itest::ItestAssertionGap>) {
+) -> (
+    Vec<String>,
+    usize,
+    usize,
+    Vec<ConversionError>,
+    Vec<crate::generate::itest::ItestAssertionGap>,
+    Vec<crate::generate::mapper::DynTablePlaceholder>,
+) {
     let base_package = config.base_package_or_default();
     let output_dir_str = config.output_dir_or_default();
     let output_dir = std::path::Path::new(&output_dir_str);
@@ -1161,6 +1172,7 @@ fn phase3_generate(
     let mut test_count = 0usize;
     let mut itest_count = 0usize;
     let mut itest_assertion_gaps: Vec<crate::generate::itest::ItestAssertionGap> = Vec::new();
+    let mut dyn_table_items: Vec<crate::generate::mapper::DynTablePlaceholder> = Vec::new();
 
     let encoding_name = config.encoding_or_default();
     let encoding = encoding_rs::Encoding::for_label(encoding_name.as_bytes()).unwrap_or(encoding_rs::UTF_8);
@@ -1251,7 +1263,10 @@ fn phase3_generate(
         }
 
         let mapper_stmts = match crate::generate::mapper::write_mapper_xml(output_dir, pkg, &base_package, encoding) {
-            Ok((_, stmts)) => stmts,
+            Ok((_, stmts, dyn_items)) => {
+                dyn_table_items.extend(dyn_items);
+                stmts
+            }
             Err(e) => {
                 errors.push(ConversionError::Io {
                     path: pkg.package_name.clone(),
@@ -1301,7 +1316,7 @@ fn phase3_generate(
 
     crate::progress::progress_done("Generate", analyzed.packages.len());
 
-    (generated, test_count, itest_count, errors, itest_assertion_gaps)
+    (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items)
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@
 
     <!-- Source: {FIXTURES_ROOT}/issue_144_chain_loop_field.sql:21-61 — pkg_issue144cols.prc_move_cols.insertPrcMoveCols -->
     <insert id="insertPrcMoveCols">
-        insert into ${vTargetTable}(${vColumns}) select ${vColumns} from ${vSourceTable} where INST_NUM = #{pIInstNum, jdbcType=NUMERIC, javaType=Long} AND INST_DATA_DATE = #{pIDataDate, jdbcType=VARCHAR, javaType=String}${vSqlDiff}
+        insert into __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table/fragment */(${vColumns}) select ${vColumns} from __fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table/fragment */ where INST_NUM = #{pIInstNum, jdbcType=NUMERIC, javaType=Long} AND INST_DATA_DATE = #{pIDataDate, jdbcType=VARCHAR, javaType=String}${vSqlDiff}
     </insert>
 
 </mapper>

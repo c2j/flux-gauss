@@ -257,6 +257,54 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         println!("    IT files:    {} (generated integration tests, {} mode)", result.itest_file_count, itest_mode);
     }
 
+    // Issue #153 r3-A: effective-oracle scan of generated tests — an
+    // assertion only counts when enabled and ungated (assumeTrue/Disabled
+    // turn it into a skip, not a failure). Computed once; reused for the
+    // report below.
+    let test_oracle = fluxgauss::test_oracle::scan_test_oracle(&output_dir);
+    {
+        let pct = |s: &fluxgauss::test_oracle::OracleStats| {
+            if s.enabled_methods == 0 {
+                0.0
+            } else {
+                100.0 * s.methods_with_unguarded as f64 / s.enabled_methods as f64
+            }
+        };
+        println!(
+            "    Oracle (unit): {}/{} enabled methods w/ unguarded assert ({:.0}%), {} unguarded / {} gated asserts",
+            test_oracle.unit.methods_with_unguarded,
+            test_oracle.unit.enabled_methods,
+            pct(&test_oracle.unit),
+            test_oracle.unit.unguarded_asserts,
+            test_oracle.unit.gated_asserts,
+        );
+        println!(
+            "    Oracle (itest): {}/{} enabled methods w/ unguarded assert ({:.0}%), {} unguarded / {} gated asserts",
+            test_oracle.itest.methods_with_unguarded,
+            test_oracle.itest.enabled_methods,
+            pct(&test_oracle.itest),
+            test_oracle.itest.unguarded_asserts,
+            test_oracle.itest.gated_asserts,
+        );
+        let mut dist: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let mut gated_m = 0usize;
+        for m in &test_oracle.methods {
+            if let Some(r) = &m.disabled_reason {
+                *dist.entry(fluxgauss::test_oracle::disabled_bucket(r)).or_default() += 1;
+            } else if m.is_itest && m.gating_assumes > 0 {
+                gated_m += 1;
+            }
+        }
+        println!(
+            "    Skipped dist: assumption-gated {} | @Disabled fail-closed {} | unresolved-stub {} | while-loop {} | other {}",
+            gated_m,
+            dist.get("disabled_fail_closed").copied().unwrap_or(0),
+            dist.get("disabled_unresolved_stub").copied().unwrap_or(0),
+            dist.get("disabled_while_loop").copied().unwrap_or(0),
+            dist.get("disabled_other").copied().unwrap_or(0),
+        );
+    }
+
     println!("    Skipped:     {} (non-procedure SQL)", result.skipped.len());
 
     if !result.unresolved_calls.is_empty() {
@@ -315,6 +363,27 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 "IT ASSERTION MISSING — 集成测试无法生成有效断言".into()
             } else {
                 format!("IT ASSERTION MISSING — {}", gap.detail)
+            },
+        });
+    }
+    // Issue #153 r3-C: dynamic table-name/fragment `${}` audit — bound
+    // placeholders stay (runnable-with-binding), unbound ones were stubbed.
+    for item in &result.dyn_table_items {
+        let pos = if item.table_position { "表名位置" } else { "片段位置" };
+        severity_items.push(fluxgauss::report::SeverityItem {
+            kind: "dynamic_table_name".into(),
+            seed: seed_for(&format!("{}.{}", item.package, item.proc)),
+            caller: format!("{}.{}", item.package, item.proc),
+            callee: format!("${{{}}}", item.var),
+            file: format!(
+                "src/main/resources/mapper/{}Mapper.xml",
+                fluxgauss::naming::package_to_classname(&item.package)
+            ),
+            line: 0,
+            note: if item.bound {
+                format!("dynamic_table_name — {} ${{{}}} @Param 绑定且 Service 已赋值，保留（runnable-with-binding，{}）", pos, item.var, item.method_id)
+            } else {
+                format!("dynamic_table_name — {} ${{{}}} 无绑定/未赋值 → fidelityStub __fluxgauss_unresolved_table_name__（{}）", pos, item.var, item.method_id)
             },
         });
     }
@@ -433,6 +502,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     );
     report.procedure_filter = config.procedure_filter.clone().unwrap_or_default();
     report.unmatched_filter = result.filter_unmatched.clone();
+
+    // Issue #153 r3-A/B: effective-oracle scan of the generated tests plus
+    // per-seed IT gate status — both feed the report's 测试有效性 section.
+    // `test_oracle` was already computed for the banner above.
+    report.itest_seed_status = build_itest_seed_status(&result.packages, &filter_entries, &test_oracle);
+    report.test_oracle = Some(test_oracle);
+
     let report_paths = report.save_auto(std::path::Path::new(&output_dir));
 
     if let Some(report_path) = &cli.report {
@@ -513,6 +589,89 @@ fn scan_unreachable_branches(output_dir: &str) -> Vec<fluxgauss::report::Severit
         }
     }
     items
+}
+
+/// Issue #153 r3-B: per-seed IT enabled/disabled status. Each
+/// `procedure_filter` entry (`pkg.proc[:argc]`) resolves to its generated
+/// `*IntegrationTest` method(s) — `test_<javaMethod>_integration` plus the
+/// `_N` dedup suffix, matched by prefix — and is classified from the
+/// oracle scan (disabled reason / assumeTrue gates → unblock condition).
+fn build_itest_seed_status(
+    packages: &[fluxgauss::types::PackageInfo],
+    filter_entries: &[String],
+    oracle: &fluxgauss::test_oracle::TestOracleScan,
+) -> Vec<fluxgauss::report::ItestSeedStatus> {
+    let mut out = Vec::new();
+    for entry in filter_entries {
+        let e = entry.trim();
+        if e.is_empty() {
+            continue;
+        }
+        // Strip a trailing `:argc` overload selector.
+        let name = match e.rsplit_once(':') {
+            Some((n, a)) if !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) => n,
+            _ => e,
+        };
+        let (pkg_part, proc_part) = match name.rsplit_once('.') {
+            Some((p, pr)) => (p, pr),
+            None => ("", name),
+        };
+        let mut methods: Vec<String> = Vec::new();
+        let mut enabled = 0usize;
+        let mut disabled = 0usize;
+        let mut gate_details: Vec<String> = Vec::new();
+        for pkg in packages {
+            let pkg_l = pkg.package_name.to_lowercase();
+            let pkg_ok = pkg_part.is_empty()
+                || pkg_l == pkg_part.to_lowercase()
+                || pkg_l.ends_with(&format!(".{}", pkg_part.to_lowercase()));
+            if !pkg_ok {
+                continue;
+            }
+            for proc in &pkg.procedures {
+                if !proc.proc_name.eq_ignore_ascii_case(proc_part) {
+                    continue;
+                }
+                let class =
+                    format!("{}ServiceIntegrationTest", fluxgauss::naming::package_to_classname(&pkg.package_name));
+                let prefix = format!("test_{}_integration", fluxgauss::naming::java_method_name(&proc.proc_name));
+                for m in oracle
+                    .methods
+                    .iter()
+                    .filter(|m| m.is_itest && m.class_name == class && m.method.starts_with(&prefix))
+                {
+                    methods.push(m.method.clone());
+                    if m.disabled_reason.is_some() {
+                        disabled += 1;
+                    } else {
+                        enabled += 1;
+                    }
+                    if m.disabled_reason.is_some() || m.gating_assumes > 0 || m.gated_asserts > 0 {
+                        let reason = m
+                            .disabled_reason
+                            .clone()
+                            .unwrap_or_else(|| format!("{} 处 assumeTrue 门控断言", m.gating_assumes));
+                        let unblock =
+                            m.disabled_reason.as_deref().map(fluxgauss::test_oracle::unblock_condition).unwrap_or("—");
+                        gate_details.push(format!("`{}` → {} → {}", m.method, reason, unblock));
+                    }
+                }
+            }
+        }
+        methods.sort();
+        methods.dedup();
+        gate_details.sort();
+        gate_details.dedup();
+        out.push(fluxgauss::report::ItestSeedStatus {
+            seed: entry.clone(),
+            proc: proc_part.to_string(),
+            methods,
+            enabled,
+            disabled,
+            gate_details,
+        });
+    }
+    out
 }
 
 /// Merge codeweb closure files (+ `extra_sources`) into the routine source

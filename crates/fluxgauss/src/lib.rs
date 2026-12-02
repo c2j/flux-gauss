@@ -15,5 +15,6 @@ pub mod progress;
 pub mod report;
 pub mod statement;
 pub mod statements;
+pub mod test_oracle;
 pub mod type_map;
 pub mod types;
