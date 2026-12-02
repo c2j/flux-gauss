@@ -13,6 +13,7 @@ pub mod pipeline;
 pub mod proc_filter;
 pub mod progress;
 pub mod report;
+pub mod sql_fn_dep;
 pub mod statement;
 pub mod statements;
 pub mod test_oracle;

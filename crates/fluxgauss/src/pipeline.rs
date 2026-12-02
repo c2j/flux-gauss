@@ -44,6 +44,9 @@ pub struct PipelineResult {
     /// Issue #153 r3-C: `${}` table-name/fragment placeholders audited by
     /// the bound-vs-stub policy (bound kept / unbound stubbed).
     pub dyn_table_items: Vec<crate::generate::mapper::DynTablePlaceholder>,
+    /// Issue #153 r7-1: mapper-SQL → DB function dependencies
+    /// (deployable → itest-schema.sql/db/functions.sql; else FUNCTION_DEPLOYMENT_GAP).
+    pub sql_fn_deps: Vec<crate::sql_fn_dep::SqlFnDependency>,
     /// Issue #151: selected routines calling unresolvable callees even
     /// after the dependency_graph file-level fallback. Non-empty → the
     /// conversion must fail rather than emit non-compiling Java.
@@ -406,7 +409,7 @@ pub fn run_pipeline(
         ctx = re_ctx;
         analyzed = re_analyzed;
     }
-    let (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items) =
+    let (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items, sql_fn_deps) =
         phase3_generate(&mut analyzed, config, incremental, &schema_files, debug);
 
     // Remove generated files for packages that left the source set — including
@@ -440,6 +443,7 @@ pub fn run_pipeline(
         itest_file_count: itest_count,
         it_assertion_gaps: itest_assertion_gaps,
         dyn_table_items,
+        sql_fn_deps,
         filter_missing_callees,
         total_dml,
         total_cross_calls,
@@ -1163,6 +1167,7 @@ fn phase3_generate(
     Vec<ConversionError>,
     Vec<crate::generate::itest::ItestAssertionGap>,
     Vec<crate::generate::mapper::DynTablePlaceholder>,
+    Vec<crate::sql_fn_dep::SqlFnDependency>,
 ) {
     let base_package = config.base_package_or_default();
     let output_dir_str = config.output_dir_or_default();
@@ -1187,6 +1192,16 @@ fn phase3_generate(
     let itest_mode =
         config.integration_test.as_ref().and_then(|it| it.mode.as_deref()).unwrap_or("testcontainers").to_string();
 
+    // Issue #153 r7-1: mapper-SQL → DB function dependencies. Resolved once
+    // against function definitions in `sources` (+ filter-dropped packages);
+    // deployable DDL is emitted into itest-schema.sql / db/functions.sql and
+    // non-deployable callees disable the owning ITs (FUNCTION_DEPLOYMENT_GAP).
+    let sql_fn_deps = if config.integration_test.as_ref().and_then(|it| it.enabled).unwrap_or(false) {
+        crate::sql_fn_dep::analyze(&analyzed.packages, &analyzed.filter_dropped)
+    } else {
+        crate::sql_fn_dep::SqlFnDeps::default()
+    };
+
     let schema_map = if config.integration_test.as_ref().and_then(|it| it.enabled).unwrap_or(false) {
         Some(crate::generate::itest::build_full_schema_map(&analyzed.packages, sql_files))
     } else {
@@ -1208,6 +1223,7 @@ fn phase3_generate(
             schema_map_ref,
             &itest_mode,
             encoding,
+            &sql_fn_deps,
         ) {
             errors.push(ConversionError::Io {
                 path: output_dir.to_string_lossy().into_owned(),
@@ -1308,6 +1324,7 @@ fn phase3_generate(
                 sm,
                 encoding,
                 &itest_mode,
+                &sql_fn_deps,
             ) {
                 Err(e) => errors.push(ConversionError::Io {
                     path: pkg.package_name.clone(),
@@ -1323,7 +1340,7 @@ fn phase3_generate(
 
     crate::progress::progress_done("Generate", analyzed.packages.len());
 
-    (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items)
+    (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items, sql_fn_deps.deps)
 }
 
 #[cfg(test)]

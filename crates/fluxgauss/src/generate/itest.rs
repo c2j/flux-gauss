@@ -41,6 +41,7 @@ pub fn write_itest_class(
     precomputed_schema_map: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     encoding: &'static Encoding,
     itest_mode: &str,
+    sql_fn_deps: &crate::sql_fn_dep::SqlFnDeps,
 ) -> std::io::Result<(String, Vec<ItestAssertionGap>)> {
     let mut sorted_injections: Vec<(&String, &String)> = service_injections.iter().collect();
     sorted_injections.sort_by_key(|(k, _)| k.as_str());
@@ -289,6 +290,13 @@ pub fn write_itest_class(
         let suppress_asserts = not_migrated.is_some();
         let not_migrated_reason = not_migrated.as_ref().map(|(r, _)| r.clone());
         let not_migrated_callee = not_migrated.as_ref().map(|(_, c)| c.clone()).unwrap_or_else(|| "-".to_string());
+        // Issue #153 r7-1: mapper SQL calls a SQL function that cannot be
+        // deployed to the target DB (Oracle-dialect DDL / package member /
+        // missing source) — the IT would ERROR with "function does not
+        // exist" on a fresh database. Fail closed: @Disabled + report gap.
+        let fn_gaps = crate::sql_fn_dep::proc_sql_fn_gaps(proc, sql_fn_deps);
+        let fn_gap_reason: Option<String> =
+            if fn_gaps.is_empty() { None } else { Some(format!("FUNCTION_DEPLOYMENT_GAP — {}", fn_gaps.join(", "))) };
         // Issue #153 r6-1: row-count assertions only for deterministic
         // deltas (provable single-row INSERT … VALUES); >=/<= and
         // data-dependent counts are not-asserted instead of vacuously
@@ -349,6 +357,8 @@ pub fn write_itest_class(
             && proc_reaches_unresolved_stub(proc, pkg, all_packages, service_injections, 0, &mut HashSet::new());
         let disabled_reason: Option<String> = if let Some(r) = &not_migrated_reason {
             Some(format!("NOT MIGRATED — {}", r))
+        } else if let Some(g) = &fn_gap_reason {
+            Some(g.clone())
         } else if is_stubbed {
             Some("Converter stub — complex PL/pgSQL pattern requires manual implementation".to_string())
         } else if has_while_loop {
@@ -724,6 +734,7 @@ mod tests_148 {
             &schema_map,
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         assert_eq!(class, "TServiceIntegrationTest");
@@ -781,6 +792,7 @@ mod tests_148 {
             &schema_map,
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         // no OUT param, no DML, not a function → IT ASSERTION MISSING
@@ -840,6 +852,7 @@ mod tests_148 {
             &schema_map,
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content =
@@ -997,6 +1010,7 @@ mod tests_148 {
             schema_map,
             encoding_rs::UTF_8,
             mode,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         std::fs::read_to_string(tmp.path().join(format!("src/test/java/com/example/demo/itest/{}.java", class)))
@@ -1613,6 +1627,7 @@ pub fn write_itest_schema_sql(
     precomputed_schema_map: &HashMap<String, HashMap<String, String>>,
     mode: &str,
     encoding: &'static Encoding,
+    sql_fn_deps: &crate::sql_fn_dep::SqlFnDeps,
 ) -> std::io::Result<()> {
     let schema_map = precomputed_schema_map;
 
@@ -1792,11 +1807,25 @@ pub fn write_itest_schema_sql(
         lines.push("INSERT INTO \"t_products\" (id, name, price, stock_qty, active) SELECT 1, 'Test Product', 10.00, 100, true WHERE NOT EXISTS (SELECT 1 FROM \"t_products\" WHERE id = 1);".to_string());
     }
 
-    let content = lines.join("\n");
+    // Issue #153 r7-1: deployable SQL function dependencies ride along in the
+    // same script (after all tables) and in the standalone db/functions.sql
+    // deployment artifact — identical CREATE FUNCTION content in both.
+    let fn_block = crate::sql_fn_dep::deployable_functions_sql(sql_fn_deps);
+    let content = format!("{}{}", lines.join("\n"), fn_block);
     let res_dir = base_path.join("src/test/resources");
     std::fs::create_dir_all(&res_dir)?;
     let (encoded, _, _) = encoding.encode(&content);
     std::fs::write(res_dir.join("itest-schema.sql"), encoded)?;
+    if !fn_block.is_empty() {
+        let db_dir = base_path.join("db");
+        std::fs::create_dir_all(&db_dir)?;
+        let functions_sql = format!(
+            "-- Deployable SQL function dependencies extracted from mapper SQL.\n-- Identical CREATE FUNCTION statements also appended to src/test/resources/itest-schema.sql.\n{}",
+            fn_block
+        );
+        let (fenc, _, _) = encoding.encode(&functions_sql);
+        std::fs::write(db_dir.join("functions.sql"), fenc)?;
+    }
     Ok(())
 }
 
@@ -3428,6 +3457,7 @@ mod tests {
             &HashMap::new(),
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -3471,6 +3501,7 @@ mod tests {
             &HashMap::new(),
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -3509,6 +3540,7 @@ mod tests {
             &HashMap::new(),
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -3543,6 +3575,7 @@ mod tests {
             &HashMap::new(),
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -3582,6 +3615,7 @@ mod tests {
             &HashMap::new(),
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -3616,6 +3650,7 @@ mod tests {
             &HashMap::new(),
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -3639,7 +3674,15 @@ mod tests {
         });
         let pkg = make_pkg("pkg_inventory", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_itest_schema_sql(dir.path(), &[pkg], &HashMap::new(), "testcontainers", encoding_rs::UTF_8).unwrap();
+        write_itest_schema_sql(
+            dir.path(),
+            &[pkg],
+            &HashMap::new(),
+            "testcontainers",
+            encoding_rs::UTF_8,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
         let schema_path = dir.path().join("src/test/resources/itest-schema.sql");
         assert!(schema_path.exists());
         let content = std::fs::read_to_string(&schema_path).unwrap();
@@ -3673,8 +3716,15 @@ mod tests {
         schema_map.insert("public".to_string(), pub_schema);
 
         let dir = tempfile::tempdir().unwrap();
-        write_itest_schema_sql(dir.path(), std::slice::from_ref(&pkg), &schema_map, "remote", encoding_rs::UTF_8)
-            .unwrap();
+        write_itest_schema_sql(
+            dir.path(),
+            std::slice::from_ref(&pkg),
+            &schema_map,
+            "remote",
+            encoding_rs::UTF_8,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
         let content = std::fs::read_to_string(dir.path().join("src/test/resources/itest-schema.sql")).unwrap();
         assert!(content.contains("CREATE TABLE IF NOT EXISTS \"inventory\""));
         assert!(!content.contains("DROP TABLE"));
@@ -3682,7 +3732,15 @@ mod tests {
         assert!(!content.contains("\"public\""));
 
         let dir2 = tempfile::tempdir().unwrap();
-        write_itest_schema_sql(dir2.path(), &[pkg], &schema_map, "testcontainers", encoding_rs::UTF_8).unwrap();
+        write_itest_schema_sql(
+            dir2.path(),
+            &[pkg],
+            &schema_map,
+            "testcontainers",
+            encoding_rs::UTF_8,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
         let content2 = std::fs::read_to_string(dir2.path().join("src/test/resources/itest-schema.sql")).unwrap();
         assert!(content2.contains("DROP TABLE IF EXISTS \"inventory\" CASCADE"));
         assert!(content2.contains("CREATE TABLE \"inventory\""));
@@ -3862,6 +3920,7 @@ CREATE TABLE BIGFUND.orders (
             &HashMap::new(),
             encoding_rs::UTF_8,
             "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(

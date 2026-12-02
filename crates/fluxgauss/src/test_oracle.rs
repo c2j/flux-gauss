@@ -190,6 +190,8 @@ pub fn disabled_bucket(reason: &str) -> &'static str {
         "disabled_unresolved_stub"
     } else if reason.contains("NOT MIGRATED") {
         "not_migrated"
+    } else if reason.contains("FUNCTION_DEPLOYMENT_GAP") {
+        "function_deployment_gap"
     } else if reason.contains("no effective assertion")
         || reason.contains("cannot exercise runtime-constructed dynamic SQL")
         || reason.contains("Converter stub")
@@ -210,6 +212,8 @@ pub fn unblock_condition(reason: &str) -> &'static str {
         "动态 SQL 依赖运行时表名/片段，需 #148 域级断言或人工 IT"
     } else if reason.contains("NOT MIGRATED") {
         "待 callee 迁移补齐或人工实现业务体后恢复 IT（no-op/注释调用不计为已迁移）"
+    } else if reason.contains("FUNCTION_DEPLOYMENT_GAP") {
+        "待 SQL 函数 DDL 可部署（openGauss 方言转换/手工部署 db/functions.sql）后恢复 IT"
     } else if reason.contains("no effective assertion") {
         "需 #148 域级断言设计（返回值/边界数据）"
     } else if reason.contains("Converter stub") {

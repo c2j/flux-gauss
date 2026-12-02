@@ -17,7 +17,7 @@ pub struct SeverityItem {
 }
 
 /// The kinds rendered under the graded severity section (#149).
-pub const SEVERITY_KINDS: [&str; 7] = [
+pub const SEVERITY_KINDS: [&str; 8] = [
     "unresolved_call",
     "silent_stub",
     "unreachable_branch",
@@ -25,6 +25,7 @@ pub const SEVERITY_KINDS: [&str; 7] = [
     "fixture_schema_drift",
     "dynamic_table_name",
     "not_migrated",
+    "sql_function_dependency",
 ];
 
 #[derive(Debug, Clone)]
@@ -68,6 +69,9 @@ pub struct ConversionReport {
     /// TOBEFIX / fluxgaussUnresolvedFn / commented CALL / procedure not
     /// found, attributed per procedure (caller→callee→reason→source).
     pub unmigrated_scope: Option<crate::unmigrated::UnmigratedScope>,
+    /// Issue #153 r7-1: mapper-SQL → DB function dependencies
+    /// (deployable → itest-schema.sql/db/functions.sql; else FUNCTION_DEPLOYMENT_GAP).
+    pub sql_fn_deps: Vec<crate::sql_fn_dep::SqlFnDependency>,
 }
 
 /// Issue #156-#159 r5: report-graded metrics for the four fixes.
@@ -144,6 +148,7 @@ impl ConversionReport {
             unit_seed_status: Vec::new(),
             code_fixes: None,
             unmigrated_scope: None,
+            sql_fn_deps: Vec::new(),
         }
     }
 
@@ -173,6 +178,9 @@ impl ConversionReport {
                 }
                 "dynamic_table_name" => "### dynamic_table_name（动态表名/片段 ${} — 绑定可运行 / 未绑定已 stub）",
                 "not_migrated" => "### NOT MIGRATED（未迁移 — no-op/注释调用/无业务效果，IT 禁用且无断言）",
+                "sql_function_dependency" => {
+                    "### SQL FUNCTION DEPENDENCY / FUNCTION_DEPLOYMENT_GAP（mapper SQL 调用 DB 函数 — 部署或 IT 禁用）"
+                }
                 _ => "### IT ASSERTION MISSING（集成测试缺有效断言）",
             };
             lines.push(title.to_string());
@@ -235,6 +243,7 @@ impl ConversionReport {
                         "fixture_schema_drift" => "⚠️ 分级: FIXTURE_SCHEMA_DRIFT",
                         "dynamic_table_name" => "⚠️ 分级: dynamic_table_name",
                         "not_migrated" => "⚠️ 分级: NOT MIGRATED",
+                        "sql_function_dependency" => "⚠️ 分级: sql_function_dependency / FUNCTION_DEPLOYMENT_GAP",
                         _ => "⚠️ 分级: IT ASSERTION MISSING",
                     };
                     lines.push(format!("| {} | {} |", label, n));
@@ -344,6 +353,7 @@ impl ConversionReport {
         lines.extend(self.oracle_markdown());
         lines.extend(self.code_fixes_markdown());
         lines.extend(self.unmigrated_markdown());
+        lines.extend(self.sql_fn_deps_markdown());
 
         if !self.warnings.is_empty() {
             lines.push("---".into());
@@ -427,6 +437,7 @@ impl ConversionReport {
             ("disabled_unresolved_stub", "@Disabled unresolved stub 传染"),
             ("disabled_while_loop", "@Disabled while 不可终止"),
             ("not_migrated", "NOT MIGRATED（no-op/注释调用/无业务效果）"),
+            ("function_deployment_gap", "@Disabled FUNCTION_DEPLOYMENT_GAP（SQL 函数不可部署）"),
             ("disabled_other", "@Disabled 其他"),
         ] {
             lines.push(format!("| {} | {} |", label, buckets.get(k).copied().unwrap_or(0)));
@@ -631,6 +642,40 @@ impl ConversionReport {
         lines
     }
 
+    /// Issue #153 r7-1: mapper-SQL → DB function dependency inventory.
+    /// Deployable DDL is emitted into itest-schema.sql + db/functions.sql;
+    /// FUNCTION_DEPLOYMENT_GAP entries disable the owning IT (fail-closed).
+    fn sql_fn_deps_markdown(&self) -> Vec<String> {
+        if self.sql_fn_deps.is_empty() {
+            return Vec::new();
+        }
+        let deployed = self.sql_fn_deps.iter().filter(|d| d.deployable).count();
+        let gaps = self.sql_fn_deps.len() - deployed;
+        let mut lines = vec![
+            "## 🗄️ SQL 函数依赖（mapper SQL 调用 DB 函数 — sql_function_dependency）".into(),
+            String::new(),
+            "mapper SQL 内嵌的 PL/pgSQL 函数调用不会随 Java 产物迁移。可部署 DDL（openGauss 方言）已写入 `src/test/resources/itest-schema.sql` 与 `db/functions.sql`（内容一致）；FUNCTION_DEPLOYMENT_GAP 对应 IT 已 `@Disabled`（fail-closed，fresh DB 不再报 function does not exist）。".to_string(),
+            String::new(),
+            format!("| 依赖条目（函数×caller） | {} | 其中可部署 | {} | FUNCTION_DEPLOYMENT_GAP | {} |", self.sql_fn_deps.len(), deployed, gaps),
+            String::new(),
+            "| 函数 | caller（pkg.proc） | mapper method | 状态 | 源 DDL | 原因 |".into(),
+            "|---|---|---|---|---|---|".into(),
+        ];
+        for d in &self.sql_fn_deps {
+            let status = if d.deployable {
+                "deployed → itest-schema.sql + db/functions.sql"
+            } else {
+                "FUNCTION_DEPLOYMENT_GAP → IT @Disabled"
+            };
+            lines.push(format!(
+                "| `{}` | `{}` | {} | {} | `{}` | {} |",
+                d.display, d.caller, d.mapper_methods, status, d.source_file, d.gap_reason
+            ));
+        }
+        lines.push(String::new());
+        lines
+    }
+
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let content = self.to_markdown();
         std::fs::write(path, content)
@@ -720,6 +765,7 @@ pub fn build_report(
         executed_oracle: None,
         code_fixes: None,
         unmigrated_scope: None,
+        sql_fn_deps: Vec::new(),
         itest_seed_status: Vec::new(),
         unit_seed_status: Vec::new(),
     }

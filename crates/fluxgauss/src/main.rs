@@ -391,6 +391,27 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             },
         });
     }
+    // Issue #153 r7-1: sql_function_dependency — every mapper-SQL → DB
+    // function call is graded: deployable DDL (emitted to itest-schema.sql +
+    // db/functions.sql) or FUNCTION_DEPLOYMENT_GAP (owning IT @Disabled).
+    for dep in &result.sql_fn_deps {
+        severity_items.push(fluxgauss::report::SeverityItem {
+            kind: "sql_function_dependency".into(),
+            seed: seed_for(&dep.caller),
+            caller: dep.caller.clone(),
+            callee: dep.display.clone(),
+            file: dep.source_file.clone(),
+            line: 0,
+            note: if dep.deployable {
+                format!(
+                    "sql_function_dependency — deployed → itest-schema.sql + db/functions.sql（mapper {}）",
+                    dep.mapper_methods
+                )
+            } else {
+                format!("FUNCTION_DEPLOYMENT_GAP — {}（mapper {}）", dep.gap_reason, dep.mapper_methods)
+            },
+        });
+    }
     for m in &result.filter_missing_callees {
         severity_items.push(fluxgauss::report::SeverityItem {
             kind: "unresolved_call".into(),
@@ -530,6 +551,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // Issue #153 r6-5: 未迁移范围 — residual markers in generated services.
     report.unmigrated_scope =
         Some(fluxgauss::unmigrated::scan_unmigrated_scope(std::path::Path::new(&output_dir), &result.packages));
+
+    // Issue #153 r7-1: mapper-SQL → DB function dependency inventory.
+    report.sql_fn_deps = result.sql_fn_deps.clone();
 
     let report_paths = report.save_auto(std::path::Path::new(&output_dir));
 
