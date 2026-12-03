@@ -355,6 +355,17 @@ pub fn write_itest_class(
             && !has_while_loop
             && !has_dynamic_sql
             && proc_reaches_unresolved_stub(proc, pkg, all_packages, service_injections, 0, &mut HashSet::new());
+        // Issue #155 r5: mapper SQL (own or via same/cross-package call
+        // chain) embedding external package constant/member references
+        // (`pkg_mt_constant.bound_left_char`) — PL/pgSQL package state has
+        // no deployable SQL-level object on the target DB, so the IT's
+        // outcome depends on source-side semantics. Fail closed, same
+        // family as FUNCTION_DEPLOYMENT_GAP.
+        let ext_sql_refs = if is_stubbed || has_while_loop || has_dynamic_sql {
+            Vec::new()
+        } else {
+            proc_external_sql_refs_chain(proc, pkg, all_packages, service_injections, sql_fn_deps)
+        };
         let disabled_reason: Option<String> = if let Some(r) = &not_migrated_reason {
             Some(format!("NOT MIGRATED — {}", r))
         } else if let Some(g) = &fn_gap_reason {
@@ -365,6 +376,11 @@ pub fn write_itest_class(
             Some("auto-generated itest cannot terminate while loop".to_string())
         } else if has_dynamic_sql {
             Some("auto-generated itest cannot exercise runtime-constructed dynamic SQL".to_string())
+        } else if !ext_sql_refs.is_empty() {
+            Some(format!(
+                "DETERMINISTIC_SOURCE_SEMANTICS — external package constant/function reference not deployable: {}",
+                ext_sql_refs.join(", ")
+            ))
         } else if reaches_unresolved_stub {
             Some(
                 "procedure reaches unresolved PL/pgSQL function stub (fluxgaussUnresolvedFn throws) — IT blocked until callee resolved (#153)"
@@ -2635,14 +2651,31 @@ pub(crate) fn proc_reaches_unresolved_stub(
     if own_has_stub {
         return true;
     }
+    let mut found = false;
+    for_each_callee(proc, pkg, all_packages, service_injections, &mut |_cpkg, tp| {
+        if !found && proc_reaches_unresolved_stub(tp, _cpkg, all_packages, service_injections, depth + 1, visited) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Invoke `f` on each same-package (`this.x(`) / cross-package
+/// (`xService.y(`) callee reachable from `proc`'s logic lines — shared
+/// traversal used by the fail-closed IT reachability checks (#153/#155 r5).
+fn for_each_callee<F: FnMut(&PackageInfo, &ProcedureInfo)>(
+    proc: &ProcedureInfo,
+    pkg: &PackageInfo,
+    all_packages: &[PackageInfo],
+    service_injections: &std::collections::HashMap<String, String>,
+    f: &mut F,
+) {
     let self_call_re = regex::Regex::new(r"\bthis\.(\w+)\s*\(").unwrap();
     for line in &proc.java_logic_lines {
         for cap in self_call_re.captures_iter(line) {
             let proc_name = crate::naming::java_method_to_snake(&cap[1]);
             if let Some(tp) = pkg.procedures.iter().find(|tp| tp.proc_name == proc_name) {
-                if proc_reaches_unresolved_stub(tp, pkg, all_packages, service_injections, depth + 1, visited) {
-                    return true;
-                }
+                f(pkg, tp);
             }
         }
         for cap in CROSS_CALL_RE.captures_iter(line) {
@@ -2661,14 +2694,60 @@ pub(crate) fn proc_reaches_unresolved_stub(
                 });
             if let Some(ap) = resolved_pkg {
                 if let Some(tp) = ap.procedures.iter().find(|tp| tp.proc_name == proc_name) {
-                    if proc_reaches_unresolved_stub(tp, ap, all_packages, service_injections, depth + 1, visited) {
-                        return true;
-                    }
+                    f(ap, tp);
                 }
             }
         }
     }
-    false
+}
+
+/// Issue #155 r5: collect SQL-level external package references
+/// (`pkg_x.member` constants/variables used as values — no deployable
+/// object on the target DB) across the proc's same/cross-package call
+/// chain (depth-limited, mirrors `proc_reaches_unresolved_stub`).
+/// Non-empty ⇒ the IT's mapper SQL depends on source-side PL/pgSQL
+/// package state → DETERMINISTIC_SOURCE_SEMANTICS fail-closed.
+pub(crate) fn proc_external_sql_refs_chain(
+    proc: &ProcedureInfo,
+    pkg: &PackageInfo,
+    all_packages: &[PackageInfo],
+    service_injections: &std::collections::HashMap<String, String>,
+    sql_fn_deps: &crate::sql_fn_dep::SqlFnDeps,
+) -> Vec<String> {
+    struct Ctx<'a> {
+        all_packages: &'a [PackageInfo],
+        service_injections: &'a std::collections::HashMap<String, String>,
+        sql_fn_deps: &'a crate::sql_fn_dep::SqlFnDeps,
+    }
+    fn dfs(
+        proc: &ProcedureInfo,
+        pkg: &PackageInfo,
+        ctx: &Ctx,
+        depth: usize,
+        visited: &mut HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        const MAX_DEPTH: usize = 3;
+        if depth > MAX_DEPTH {
+            return;
+        }
+        if !visited.insert(format!("{}:{}", pkg.package_name, proc.proc_name)) {
+            return;
+        }
+        for r in crate::sql_fn_dep::proc_sql_external_refs(proc, ctx.sql_fn_deps) {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        for_each_callee(proc, pkg, ctx.all_packages, ctx.service_injections, &mut |cpkg, tp| {
+            dfs(tp, cpkg, ctx, depth + 1, visited, out);
+        });
+    }
+    let ctx = Ctx { all_packages, service_injections, sql_fn_deps };
+    let mut out = Vec::new();
+    dfs(proc, pkg, &ctx, 0, &mut HashSet::new(), &mut out);
+    out.sort();
+    out
 }
 
 /// Issue #153 r6-2: wrap a generated IT method body (everything after the

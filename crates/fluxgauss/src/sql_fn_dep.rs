@@ -52,6 +52,10 @@ pub struct SqlFnDeps {
     /// (openGauss validates plpgsql bodies at CREATE time — a call to a
     /// GAP function would break the whole deployment script).
     good_defs: HashSet<usize>,
+    /// Lowercase package names present in `sources`/`dropped` — qualifiers
+    /// for SQL-level package-member references (`pkg_x.member` used as a
+    /// value, not a `pkg.fn(` call).
+    package_names: HashSet<String>,
 }
 
 #[derive(Debug)]
@@ -325,6 +329,9 @@ pub fn analyze(packages: &[PackageInfo], dropped: &[PackageInfo]) -> SqlFnDeps {
         qualified_index.entry(d.qualified.clone()).or_default().push(i);
     }
     let mut out = SqlFnDeps { bare_index, qualified_index, defs, ..Default::default() };
+    for p in packages.iter().chain(dropped.iter()) {
+        out.package_names.insert(p.package_name.to_lowercase());
+    }
 
     // #166: candidate deploy SQL per def, then fixpoint — openGauss compiles
     // plpgsql bodies at CREATE time, so a function is deployable only when
@@ -454,6 +461,49 @@ pub fn proc_sql_fn_gaps(proc: &ProcedureInfo, deps: &SqlFnDeps) -> Vec<String> {
             if let Some(d) = gap_display {
                 if !hits.contains(&d) {
                     hits.push(d);
+                }
+            }
+        }
+    }
+    hits.sort();
+    hits
+}
+
+fn dotted_chain_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+").unwrap())
+}
+
+/// Issue #155 r5: SQL-level package-member references used as *values* —
+/// `pkg_x.member` (package constants/variables) have no deployable object
+/// on the target DB, so mapper SQL embedding them cannot run
+/// deterministically (DETERMINISTIC_SOURCE_SEMANTICS). Scans whole dotted
+/// chains (`schema.pkg.member`, `pkg.rec.field`): a chain ending in `(` is
+/// a call owned by `proc_sql_fn_gaps`; otherwise every adjacent pair whose
+/// left segment is a package (`pkg_*` prefix or a name seen in
+/// `sources`/`dropped`) is reported. Table-alias column refs (`t.col`)
+/// never match. String literals/comments are masked before scanning.
+/// Returns sorted unique `qual.ident` refs (source case preserved).
+pub fn proc_sql_external_refs(proc: &ProcedureInfo, deps: &SqlFnDeps) -> Vec<String> {
+    let mut hits: Vec<String> = Vec::new();
+    for dml in &proc.dml_statements {
+        let text = dml_sql_text(dml);
+        let (masked, _spans) = crate::generate::mapper::mask_sql_literals(&text);
+        for whole in dotted_chain_re().find_iter(&masked) {
+            // `a.b.c…(` is a (possibly schema-qualified) call — owned by
+            // proc_sql_fn_gaps, not an external value reference.
+            if masked[whole.end()..].trim_start().starts_with('(') {
+                continue;
+            }
+            let segs: Vec<&str> = whole.as_str().split('.').collect();
+            for w in segs.windows(2) {
+                let q_l = w[0].to_lowercase();
+                if !(q_l.starts_with("pkg_") || deps.package_names.contains(&q_l)) {
+                    continue;
+                }
+                let disp = format!("{}.{}", w[0], w[1]);
+                if !hits.contains(&disp) {
+                    hits.push(disp);
                 }
             }
         }
@@ -1251,6 +1301,35 @@ mod tests {
             analyze(&[pkg("PKG_E", vec![caller.clone()]), pkg("BIGFUND", vec![func]), pkg("UTIL", vec![pg])], &[]);
         let gaps = proc_sql_fn_gaps(&caller, &deps);
         assert_eq!(gaps, vec!["BIGFUND.FNC_COM_GETDAY".to_string()]);
+    }
+
+    #[test]
+    fn issue_155r5_external_pkg_refs_flagged() {
+        // Package constant used as a SQL value (`pkg_mt_constant.x`, no
+        // `(` call) — no deployable object on target DB → flagged.
+        let caller = proc_with_dml(
+            "PKG_MT_HANDLE",
+            "write_mt_content",
+            "SELECT instr(#{pCode}, pkg_mt_constant.bound_left_char, -1) FROM sys_dummy",
+        );
+        let deps = analyze(&[pkg("PKG_MT_HANDLE", vec![caller.clone()])], &[]);
+        assert_eq!(proc_sql_external_refs(&caller, &deps), vec!["pkg_mt_constant.bound_left_char".to_string()]);
+
+        // `pkg.fn(` calls belong to proc_sql_fn_gaps — not external refs.
+        let caller2 = proc_with_dml("PKG_G", "prc_c", "SELECT pkg_util.fnc_com_getday('a','b') FROM t");
+        let deps2 = analyze(&[pkg("PKG_G", vec![caller2.clone()])], &[]);
+        assert!(proc_sql_external_refs(&caller2, &deps2).is_empty());
+
+        // Table-alias column refs and string literals never match.
+        let caller3 =
+            proc_with_dml("PKG_H", "prc_d", "SELECT t.inst_num, 'pkg_fake.const' FROM t WHERE t.x = pkg_fake.y");
+        let deps3 = analyze(&[pkg("PKG_H", vec![caller3.clone()])], &[]);
+        assert_eq!(proc_sql_external_refs(&caller3, &deps3), vec!["pkg_fake.y".to_string()]);
+
+        // Non-`pkg_` package qualifier (BIGFUND is a known package name).
+        let caller4 = proc_with_dml("PKG_I", "prc_e", "SELECT bigfund.SUCC_INFO FROM t");
+        let deps4 = analyze(&[pkg("PKG_I", vec![caller4.clone()]), pkg("BIGFUND", vec![])], &[]);
+        assert_eq!(proc_sql_external_refs(&caller4, &deps4), vec!["bigfund.SUCC_INFO".to_string()]);
     }
 
     #[test]
