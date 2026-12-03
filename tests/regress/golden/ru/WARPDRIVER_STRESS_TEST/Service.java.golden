@@ -385,7 +385,73 @@ public class WarpdriverStressTestService {
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape (PROCEDURE) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512
     @Transactional
     public void spGotoDeepEscape(long pBatchId, AtomicReference<Integer> pInvalidCnt) {
-        // TODO: Auto-generated stub — complex PL/pgSQL pattern requires manual implementation
+        class __TxState_spGotoDeepEscape {
+            int __SQLCODE__;
+            String __SQLERRM__;
+            Map<String, Object> blackRec;
+            Map<String, Object> mainRec;
+            Long pBatchId;
+            AtomicReference<Integer> pInvalidCnt;
+            Map<String, Object> riskRec;
+            Map<String, Object> stockRec;
+            Integer vInvalid;
+            Integer vScore;
+            Integer vStock;
+            boolean txDone;
+            Object txRet;
+        }
+        __TxState_spGotoDeepEscape __st = new __TxState_spGotoDeepEscape();
+        __st.pBatchId = pBatchId;
+        __st.pInvalidCnt = pInvalidCnt;
+        transactionTemplate.executeWithoutResult(txStatus -> {
+            __st.blackRec = new HashMap<>();
+            __st.mainRec = new HashMap<>();
+            __st.riskRec = new HashMap<>();
+            __st.stockRec = new HashMap<>();
+            __st.vInvalid = 0;
+            __st.vScore = 0;
+            __st.vStock = 0;
+            __st.__SQLERRM__ = "";
+            __st.__SQLCODE__ = 0;
+            mainLoop: while (true) {
+                for (Map<String, Object> _mainRec : java.util.Collections.<Map<String, Object>>emptyList()) {
+                    __st.mainRec = _mainRec;
+                    for (Map<String, Object> _blackRec : java.util.Collections.<Map<String, Object>>emptyList()) {
+                        __st.blackRec = _blackRec;
+                        __st.vInvalid = __st.vInvalid + 1;
+                        warpdriverStressTestMapper.updateBulkOrders_4(__st.pBatchId,  __st.mainRec);
+                        continue;
+                    }
+                    for (Map<String, Object> _riskRec : java.util.Collections.<Map<String, Object>>emptyList()) {
+                        __st.riskRec = _riskRec;
+                        try {
+                            { Object _val = warpdriverStressTestMapper.selectCustomerRisk_1(__st.pBatchId,  __st.mainRec,  __st.riskRec); if (_val != null) __st.vScore = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
+                            if (__st.vScore > java.util.Optional.ofNullable((Number) (__st.riskRec.get("threshold"))).map(Number::longValue).orElse(0L)) {
+                                __st.vInvalid = __st.vInvalid + 1;
+                                warpdriverStressTestMapper.updateBulkOrders_5(__st.pBatchId,  __st.mainRec,  __st.riskRec);
+                                continue;
+                            }
+                        } catch (BusinessException __e2) { // NO_DATA
+                            __st.__SQLERRM__ = __e2.getMessage();
+                            __st.__SQLCODE__ = -1;
+                        }
+                    }
+                    for (Map<String, Object> _stockRec : java.util.Collections.<Map<String, Object>>emptyList()) {
+                        __st.stockRec = _stockRec;
+                        { Object _val = warpdriverStressTestMapper.selectInventory_1(__st.pBatchId,  __st.stockRec); if (_val != null) __st.vStock = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
+                        if (__st.vStock < java.util.Optional.ofNullable((Number) (__st.stockRec.getOrDefault("requiredQty", __st.stockRec.get("required_qty")))).map(Number::longValue).orElse(0L)) {
+                            __st.vInvalid = __st.vInvalid + 1;
+                            warpdriverStressTestMapper.updateBulkOrders_6(__st.pBatchId,  __st.mainRec,  __st.stockRec);
+                            continue;
+                        }
+                    }
+                    warpdriverStressTestMapper.updateBulkOrders_7(__st.pBatchId,  __st.mainRec);
+                }
+                __st.pInvalidCnt.set(__st.vInvalid);
+                // COMMIT → tx segment
+            }
+        });
+        if (__st.txDone) { return; }
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine (PROCEDURE) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:517-632

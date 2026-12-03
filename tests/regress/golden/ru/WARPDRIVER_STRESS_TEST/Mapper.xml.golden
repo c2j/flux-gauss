@@ -85,25 +85,10 @@
                 LIMIT 1
     </select>
 
-    <!-- Source: {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_4 -->
-    <select id="selectSpGotoDeepEscape_4" parameterType="long" resultType="java.util.LinkedHashMap">
-        ( SELECT order_id, customer_id, order_type FROM bulk_orders WHERE batch_id = #{pBatchId, jdbcType=BIGINT, javaType=Long} AND process_flag = 'N' )
-    </select>
-
-    <!-- Source: {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_5 -->
-    <select id="selectSpGotoDeepEscape_5" resultType="java.util.LinkedHashMap">
-        ( SELECT 1 FROM black_list WHERE customer_id = #{mainRec.customerId} AND active = 'Y' )
-    </select>
-
     <!-- Source: {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.updateBulkOrders_4 -->
     <update id="updateBulkOrders_4">
         UPDATE bulk_orders SET process_flag = 'BLACKLIST', process_time = current_timestamp WHERE order_id = #{mainRec.orderId}
     </update>
-
-    <!-- Source: {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_6 -->
-    <select id="selectSpGotoDeepEscape_6" resultType="java.util.LinkedHashMap">
-        ( SELECT rule_id, threshold FROM risk_rules WHERE rule_type = #{mainRec.orderType} )
-    </select>
 
     <!-- Source: {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectCustomerRisk_1 -->
     <select id="selectCustomerRisk_1" resultType="int">
@@ -115,11 +100,6 @@
     <update id="updateBulkOrders_5">
         UPDATE bulk_orders SET process_flag = 'RISK_REJECT', reject_reason = 'RULE_' || #{riskRec.ruleId} WHERE order_id = #{mainRec.orderId}
     </update>
-
-    <!-- Source: {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_7 -->
-    <select id="selectSpGotoDeepEscape_7" resultType="java.util.LinkedHashMap">
-        ( SELECT product_id, required_qty FROM order_items WHERE order_id = #{mainRec.orderId} )
-    </select>
 
     <!-- Source: {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectInventory_1 -->
     <select id="selectInventory_1" resultType="int">

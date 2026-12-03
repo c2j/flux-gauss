@@ -804,13 +804,21 @@ fn is_ident_byte(b: u8) -> bool {
 
 /// Body-level dialect rewrites safe inside openGauss plpgsql.
 fn rewrite_body_dialect(body: &str) -> String {
+    // Issue #155 r4 非阻塞1：改写只作用于字符串字面量/注释之外的文本——
+    // `'SYSDATE'`、`'NVL(a,b)'`、`'FROM DUAL'` 字面量内容必须原样保留
+    // （此前 `RETURN 'SYSDATE';` 被误改成 `RETURN 'now()';'`）。
+    fn masked_replace(s: &str, re: &Regex, to: &str) -> String {
+        let (masked, spans) = crate::generate::mapper::mask_sql_literals(s);
+        let replaced = re.replace_all(&masked, to).to_string();
+        crate::generate::mapper::restore_sql_literals(&replaced, &spans)
+    }
     let mut s = body.to_string();
     // NVL(a,b) → COALESCE(a,b); NVL2/DECODE already rejected upstream.
-    s = Regex::new(r"(?i)\bNVL\s*\(").unwrap().replace_all(&s, "COALESCE(").to_string();
-    s = Regex::new(r"(?i)\bSYSDATE\b").unwrap().replace_all(&s, "now()").to_string();
+    s = masked_replace(&s, &Regex::new(r"(?i)\bNVL\s*\(").unwrap(), "COALESCE(");
+    s = masked_replace(&s, &Regex::new(r"(?i)\bSYSDATE\b").unwrap(), "now()");
     // `FROM DUAL` has no PG equivalent; `SELECT … INTO v FROM DUAL` lowers to
     // `SELECT … INTO v` which plpgsql accepts.
-    s = Regex::new(r"(?i)\bFROM\s+DUAL\b").unwrap().replace_all(&s, "").to_string();
+    s = masked_replace(&s, &Regex::new(r"(?i)\bFROM\s+DUAL\b").unwrap(), "");
     s
 }
 
@@ -1135,6 +1143,29 @@ mod tests {
         assert!(sql.contains("CREATE OR REPLACE FUNCTION getday("), "{sql}");
         assert!(sql.contains("p_i_scdm varchar"), "{sql}");
         assert!(sql.contains("RETURNS varchar"), "{sql}");
+    }
+
+    #[test]
+    fn issue_155r4_dialect_rewrites_skip_string_literals() {
+        // `'SYSDATE'`/`'NVL('`/`'FROM DUAL'` inside string literals must
+        // survive verbatim; real occurrences outside literals still rewrite.
+        let ddl = "CREATE OR REPLACE FUNCTION f() RETURN VARCHAR2 IS\nBEGIN\n  RETURN 'SYSDATE';\nEND;";
+        let sql = translate_oracle_fn_ddl(ddl).expect("should translate");
+        assert!(sql.contains("RETURN 'SYSDATE';"), "{sql}");
+        assert!(!sql.contains("now()"), "{sql}");
+
+        let ddl2 = "CREATE OR REPLACE FUNCTION g(p_x VARCHAR2) RETURN VARCHAR2 IS\nBEGIN\n  RETURN 'NVL(a,b) FROM DUAL';\nEND;";
+        let sql2 = translate_oracle_fn_ddl(ddl2).expect("should translate");
+        assert!(sql2.contains("RETURN 'NVL(a,b) FROM DUAL';"), "{sql2}");
+        assert!(!sql2.contains("COALESCE("), "{sql2}");
+
+        // Real (non-literal) occurrences still rewrite.
+        let ddl3 = "CREATE OR REPLACE FUNCTION h() RETURN TIMESTAMP IS\nBEGIN\n  RETURN SYSDATE;\nEND;";
+        let sql3 = translate_oracle_fn_ddl(ddl3).expect("should translate");
+        assert!(sql3.contains("RETURN now();"), "{sql3}");
+        let ddl4 = "CREATE OR REPLACE FUNCTION i(p_a VARCHAR2, p_b VARCHAR2) RETURN VARCHAR2 IS\nBEGIN\n  RETURN NVL(p_a, p_b);\nEND;";
+        let sql4 = translate_oracle_fn_ddl(ddl4).expect("should translate");
+        assert!(sql4.contains("COALESCE(p_a, p_b)"), "{sql4}");
     }
 
     #[test]

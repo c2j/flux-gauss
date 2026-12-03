@@ -18,7 +18,7 @@ public class Issue155Service {
         this.issue155Mapper = issue155Mapper;
     }
 
-    // Source: pkg_issue155.prc_dyn_frag (PROCEDURE) — {FIXTURES_ROOT}/issue_155_concat_fragments.sql:14-32
+    // Source: pkg_issue155.prc_dyn_frag (PROCEDURE) — {FIXTURES_ROOT}/issue_155_concat_fragments.sql:19-37
     @Transactional
     public void prcDynFrag(String pIOperationNo, String pIUsage, String pIValue) {
         String vSql = "";
@@ -31,5 +31,34 @@ public class Issue155Service {
         vSql = String.valueOf(String.valueOf(String.valueOf(String.valueOf("delete from ").concat(String.valueOf(vTableName))).concat(String.valueOf(" where id = :1"))).concat(String.valueOf(vSqlUsage))).concat(String.valueOf(vSqlDiff));
         issue155Mapper.deletePrcDynFrag(pIOperationNo,  pIUsage,  pIValue,  String.valueOf(pIValue).toUpperCase());
         issue155Mapper.updatePrcDynFrag(pIOperationNo, pIUsage, pIValue, String.valueOf(pIValue.trim()).toUpperCase());
+    }
+
+    // Source: pkg_issue155.prc_branch_val_frag (PROCEDURE) — {FIXTURES_ROOT}/issue_155_concat_fragments.sql:42-55
+    public void prcBranchValFrag(boolean pFlag, String pId) {
+        String vFrag = "";
+        String vSql = "";
+        String vVal = "X";
+        if (pFlag) {
+            vVal = "Y";
+            vFrag = " AND grp = 'B'";
+        }
+        vSql = String.valueOf(String.valueOf(String.valueOf("select * from t_issue155 where code = ").concat(String.valueOf(vVal))).concat(String.valueOf(vFrag))).concat(String.valueOf(" and id = :1"));
+        issue155Mapper.selectPrcBranchValFrag(pFlag,  pId,  vFrag);
+    }
+
+    // Source: pkg_issue155.prc_mixed_bind (PROCEDURE) — {FIXTURES_ROOT}/issue_155_concat_fragments.sql:60-66
+    public void prcMixedBind(String pA, String pId) {
+        String vSql = "";
+        vSql = "select * from t_issue155 where id = :1 and tag = :p_id";
+        issue155Mapper.selectPrcMixedBind(pA,  pId);
+    }
+
+    // Source: pkg_issue155.prc_lit_value (PROCEDURE) — {FIXTURES_ROOT}/issue_155_concat_fragments.sql:70-77
+    public void prcLitValue() {
+        String vSql = "";
+        String vVal = "";
+        vVal = "X";
+        vSql = String.valueOf("select * from t_issue155 where code = ").concat(String.valueOf(vVal));
+        issue155Mapper.selectPrcLitValue();
     }
 }

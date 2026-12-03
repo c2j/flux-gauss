@@ -372,6 +372,13 @@ pub struct ProcedureInfo {
     /// 赋值会移除条目（Python 存 AST 全量内联，Rust 侧先覆盖字面量形态）。
     pub sql_expr_vars: HashMap<String, String>,
 
+    /// Issue #155 r4: `sql_expr_vars` 中源自**字符串字面量**赋值的变量
+    /// （lowercased）。concat 内联时按落点上下文决定引号语义——标识符位置
+    /// （表名/列名，如 `'t_issue155'`）原文内联，值位置（`code = ` 之后）
+    /// 按 SQL 字面量规则补引号（`'X'` → `code = 'X'`）；SQL 片段内容
+    /// （`looks_like_sql_fragment` 命中）与数值字面量不经此集合。
+    pub sql_expr_vars_str: HashSet<String>,
+
     /// Issue #155 (Python `_inline_unquote_next` 对偶): concat 内联变量后，
     /// 下一字面量若以 `'` 开头则去掉该引号（内联片段与字面量引号边界合并）。
     pub inline_unquote_next: bool,
@@ -455,6 +462,7 @@ impl ProcedureInfo {
             for_range_vars: HashSet::new(),
             concat_bind_seq: 0,
             sql_expr_vars: HashMap::new(),
+            sql_expr_vars_str: HashSet::new(),
             inline_unquote_next: false,
             concat_expr_counter: 0,
             sql_fragment_vars: HashSet::new(),

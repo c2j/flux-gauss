@@ -1088,6 +1088,55 @@ fn is_identifier_context(parts: &[String]) -> bool {
     !trailing.ends_with('=')
 }
 
+/// Issue #155 r4: 字面量**内容**（不含外围引号）是否构成 SQL 片段——
+/// 以子句关键字开头（`AND`/`WHERE`/`SELECT`…）、含比较/拼接操作符
+/// （` = `/`<>`,`||`,`:=`,`::`）、绑定记号（`:name`/`${}`/`#{}`）或
+/// `REPLACE(`/`IN (`/`LIKE`/`BETWEEN`/`IS NULL` 等构成。普通值
+/// （`'X'`、`'t_issue155'`、`'A=B'` 无空格等号）返回 false。
+fn looks_like_sql_fragment(content: &str) -> bool {
+    static FRAG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = FRAG_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:and|or|where|select|insert|update|delete|set|order|group|having|limit|offset|union|minus|intersect|values|into|from|join|inner|left|right|full|cross|on|using|for|fetch)\b|\s=\s|[=(]\s*=|\|\||:=|::|:\s*[a-z_]\w*|\$\{|#\{|\breplace\s*\(|\bin\s*\(|\blike\b|\bbetween\b|\bis\s+(?:not\s+)?null\b",
+        )
+        .unwrap()
+    });
+    re.is_match(content)
+}
+
+/// `sql_expr_vars` 已存内容是否为 SQL 片段——带引号存储的值字面量先剥壳
+/// 再判（r4 后字符串字面量仍存裸内容，此处兼容两种形态）。
+fn stored_sql_expr_is_fragment(stored: &str) -> bool {
+    let inner = if stored.len() >= 2 && stored.starts_with('\'') && stored.ends_with('\'') {
+        &stored[1..stored.len() - 1]
+    } else {
+        stored
+    };
+    looks_like_sql_fragment(inner)
+}
+
+/// Issue #155 r4 阻塞1：赋值表达式是否确实产出 SQL 片段——字面量内容
+/// 命中 `looks_like_sql_fragment`、`||` 拼接的任一侧为片段、引用已确认
+/// 片段变量（`sql_fragment_vars` 或 `sql_expr_vars` 中片段内容）、或
+/// `REPLACE()` 模板改写。普通字符串/数值赋值返回 false，不得标记。
+fn expr_is_sql_fragment(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> bool {
+    use ogsql_parser::ast::{Expr, Literal};
+    match expr {
+        Expr::Literal(Literal::String(s)) => looks_like_sql_fragment(s),
+        Expr::Literal(_) => false,
+        Expr::BinaryOp { op, left, right } if op == "||" => {
+            expr_is_sql_fragment(left, proc) || expr_is_sql_fragment(right, proc)
+        }
+        Expr::PlVariable(name) | Expr::ColumnRef(name) if !name.is_empty() => {
+            let v = ident_string(&name[name.len() - 1]).to_lowercase();
+            proc.sql_fragment_vars.contains(&v)
+                || proc.sql_expr_vars.get(&v).is_some_and(|s| stored_sql_expr_is_fragment(s))
+        }
+        Expr::FunctionCall { name, .. } => name.last().is_some_and(|n| n.eq_ignore_ascii_case("replace")),
+        _ => false,
+    }
+}
+
 /// Issue #155: concat 变量 → 占位符。`sql_fragment_vars`（IF/ELSIF/ELSE
 /// 分支内赋值的变量）承载条件计算出的 SQL 片段 —— 发 `${}` 原文替换参数，
 /// 由 Java 侧条件赋值产出最终文本；流不敏感的 `sql_expr_vars` 内联会丢
@@ -1108,7 +1157,18 @@ fn emit_concat_var(
     // Issue #144 batch4d (Python `sql_expr_vars` 对偶): 字面量
     // 赋值的变量在 concat 中展开为 SQL 片段，不发参数。
     if let Some(inline) = proc.sql_expr_vars.get(&var_name.to_lowercase()).cloned() {
-        parts.push(inline);
+        // Issue #155 r4 阻塞2：字符串字面量值在**值位置**（`code = ` 之后）
+        // 内联须保留引号语义（`'X'` → `code = 'X'`）；标识符位置
+        // （`delete from ` 之后的表名）与 SQL 片段内容仍原文内联。
+        let var_key = var_name.to_lowercase();
+        let quote_value = proc.sql_expr_vars_str.contains(&var_key)
+            && !is_identifier_context(parts)
+            && !looks_like_sql_fragment(&inline);
+        if quote_value {
+            parts.push(format!("'{}'", inline.replace('\'', "''")));
+        } else {
+            parts.push(inline);
+        }
         proc.inline_unquote_next = true;
         return;
     }
@@ -1154,16 +1214,22 @@ fn null_out_of_scope_range_binds(proc: &mut ProcedureInfo, names: &[String]) {
     }
 }
 
-/// Issue #155: 预标记条件分支中被赋值的变量（lowercased 入
+/// Issue #155: 预标记条件分支中被赋值的**SQL 片段**变量（lowercased 入
 /// `sql_fragment_vars`）。递归覆盖嵌套 IF/CASE/Block/循环体，保证外层
 /// concat 展平时内层条件赋值已被标记。
+/// Issue #155 r4 阻塞1：标记条件收紧——仅当赋值表达式确实产出 SQL 片段
+/// （`expr_is_sql_fragment`：片段字面量/片段拼接/已确认片段变量/REPLACE）
+/// 才标记；分支内普通值变量（`v_val := 'Y'`、数值赋值）不标，仍走
+/// `sql_expr_vars` 字面量内联（保留引号语义）。
 fn mark_branch_assigned_vars(stmts: &[ogsql_parser::ast::plpgsql::PlStatement], proc: &mut ProcedureInfo) {
     use ogsql_parser::ast::plpgsql::PlStatement;
     for s in stmts {
         match s {
-            PlStatement::Assignment { target, .. } => {
+            PlStatement::Assignment { target, expression } => {
                 if let Some(v) = extract_assignment_target_name(target) {
-                    proc.sql_fragment_vars.insert(v.to_lowercase());
+                    if expr_is_sql_fragment(expression, proc) {
+                        proc.sql_fragment_vars.insert(v.to_lowercase());
+                    }
                 }
             }
             PlStatement::If(inner) => {
@@ -1285,9 +1351,41 @@ fn using_arg_replacement(
     synthesized_args.iter().find(|(p, _)| *p == pos).map(|(_, ph)| format!("#{{{}}}", ph))
 }
 
-/// 把 `sql` 中按出现顺序的 `:name` 绑定替换为 `start_pos` 起的 USING
-/// 实参占位符；返回 (新 SQL, 下一个可用 USING 位置)。无对应实参的
-/// 绑定原样保留。
+/// Issue #155 r4 阻塞3：`:name` 绑定名 → USING 实参位置（1 基）。
+/// 先按名字匹配——精确（忽略大小写）、去 `_` 后相等、`p_`/`v_` 前缀形态
+/// （`seq_no` ↔ `p_seq_no`）、或 `_` 边界后缀（`b` ↔ `p_b`）；全部 USING
+/// 实参都不匹配时返回 None，由调用方退回顺序消费。
+fn find_using_pos_for_bind(bind: &str, using_args: &[ogsql_parser::ast::plpgsql::PlUsingArg]) -> Option<usize> {
+    let bind_l = bind.to_lowercase();
+    let bind_sq: String = bind_l.chars().filter(|c| *c != '_').collect();
+    let suffix_hit =
+        |arg_l: &str| -> bool { arg_l.ends_with(&format!("_{}", bind_l)) || bind_l.ends_with(&format!("_{}", arg_l)) };
+    // Pass 1: 精确 / 去下划线相等（强匹配，跨全部实参取首个）。
+    for (i, arg) in using_args.iter().enumerate() {
+        let Some(name) = extract_var_name_from_expr(&arg.argument) else { continue };
+        let n_l = name.to_lowercase();
+        let n_sq: String = n_l.chars().filter(|c| *c != '_').collect();
+        if n_l == bind_l || n_sq == bind_sq {
+            return Some(i + 1);
+        }
+    }
+    // Pass 2: `_` 边界后缀匹配（`p_`/`v_` 前缀参数 ↔ 裸绑定名）。
+    for (i, arg) in using_args.iter().enumerate() {
+        let Some(name) = extract_var_name_from_expr(&arg.argument) else { continue };
+        if suffix_hit(&name.to_lowercase()) {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+/// 把 `sql` 中 `:name` 命名绑定替换为对应 USING 实参占位符。
+/// Issue #155 r4 阻塞3：位置绑定 `:1`/`:2`… 已按序号映射 USING[0]/[1]；
+/// 命名绑定 `:name` 必须映射到**名字在 USING 中的实际位置**（`:b` →
+/// `USING …, p_b` 的第 2 位），不得从位置 1 顺序重启——否则 `:1` + `:b`
+/// 混用时 `:b` 错绑第一个实参、末位实参被静默丢弃。名字匹配不到的绑定
+/// 退回 `start_pos` 起的顺序消费（保持旧行为兜底）。
+/// 返回 (新 SQL, 下一个可用顺序位置)。
 fn apply_named_binds(
     sql: &str,
     start_pos: usize,
@@ -1301,19 +1399,24 @@ fn apply_named_binds(
     }
     let mut out = String::with_capacity(sql.len());
     let mut last = 0;
-    let mut pos = start_pos;
+    let mut fallback_pos = start_pos;
     for (s, e) in spans {
         out.push_str(&sql[last..s]);
+        let bind_name = &sql[s + 1..e];
+        let matched = find_using_pos_for_bind(bind_name, using_args);
+        let pos = matched.unwrap_or(fallback_pos);
         if let Some(rep) = using_arg_replacement(pos, using_args, proc, synthesized_args) {
             out.push_str(&rep);
-            pos += 1;
+            if matched.is_none() {
+                fallback_pos += 1;
+            }
         } else {
             out.push_str(&sql[s..e]);
         }
         last = e;
     }
     out.push_str(&sql[last..]);
-    (out, pos)
+    (out, fallback_pos)
 }
 
 fn flatten_concat_inner(
@@ -3373,25 +3476,33 @@ pub fn process_statement(
                 use ogsql_parser::ast::{Expr as _AExpr, Literal as _ALit};
                 match expression {
                     _AExpr::Literal(_ALit::String(s)) => {
+                        let key = var_name.to_lowercase();
                         // 空串字面量不内联 —— Python 侧 `''` 赋值后 concat 仍发
                         // `${var}` 参数（`issue_144_mapper_arg_fields` golden 口径）。
                         if s.is_empty() {
-                            proc.sql_expr_vars.remove(&var_name.to_lowercase());
+                            proc.sql_expr_vars.remove(&key);
+                            proc.sql_expr_vars_str.remove(&key);
                         } else {
                             // Issue #155: 存字面量**内容**（` AND usage = 'T'`），
                             // concat 内联时原样拼接——此前再包一层引号并转义
                             // 产生 `' AND usage = ''T'''` 非法字面量残片。
-                            proc.sql_expr_vars.insert(var_name.to_lowercase(), s.clone());
+                            // Issue #155 r4: 记入 sql_expr_vars_str —— 值位置
+                            // 内联时按需补引号（emit_concat_var）。
+                            proc.sql_expr_vars.insert(key.clone(), s.clone());
+                            proc.sql_expr_vars_str.insert(key);
                         }
                     }
                     _AExpr::Literal(_ALit::Integer(n)) => {
                         proc.sql_expr_vars.insert(var_name.to_lowercase(), n.to_string());
+                        proc.sql_expr_vars_str.remove(&var_name.to_lowercase());
                     }
                     _AExpr::Literal(_ALit::Float(f)) => {
                         proc.sql_expr_vars.insert(var_name.to_lowercase(), f.clone());
+                        proc.sql_expr_vars_str.remove(&var_name.to_lowercase());
                     }
                     _ => {
                         proc.sql_expr_vars.remove(&var_name.to_lowercase());
+                        proc.sql_expr_vars_str.remove(&var_name.to_lowercase());
                     }
                 }
                 // Issue #155: `v_sql := REPLACE(v_sql, ':token', expr)` ——

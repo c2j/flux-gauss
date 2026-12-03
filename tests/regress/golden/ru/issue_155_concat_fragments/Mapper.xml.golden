@@ -3,14 +3,32 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.demo.mapper.Issue155Mapper">
 
-    <!-- Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql:14-32 — pkg_issue155.prc_dyn_frag.deletePrcDynFrag -->
+    <!-- Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql:19-37 — pkg_issue155.prc_dyn_frag.deletePrcDynFrag -->
     <delete id="deletePrcDynFrag">
         delete from t_issue155 where id = #{argx1} AND usage = 'T' AND grp = 'B'
     </delete>
 
-    <!-- Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql:14-32 — pkg_issue155.prc_dyn_frag.updatePrcDynFrag -->
+    <!-- Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql:19-37 — pkg_issue155.prc_dyn_frag.updatePrcDynFrag -->
     <update id="updatePrcDynFrag">
         UPDATE t_issue155 t SET t.__fluxgauss_unresolved_table_name__ /* fidelityStub: unresolved dynamic table/fragment */ = #{pIValue, jdbcType=VARCHAR, javaType=String} WHERE id = #{pIOperationNo, jdbcType=VARCHAR, javaType=String} AND usage = 'T'
     </update>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql:42-55 — pkg_issue155.prc_branch_val_frag.selectPrcBranchValFrag -->
+    <select id="selectPrcBranchValFrag" resultType="java.util.LinkedHashMap">
+        select * from t_issue155 where code = 'Y'${vFrag} and id = #{pId, jdbcType=VARCHAR, javaType=String}
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql:60-66 — pkg_issue155.prc_mixed_bind.selectPrcMixedBind -->
+    <select id="selectPrcMixedBind" resultType="java.util.LinkedHashMap">
+        select * from t_issue155 where id = #{pA, jdbcType=VARCHAR, javaType=String} and tag = #{pId, jdbcType=VARCHAR, javaType=String}
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql:70-77 — pkg_issue155.prc_lit_value.selectPrcLitValue -->
+    <select id="selectPrcLitValue" resultType="java.util.LinkedHashMap">
+        select * from t_issue155 where code = 'X'
+                LIMIT 1
+    </select>
 
 </mapper>
