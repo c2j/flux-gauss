@@ -426,6 +426,7 @@ public class GaussCompleteExamplesService {
                 }
             } catch (Exception e2) { // EXCEPTION handlers — src: gauss_complete_examples.sql:247
                 if ((vCursorResult != null)) {
+                    // [EMPTY-BRANCH] then 体在源→Java 转换中整体丢失
                     // Close
                 }
                 transactionManager.rollback(_txSt0);

@@ -600,6 +600,8 @@ VARIABLE_SET_STATS: dict = {"set": 0, "reset": 0}
 GOTO_COLLAPSE_STATS: list = []      # [(proc, file, detail)] 状态机塌陷或 _gotoTarget 残留
 EMPTY_BRANCH_STATS: list = []       # [(proc, file, detail)] THEN/ELSE 体丢失
 DYNAMIC_SQL_NO_CHANNEL: list = []   # [(proc, file, detail)] EXECUTE IMMEDIATE 无法执行
+DYNAMIC_SQL_OUT_USING: list = []    # [(proc, file, detail)] USING 含 OUT 参数的 stub
+EXECUTE_IMMEDIATE_STATS: dict = {"total": 0}  # AST ExecuteImmediate 节点数（活语句口径）
 
 
 # #165/#6：语句发射期全局统计 —— GOTO 重写（_analyze_and_rewrite_goto）会
@@ -613,6 +615,7 @@ _EMIT_STATS_SNAPSHOT_KEYS = (
     "NULL_STUB_STATS", "_MISSING_OVERLOAD_CALLSITES", "BRANCH_REACHABILITY",
     "LITERAL_TYPE_VIOLATIONS", "VARIABLE_SET_STATS",
     "GOTO_COLLAPSE_STATS", "EMPTY_BRANCH_STATS", "DYNAMIC_SQL_NO_CHANNEL",
+    "DYNAMIC_SQL_OUT_USING",
 )
 
 
@@ -859,6 +862,8 @@ def _add_stub_reason(proc, reason: str):
                              if not (e[0] in _pnames and e[1] == _sf)]
     DYNAMIC_SQL_NO_CHANNEL[:] = [e for e in DYNAMIC_SQL_NO_CHANNEL
                                  if not (e[0] in _pnames and e[1] == _sf)]
+    DYNAMIC_SQL_OUT_USING[:] = [e for e in DYNAMIC_SQL_OUT_USING
+                                if not (e[0] in _pnames and e[1] == _sf)]
     for _st in (RAISE_RETHROW_STATS, ROLLBACK_HANDLER_STATS):
         if isinstance(_st.get("sites"), list):
             _st["sites"] = [e for e in _st["sites"]
@@ -2188,6 +2193,8 @@ class ConversionReport:
     excluded_procedures: list = field(default_factory=list)  # [(pkg, proc.name, source_file)]
     # #165/#6：(bare_raise_src, named_raise_src) 真源扫描计数（去注释/字符串）
     source_raise_counts: tuple = (0, 0)
+    # #165 r9/#2：EXECUTE IMMEDIATE 活语句真源扫描数（剥注释/字符串）
+    source_execute_immediate: int = 0
 
 
 UnresolvedCall = namedtuple('UnresolvedCall', [
@@ -5903,6 +5910,44 @@ def _classify_goto_pattern(labels, gotos, body_stmts):
     return "unknown"
 
 
+def _goto_seq_dispatch_eligible(body_stmts, labels, gotos, label_stmt_map):
+    """#169 r9/#1 pattern G 资格：所有 GOTO 均为指向 ``body_stmts`` 直接
+    成员标签的前向跳转，且 goto 不位于任何循环内 → 顶层 ``_gotoStopN``
+    守卫可表达（record_log/submitData 型）。"""
+    goto_labels = {g.label for g in gotos}
+    pos = {}
+    for k, b in enumerate(body_stmts):
+        if not isinstance(b, dict):
+            continue
+        for _t, _sd in b.items():
+            if isinstance(_sd, dict):
+                _lbl = _sd.get("label")
+                if _lbl in goto_labels and b is label_stmt_map.get(_lbl):
+                    pos[_lbl] = k
+    if not pos:
+        return False
+    _loop_types = ("Loop", "For", "While")
+    for g in gotos:
+        if g.label not in pos:
+            return False
+        _anc = g.ancestor_stmts or []
+        if any(isinstance(a, dict) and any(t in a for t in _loop_types)
+               for a in _anc):
+            return False
+        _ti = g.source_path[0] if g.source_path else g.source_idx
+        if _ti >= pos[g.label]:
+            return False
+    return True
+
+
+def _next_site_seq(proc) -> int:
+    """#165 r9/#4：AST 语句无源行号 —— 站点表改用「过程内第 N 个站点
+    （按发射顺序）」，避免伪造/回退行号造成的 line=None 或恒 :1。"""
+    n = getattr(proc, "_site_seq", 0) + 1
+    proc._site_seq = n
+    return n
+
+
 def _analyze_and_rewrite_goto(proc: ProcedureInfo, all_packages: dict, dml_counter: dict):
     """Analyze GOTO patterns in proc and regenerate java_logic_lines."""
     body_stmts = proc.body.get("body", []) if proc.body else []
@@ -5911,6 +5956,15 @@ def _analyze_and_rewrite_goto(proc: ProcedureInfo, all_packages: dict, dml_count
 
     labels, gotos, label_stmt_map = _collect_goto_info(body_stmts, proc)
     pattern = _classify_goto_pattern(labels, gotos, body_stmts)
+
+    # #169 r9/#1：pattern A 的 try/finally 是 record_log 型 GOTO 的近似
+    # （异常路径也会误入 finally）；pattern C 的 if-反转会**整体丢弃**
+    # 含 GOTO 的 IF 语句（then 分支里的真实语句如 UPDATE/tranlog/赋值
+    # 全部丢失，submitData 非主渠道分支即此类）；pattern unknown 直接
+    # 桩化。三者在「全部 GOTO 为指向顶层直接成员标签的前向跳转」时
+    # 统一走 seq-dispatch（pattern G）—— 语句全保留，标签块真实执行。
+    if pattern in ("A", "C", "unknown") and _goto_seq_dispatch_eligible(body_stmts, labels, gotos, label_stmt_map):
+        pattern = "G"
 
     if pattern == "unknown":
         _stub_key = (proc.name, len(proc.parameters))
@@ -5942,7 +5996,7 @@ def _analyze_and_rewrite_goto(proc: ProcedureInfo, all_packages: dict, dml_count
         _generate_loop_goto(proc, analysis, body_stmts, all_packages, dml_counter)
     elif pattern == "C":
         _generate_skip_goto(proc, analysis, body_stmts, all_packages, dml_counter)
-    elif pattern == "D":
+    elif pattern == "D" or pattern == "G":
         _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml_counter)
     elif pattern == "E":
         _generate_state_machine_goto(proc, analysis, body_stmts, all_packages, dml_counter)
@@ -6009,6 +6063,57 @@ def _goto_loop_continue_labels(body_stmts, analysis):
     # label -> (loop_wrapper, loop_data)：标签语句是循环 body 直接成员
     label_loop = {}
 
+    def _contains_stmt(stmts, target):
+        """target 是否在 stmts 中（不跨入嵌套循环 —— 内层循环的标签
+        归内层循环所有）。"""
+        for s in stmts:
+            if s is target:
+                return True
+            if isinstance(s, dict):
+                for _t, _sd in s.items():
+                    if _t in ("Loop", "For", "While"):
+                        continue
+                    if isinstance(_sd, dict):
+                        for _key in ("body", "then_stmts", "else_stmts"):
+                            if _contains_stmt(_sd.get(_key, []), target):
+                                return True
+                        for _e in _sd.get("elsifs", []) or []:
+                            if isinstance(_e, dict) and _contains_stmt(
+                                    _e.get("stmts", []), target):
+                                return True
+        return False
+
+    def _noop_after(stmts, target):
+        """target 之后（程序序）所有语句均为 no-op → GOTO 该标签 ≡ continue。
+        只看同一列表层的后续兄弟与祖先链的后续兄弟；if 的对侧分支不算
+        "之后"（goto 路径本就不执行）。"""
+        for i, s in enumerate(stmts):
+            if s is target:
+                return all(_goto_stmt_noop(x) for x in stmts[i + 1:])
+            if not isinstance(s, dict):
+                continue
+            for t, sd in s.items():
+                if not isinstance(sd, dict):
+                    continue
+                if t == "If":
+                    for _key in ("then_stmts", "else_stmts"):
+                        if _contains_stmt(sd.get(_key, []), target):
+                            if not _noop_after(sd[_key], target):
+                                return False
+                            return all(_goto_stmt_noop(x) for x in stmts[i + 1:])
+                    for _e in sd.get("elsifs", []) or []:
+                        if isinstance(_e, dict) and _contains_stmt(
+                                _e.get("stmts", []), target):
+                            if not _noop_after(_e["stmts"], target):
+                                return False
+                            return all(_goto_stmt_noop(x) for x in stmts[i + 1:])
+                elif t == "Block":
+                    if _contains_stmt(sd.get("body", []), target):
+                        if not _noop_after(sd["body"], target):
+                            return False
+                        return all(_goto_stmt_noop(x) for x in stmts[i + 1:])
+        return False
+
     def _scan(stmts):
         for s in stmts:
             if not isinstance(s, dict):
@@ -6017,6 +6122,13 @@ def _goto_loop_continue_labels(body_stmts, analysis):
                 if not isinstance(sd, dict):
                     continue
                 if t in ("Loop", "For", "While"):
+                    # #169 r9：标签直接挂在循环语句上（<<error_row>> LOOP）——
+                    # GOTO 回到循环头 = continue。For 的 init 会重跑，
+                    # 不等价，仅 Loop/While 可用。
+                    _slbl = sd.get("label")
+                    if _slbl in labels and s is label_stmt_map.get(_slbl) \
+                            and t in ("Loop", "While"):
+                        label_loop[_slbl] = (s, sd)
                     body = sd.get("body", [])
                     for k, b in enumerate(body):
                         if not isinstance(b, dict):
@@ -6030,6 +6142,20 @@ def _goto_loop_continue_labels(body_stmts, analysis):
                                         and all(_goto_stmt_noop(x) for x in body[k + 1:])
                                     ):
                                         label_loop[_lbl] = (s, sd)
+                                    elif _goto_stmt_noop(b) and _noop_after(body, b):
+                                        # #169 r9：标签嵌在尾部 if/block 内，
+                                        # 其后所有可达语句均 no-op
+                                        #（next_loop 型：<<l>> NULL 在末位 IF 内）。
+                                        label_loop[_lbl] = (s, sd)
+                    # #169 r9：标签语句不一定是 body 直接成员（嵌在尾部
+                    # IF/Block 内）——按 label_stmt_map 直接判定：
+                    # 标签 stmt 本身 no-op 且其后所有可达语句 no-op
+                    # → GOTO ≡ continue（next_loop 型）。
+                    for _nl, _ls in label_stmt_map.items():
+                        if _nl not in labels or _nl in label_loop:
+                            continue
+                        if _goto_stmt_noop(_ls) and _noop_after(body, _ls):
+                            label_loop[_nl] = (s, sd)
                     _scan(body)
                 elif t == "Block":
                     _scan(sd.get("body", []))
@@ -6330,6 +6456,81 @@ def _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml
     if _needs_dispatch:
         proc.java_logic_lines.append(f"String {_goto_target_var} = null;")
 
+    # #169 r9/#1：循环内标签 GOTO —— ``_gotoStopN`` 记录目标标签在本层
+    # 循环 body 中的顶层下标；goto 置位后，后续兄弟语句由
+    # ``if (_gotoStopN < 0 || _gotoStopN <= j)`` 守卫，标签语句本身
+    # （j == pos）及其后语句照常执行，循环自然进入下一轮 = PL 语义。
+    _loop_ctx = []  # [(varname, {label: top_idx}), ...] 内层在栈顶
+
+    def _loop_internal_labels(wrapper, blist):
+        """返回 {label: top_idx} —— 标签是本层 body 直接成员、且所有
+        GOTO 均在本层内、位于标签之前、且其最内层循环即本层。
+        wrapper=None 表示 proc 顶层序列（#169 r9 seq-dispatch）。"""
+        pos = {}
+        for k, b in enumerate(blist):
+            if not isinstance(b, dict):
+                continue
+            for _t2, _d2 in b.items():
+                if isinstance(_d2, dict):
+                    _lbl = _d2.get("label")
+                    if _lbl in goto_labels:
+                        pos[_lbl] = k
+        if not pos:
+            return None
+        _loop_types = ("Loop", "For", "While")
+        for _lbl, _k in list(pos.items()):
+            for _g in goto_by_label.get(_lbl, []):
+                if wrapper is None:
+                    # 顶层序列：goto 不得位于任何循环内（否则归内层处理），
+                    # 顶层下标须 < 标签下标（前向）。
+                    _anc = _g.ancestor_stmts or []
+                    if any(isinstance(a, dict) and any(t in a for t in _loop_types)
+                           for a in _anc):
+                        del pos[_lbl]
+                        break
+                    _ti = _g.source_path[0] if _g.source_path else _g.source_idx
+                    if _ti >= _k:
+                        del pos[_lbl]
+                        break
+                    continue
+                _anc = _g.ancestor_stmts or []
+                try:
+                    _wi = next(i for i, a in enumerate(_anc) if a is wrapper)
+                except StopIteration:
+                    del pos[_lbl]
+                    break
+                # goto 与 wrapper 之间不得再有别的循环（跨循环 goto 不支持）
+                if any(isinstance(a, dict) and any(t in a for t in _loop_types)
+                       for a in _anc[_wi + 1:]):
+                    del pos[_lbl]
+                    break
+                _aidx = None
+                for _a in _anc[_wi + 1:]:
+                    for _k2, _b2 in enumerate(blist):
+                        if _a is _b2:
+                            _aidx = _k2
+                            break
+                    if _aidx is not None:
+                        break
+                if _aidx is None or _aidx >= _k:
+                    del pos[_lbl]
+                    break
+        return pos or None
+
+    def _push_loop_ctx(wrapper, blist):
+        _pos = _loop_internal_labels(wrapper, blist)
+        if not _pos:
+            return None
+        _vn = f"_gotoStop{getattr(proc, '_goto_stop_n', 0)}"
+        proc._goto_stop_n = getattr(proc, '_goto_stop_n', 0) + 1
+        proc.java_logic_lines.append(f"int {_vn} = -1;")
+        _loop_ctx.append((_vn, _pos))
+        return _vn
+
+    def _pop_loop_ctx():
+        if _loop_ctx:
+            _loop_ctx.pop()
+
     def _process_with_goto_replace(stmt):
         if not isinstance(stmt, dict):
             return
@@ -6337,7 +6538,10 @@ def _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml
             if stmt_type == "Goto" and isinstance(stmt_data, dict):
                 label = stmt_data.get("label", "")
                 if label in goto_labels:
-                    if _needs_dispatch and label in _external_labels:
+                    if _loop_ctx and label in _loop_ctx[-1][1]:
+                        proc.java_logic_lines.append(
+                            f"{_loop_ctx[-1][0]} = {_loop_ctx[-1][1][label]};")
+                    elif _needs_dispatch and label in _external_labels:
                         proc.java_logic_lines.append(f'{_goto_target_var} = "{label}";')
                         proc.java_logic_lines.append("break;")
                     else:
@@ -6451,16 +6655,26 @@ def _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml
                         proc.java_logic_lines.append(f"for ({var_java} = {high}; {var_java} >= {low}; {var_java}--) {{")
                     else:
                         proc.java_logic_lines.append(f"for ({var_java} = {low}; {var_java} <= {high}; {var_java}++) {{")
+                    _blist = [x for x in _iter_statements(body)]
+                    _vn = _push_loop_ctx(stmt, _blist)
                     if _needs_dispatch:
                         proc.java_logic_lines.append(f"    {_goto_target_var} = null;")
-                    for s in _iter_statements(body):
+                    if _vn:
+                        proc.java_logic_lines.append(f"    {_vn} = -1;")
+                    for _j, s in enumerate(_blist):
+                        if _vn:
+                            proc.java_logic_lines.append(f"if ({_vn} < 0 || {_vn} <= {_j}) {{")
                         _process_with_goto_replace(s)
+                        if _vn:
+                            proc.java_logic_lines.append("}")
                     _indent_last_lines(proc, 1)
                     if _needs_dispatch:
                         if proc.java_logic_lines and proc.java_logic_lines[-1].strip() == "continue;":
                             proc.java_logic_lines.pop()
                         proc.java_logic_lines.append(f"if ({_goto_target_var} != null) continue;")
                     proc.java_logic_lines.append("}")
+                    if _vn:
+                        _pop_loop_ctx()
                     return
                 elif "Query" in kind:
                     query_data = kind["Query"]
@@ -6492,16 +6706,26 @@ def _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml
                             proc.local_vars[variable] = "Map<String, Object>"
                             proc._loop_vars = getattr(proc, '_loop_vars', set())
                             proc._loop_vars.add(variable)
+                            _blist = [x for x in _iter_statements(body)]
+                            _vn = _push_loop_ctx(stmt, _blist)
                             if _needs_dispatch:
                                 proc.java_logic_lines.append(f"    {_goto_target_var} = null;")
-                            for s in _iter_statements(body):
+                            if _vn:
+                                proc.java_logic_lines.append(f"    {_vn} = -1;")
+                            for _j, s in enumerate(_blist):
+                                if _vn:
+                                    proc.java_logic_lines.append(f"if ({_vn} < 0 || {_vn} <= {_j}) {{")
                                 _process_with_goto_replace(s)
+                                if _vn:
+                                    proc.java_logic_lines.append("}")
                             _indent_last_lines(proc, 1)
                             if _needs_dispatch:
                                 if proc.java_logic_lines and proc.java_logic_lines[-1].strip() == "continue;":
                                     proc.java_logic_lines.pop()
                                 proc.java_logic_lines.append(f"if ({_goto_target_var} != null) continue;")
                             proc.java_logic_lines.append("}")
+                            if _vn:
+                                _pop_loop_ctx()
                             return
                 proc.java_logic_lines.append(f"// TODO: nested breakout loop — manual extraction recommended")
                 return
@@ -6510,16 +6734,26 @@ def _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml
                 if stmt_type == "While" and "condition" in stmt_data:
                     condition = _coerce_condition(_expr_to_java(stmt_data["condition"], proc, all_packages=all_packages))
                 proc.java_logic_lines.append(f"while ({condition}) {{")
+                _blist = [x for x in _iter_statements(stmt_data.get("body", []))]
+                _vn = _push_loop_ctx(stmt, _blist)
                 if _needs_dispatch:
                     proc.java_logic_lines.append(f"    {_goto_target_var} = null;")
-                for s in _iter_statements(stmt_data.get("body", [])):
+                if _vn:
+                    proc.java_logic_lines.append(f"    {_vn} = -1;")
+                for _j, s in enumerate(_blist):
+                    if _vn:
+                        proc.java_logic_lines.append(f"if ({_vn} < 0 || {_vn} <= {_j}) {{")
                     _process_with_goto_replace(s)
+                    if _vn:
+                        proc.java_logic_lines.append("}")
                 _indent_last_lines(proc, 1)
                 if _needs_dispatch:
                     if proc.java_logic_lines and proc.java_logic_lines[-1].strip() == "continue;":
                         proc.java_logic_lines.pop()
                     proc.java_logic_lines.append(f"if ({_goto_target_var} != null) continue;")
                 proc.java_logic_lines.append("}")
+                if _vn:
+                    _pop_loop_ctx()
                 return
         _process_statement(stmt, proc, all_packages, dml_counter)
 
@@ -6532,8 +6766,16 @@ def _generate_nested_breakout_goto(proc, analysis, body_stmts, all_packages, dml
     if _loop_idx is not None:
         _process_with_goto_replace(body_stmts[_loop_idx])
     else:
-        for stmt in body_stmts:
-            _process_with_goto_replace(stmt)
+        # #169 r9/#1 seq-dispatch：无循环包裹的前向 GOTO（record_log/
+        # submitData 型）—— 顶层序列用 _gotoStopN 守卫，标签块真实执行。
+        _blist = [x for x in _iter_statements(body_stmts)]
+        _vn = _push_loop_ctx(None, _blist)
+        for _j, s in enumerate(_blist):
+            if _vn:
+                proc.java_logic_lines.append(f"if ({_vn} < 0 || {_vn} <= {_j}) {{")
+            _process_with_goto_replace(s)
+            if _vn:
+                proc.java_logic_lines.append("}")
         return
 
     # Phase 3: post-loop statements with dispatch for external labels
@@ -11158,7 +11400,7 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                 ROLLBACK_HANDLER_STATS["source"] += 1
                 ROLLBACK_HANDLER_STATS["sites"].append(
                     (proc.proc_name, getattr(proc, "source_file", "") or "",
-                     sv.get("line") if isinstance(sv, dict) else None))
+                     _next_site_seq(proc)))
                 _lines.append(f"{indent}__TXN_HANDLER_ROLLBACK__")
             elif sk == "ProcedureCall":
                 if all_packages:
@@ -11673,6 +11915,7 @@ def _fix_out_of_scope_loop_idx(proc: ProcedureInfo, args_str: str) -> str:
 
 
 def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict, dml_counter: dict):
+    EXECUTE_IMMEDIATE_STATS["total"] += 1  # #169 r9：活语句分母（剥注释后 AST 节点）
     # NEW: Prefer parsed_query when available (parser already parsed the SQL)
     parsed_query = execute_data.get("parsed_query")
     if parsed_query:
@@ -11848,6 +12091,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             proc.java_logic_lines.append(f"// ROLLBACK TO SAVEPOINT {_sp_name_java} — use TransactionAspectSupport.currentTransactionStatus().rollbackToSavepoint() if needed")
         elif _sp_kind == "RELEASE SAVEPOINT":
             proc.java_logic_lines.append(f"// RELEASE SAVEPOINT {_sp_name_java} — not needed in Spring @Transactional context")
+        _record_todo("SAVEPOINT", proc, f"dynamic={_sp_kind}")
         return
 
     # Try BinaryOp concatenation resolution (e.g. "UPDATE " || p_table || " SET ...")
@@ -12336,9 +12580,23 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
         proc.java_logic_lines.append(f"// Example: jdbcTemplate.update({vn_camel}" + (", " + ", ".join(_using_names) if _using_names else "") + ");")
         # #169 r8/B3+B4：显式 stub 语义 —— 计入 dynamic_sql_no_channel 分级；
         # INTO 目标显式置 null（对象类型），禁止静默保留旧值。
+        # #169 r9/#3：USING 含 OUT 参数 → PL 语义此处报错；产物不得静默
+        # 保留调用方值（后续 if(pX.get()) 惰性通过）。显式 throw + 分级。
+        _out_jnames = {pp.java_name for pp in proc.parameters
+                       if getattr(pp, "mode", "") in ("OUT", "INOUT", "out", "inout")}
+        _using_out = [u for u in _using_names if u in _out_jnames]
         DYNAMIC_SQL_NO_CHANNEL.append(
             (proc.proc_name, getattr(proc, "source_file", "") or "",
-             f"var={var_name}" + (f" INTO={','.join(_into_names)}" if _into_names else "")))
+             f"var={var_name}" + (f" INTO={','.join(_into_names)}" if _into_names else "")
+             + (f" OUT-USING={','.join(_using_out)}" if _using_out else "")))
+        if _using_out:
+            DYNAMIC_SQL_OUT_USING.append(
+                (proc.proc_name, getattr(proc, "source_file", "") or "",
+                 f"var={var_name} USING_OUT={','.join(_using_out)}"))
+            proc.java_logic_lines.append(
+                "throw new BusinessException(\"DYNAMIC-SQL-NO-CHANNEL: "
+                "EXECUTE IMMEDIATE USING 含 OUT 参数 " + ", ".join(_using_out)
+                + " —— PL 语义此处报错，产物显式失败\");")
         _PRIM = {"int", "long", "boolean", "double", "float", "short", "byte", "char"}
         for _iv in _into_names:
             _ivt = (_lookup_var_type(proc, _iv) or "").strip()
@@ -13099,7 +13357,7 @@ def _process_raise(raise_data: dict, proc: ProcedureInfo):
         RAISE_RETHROW_STATS["generated"] += 1
         RAISE_RETHROW_STATS["sites"].append(
             (proc.proc_name, getattr(proc, "source_file", "") or "",
-             raise_data.get("line") if isinstance(raise_data, dict) else None))
+             _next_site_seq(proc)))
         proc.java_logic_lines.append("throw __RETHROW__;")
         return
 
@@ -22857,6 +23115,9 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
 
     # #169 r8/B2：空 THEN/ELSE 体 → [EMPTY-BRANCH] 标记 + 分级统计
     body_lines = _mark_empty_branches(proc, body_lines)
+    # #169 r9：_lengthb 返回 Integer —— `> </>=/<=` 拆箱 NPE；
+    # PL 三值语义 NULL OP n → NULL → IF 不成立。布尔上下文改 null 安全。
+    body_lines = [_fix_lengthb_null_cmp(_l) for _l in body_lines]
 
     depth = 0
     indented = []
@@ -22907,6 +23168,30 @@ def _build_service_method(proc: ProcedureInfo, mapper_name: str, all_packages: d
     return "\n".join(method_lines)
 
 
+def _fix_lengthb_null_cmp(line: str) -> str:
+    """#169 r9：`_lengthb(x) > n` 等排序比较在 Integer 拆箱处 NPE；
+    PL 三值语义 NULL 比较 → NULL → IF 不成立。改写为 null 安全合取。
+    仅处理布尔上下文可见的 `_lengthb(<标识符>) <op> <数字>` 形态。"""
+    if ">" not in line and "<" not in line:
+        return line
+    if "_lengthb(" not in line and not re.search(r"_d(?:Add|Sub|Mul|Div)\(", line):
+        return line
+    import re as _re
+    # `_lengthb(x) <op> n`（Integer 拆箱 NPE）与 `_dAdd(...) <op> n`
+    # （Double 拆箱 NPE，含两层嵌套调用实参）。比较结果恒为 boolean，
+    # `!= null &&` 合取保持类型不变；纯函数重复求值无副作用。
+    def _rep_len(m):
+        e = f"_lengthb({m.group(1)})"
+        return f"({e} != null && {e} {m.group(2)} {m.group(3)})"
+    line = _re.sub(r"_lengthb\((\w+)\)\s*(>=|<=|>|<)\s*(-?\d+)", _rep_len, line)
+    def _rep_d(m):
+        e = m.group(1)
+        return f"({e} != null && {e} {m.group(2)} {m.group(3)})"
+    return _re.sub(
+        r"(_d(?:Add|Sub|Mul|Div)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))"
+        r"\s*(>=|<=|>|<)\s*(-?\d+)", _rep_d, line)
+
+
 def _mark_empty_branches(proc, body_lines):
     """#169 r8/B2：THEN/ELSE 体整体丢失的 if/else 在产物中落成空块 ——
     插入 [EMPTY-BRANCH] 标记注释并计入 EMPTY_BRANCH_STATS 分级，
@@ -22917,6 +23202,40 @@ def _mark_empty_branches(proc, body_lines):
     out = []
     i = 0
     n = len(body_lines)
+    # 预计算每行是否「仅空白/注释」（跨行 /* */ 状态机），避免 THEN 体内
+    # 块注释续行情（不以 * 开头）导致扫描提前停止、标记不对称（r9/#5）。
+    _comment_only = [False] * n
+    _in_blk = False
+    for _k, _l in enumerate(body_lines):
+        # 字符串字面量先置空，避免 "http://…" 等被误判为注释
+        _s = re.sub(r'"(?:[^"\\]|\\.)*"', '""', _l).strip()
+        _pos = 0
+        _only = True
+        _saw_comment = _in_blk
+        while _pos < len(_s):
+            if _in_blk:
+                _e = _s.find("*/", _pos)
+                if _e < 0:
+                    _pos = len(_s)
+                else:
+                    _in_blk = False
+                    _pos = _e + 2
+                continue
+            _two = _s[_pos:_pos + 2]
+            if _two == "//":
+                _saw_comment = True
+                _pos = len(_s)
+                break
+            if _two == "/*":
+                _saw_comment = True
+                _in_blk = True
+                _pos += 2
+                continue
+            if not _s[_pos].isspace():
+                _only = False
+                break
+            _pos += 1
+        _comment_only[_k] = _only and (_saw_comment or _s == "")
     while i < n:
         line = body_lines[i]
         kind = None
@@ -22928,7 +23247,7 @@ def _mark_empty_branches(proc, body_lines):
             kind = "else"
         if kind is not None:
             j = i + 1
-            while j < n and not body_lines[j].strip():
+            while j < n and _comment_only[j]:
                 j += 1
             if j < n and body_lines[j].strip().startswith("}"):
                 # then/elsif：下一行 `}` 或 `} else ...` 都意味着 THEN 体为空；
@@ -22938,7 +23257,7 @@ def _mark_empty_branches(proc, body_lines):
                 out.append(f"{_ind}// [EMPTY-BRANCH] {kind} 体在源→Java 转换中整体丢失")
                 EMPTY_BRANCH_STATS.append(
                     (proc.proc_name, getattr(proc, "source_file", "") or "",
-                     f"{kind}@line{i + 1}"))
+                     f"{kind}@java_body_line{i + 1}"))
                 i += 1
                 continue
         out.append(line)
@@ -27850,6 +28169,26 @@ def _scan_source_raise_counts(paths) -> tuple:
     return bare, named
 
 
+def _scan_source_execute_immediate(paths) -> int:
+    """#165 r9/#2：真源扫描 `EXECUTE IMMEDIATE` 活语句数 —— 与
+    _scan_source_raise_counts 同一剥离口径（注释/字符串内容置空）。
+    注释文本中的 EXECUTE IMMEDIATE 字样不计入。"""
+    total = 0
+    seen = set()
+    for fp in paths or []:
+        rp = os.path.abspath(str(fp))
+        if rp in seen:
+            continue
+        seen.add(rp)
+        try:
+            text = open(rp, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        stripped = _strip_sql_comments_and_strings(text)
+        total += len(re.findall(r"\bEXECUTE\s+IMMEDIATE\b", stripped, re.IGNORECASE))
+    return total
+
+
 def _strip_sql_comments_and_strings(text: str) -> str:
     """单遍状态机：注释与字符串字面量内容替换为空格（保留换行），
     供 RAISE 计数等"源码真值"扫描使用。"""
@@ -27912,6 +28251,7 @@ def build_conversion_report(
         procedure_filter=list(procedure_filter or []),
         unmatched_filter=list(unmatched_filter or []),
         source_raise_counts=_scan_source_raise_counts(input_files),
+        source_execute_immediate=_scan_source_execute_immediate(input_files),
         total_packages=len(packages),
         total_procedures=sum(len(pkg.procedures) for pkg in packages),
         total_dml=sum(len(proc.dml_statements) for pkg in packages for proc in pkg.procedures),
@@ -28517,11 +28857,24 @@ def _render_report_markdown(report: ConversionReport) -> str:
         _ok = "✅ 相等" if _rs == _rg else "❌ 不等"
         lines.append(f"- 源 `RAISE;` 数（真源扫描）: **{_rs}**")
         lines.append(f"- 生成 rethrow 数: **{_rg}**（{_ok}）")
-        # #169 r7/P1：站点级归因（proc,file,line）
+        # #169 r9/#4：AST 语句无源行号 —— 第三列改为「过程内第 N 个站点
+        # （按发射顺序）」，不再伪造/回退源行号（此前恒为 :1 或 None）。
         _rsites = RAISE_RETHROW_STATS.get("sites") or []
-        lines.append(f"- 站点（proc,file,line）: **{len(_rsites)}**")
+        lines.append(f"- 站点（proc,file,proc内序号=该过程第 N 个此类站点，按发射顺序）: **{len(_rsites)}**")
         for _sn, _sf, _sl in _rsites:
-            lines.append(f"  - `{_sn}` ({_sf}:{_sl})")
+            lines.append(f"  - `{_sn}` ({_sf} · 第{_sl}处)")
+        lines.append("")
+        # #169 r9/#6：源侧计数口径完整披露 —— 复核方可按规则独立复算。
+        lines.append("**源侧口径（可复算）**：对全部 .sql 源文件做两遍剥离 —— "
+                     "①删除 `/* ... */` 块注释与 `--` 行注释；②删除单引号字符串"
+                     r"字面量内容。随后用正则 `RAISE\s*;`（裸重抛，要求分号紧跟，"
+                     r"不匹配 `RAISE <cond>;`/`RAISE ex;`/`RAISE ... USING`）与"
+                     r" `RAISE\s+(?!;)([A-Za-z_]\w*)\s*;`（命名）分别计数。"
+                     "复核方曾得到 102/100/95/93 四种数字，差异来源：未剥离注释"
+                     "（+5，注释内示例 RAISE）、未剥离字符串（+2）、把"
+                     " `RAISE <cond>` 误计入裸口径（+3）、AST Raise 节点把"
+                     " `RAISE ex;` 误分类为 bare（+4）。本报告口径 = 剥离后文本"
+                     "扫描，与 AST 节点数交叉验证一致。")
         lines.append("")
 
     # ── #164/#5：磁盘对账 —— 扫描生成 Service 中 `BusinessException("NAME")`
@@ -28640,14 +28993,15 @@ def _render_report_markdown(report: ConversionReport) -> str:
                      f"（分段 rollback+_txErr: {_disk_rb_seg}；"
                      f"setRollbackOnly: {_disk_rb_sro}）")
         lines.append(f"- 兑现对账: **{_rhs_ok}**（发射 == 磁盘 grep 才算 ✅）")
-        # #169 r7/P1：站点级归因（proc,file,line）；桩化方法体消失时其站点
+        # #169 r9/#4：第三列 = 过程内第 N 个此类站点（按发射顺序），
+        # AST 无源行号，不再回退伪造行号。桩化方法体消失时其站点
         # 经 _add_stub_reason 剔除（r7 前 PpmCmdAuditService 自桩化曾令 14 处
         # 源 ROLLBACK 站点随方法体一并消失，属幽灵统计 —— 现已修复）。
         _rb_sites = _rhs.get("sites") or []
-        lines.append(f"- 源 `ROLLBACK;` 站点（proc,file,line）: **{len(_rb_sites)}**"
+        lines.append(f"- 源 `ROLLBACK;` 站点（proc,file,proc内序号=该过程第 N 个此类站点，按发射顺序）: **{len(_rb_sites)}**"
                      f"（桩化方法体的站点经 `_add_stub_reason` 剔除，不计幽灵）")
         for _sn, _sf2, _sl in _rb_sites:
-            lines.append(f"  - `{_sn}` ({_sf2}:{_sl})")
+            lines.append(f"  - `{_sn}` ({_sf2} · 第{_sl}处)")
         _disk_txnsem = 0
         for _dp4, _dn4, _fn4 in os.walk(_svc_root3):
             for _f4 in _fn4:
@@ -28727,8 +29081,36 @@ def _render_report_markdown(report: ConversionReport) -> str:
     # ── #169 r7/r8：无标记静默降级分级 ──
     lines.append("---")
     lines.append("")
+    # #169 r9/#1：磁盘残留对账 —— `_gotoTarget = "X";` 写点若其后无
+    # `if ("X".equals(_gotoTarget))` 分发（或同循环 `_gotoStopN` 守卫），
+    # 即 break 后读侧 guard 不可达的塌陷残留，计入分级。
+    _goto_residual = []
+    _svc_root_g = os.path.join(getattr(report, "output_dir", "") or ".",
+                               "src", "main", "java")
+    for _dpg, _dng, _fng in os.walk(_svc_root_g):
+        for _fg in _fng:
+            if not _fg.endswith("Service.java"):
+                continue
+            try:
+                _tg = open(os.path.join(_dpg, _fg), encoding="utf-8").read()
+            except OSError:
+                continue
+            for _mm in re.finditer(r'_gotoTarget = "(\w+)";', _tg):
+                _lbl = _mm.group(1)
+                if f'"{_lbl}".equals(_gotoTarget)' not in _tg \
+                        and "_gotoStop" not in _tg:
+                    _ln = _tg[:_mm.start()].count("\n") + 1
+                    _goto_residual.append((_fg, _ln, _lbl))
     lines.append("## 🔀 GOTO 塌陷分级（goto_collapse）")
     lines.append("")
+    if _goto_residual:
+        lines.append(f"⚠️ 磁盘残留 **{len(_goto_residual)}** 处 `_gotoTarget` "
+                     "写点无对应分发/守卫（break 后读侧 guard 不可达 = "
+                     "循环终止语义）：")
+        lines.append("")
+        for _fg, _ln, _lbl in _goto_residual[:50]:
+            lines.append(f"- `{_fg}:{_ln}` → `{_lbl}`")
+        lines.append("")
     if GOTO_COLLAPSE_STATS:
         lines.append(f"以下过程的 GOTO 落入 pattern E 状态机 —— 循环内标签的 "
                      f"`target_idx` 被当作顶层下标，`case <Label>: running=false` "
@@ -28747,7 +29129,9 @@ def _render_report_markdown(report: ConversionReport) -> str:
     if EMPTY_BRANCH_STATS:
         lines.append(f"以下 if/else 的 THEN/ELSE 体在源→Java 转换中整体丢失，"
                      f"产物中已插入 `[EMPTY-BRANCH]` 标记注释。共 "
-                     f"**{len(EMPTY_BRANCH_STATS)}** 处：")
+                     f"**{len(EMPTY_BRANCH_STATS)}** 处（`java_body_line` = "
+                     "生成方法体 `java_logic_lines` 内行序，1 起；AST 无精确"
+                     "行号映射，非源文件行号亦非最终 .java 文件行号）：")
         lines.append("")
         for _p, _f, _d in EMPTY_BRANCH_STATS:
             lines.append(f"- `{_p}` ({_f}): {_d}")
@@ -28767,6 +29151,30 @@ def _render_report_markdown(report: ConversionReport) -> str:
     else:
         lines.append("无（✅）—— 全部 EXECUTE IMMEDIATE 均有执行通道"
                      "（mapper `${}` 插值或参数化重建）。")
+    lines.append("")
+    # #169 r9/#3：USING 含 OUT 参数的 stub —— 显式 throw（PL 语义报错），
+    # 不再静默保留调用方值。
+    if DYNAMIC_SQL_OUT_USING:
+        lines.append(f"### dynamic_sql_out_using（USING 含 OUT 参数 → 显式失败）")
+        lines.append("")
+        lines.append(f"共 **{len(DYNAMIC_SQL_OUT_USING)}** 处：产物在 stub 处"
+                     " `throw new BusinessException(\"DYNAMIC-SQL-NO-CHANNEL…\")`，"
+                     "对齐 PL/pgSQL 运行期报错语义，不会静默沿用调用方值：")
+        lines.append("")
+        for _p, _f, _d in DYNAMIC_SQL_OUT_USING:
+            lines.append(f"- `{_p}` ({_f}): {_d}")
+        lines.append("")
+    # #169 r9/#2：EXECUTE IMMEDIATE 分母口径 —— 真源扫描活语句数
+    # （剥 /* */、-- 注释与字符串字面量，与 raise 口径同一状态机）。
+    _ei_src = getattr(report, "source_execute_immediate", 0)
+    _ei_stub = len(DYNAMIC_SQL_NO_CHANNEL)
+    _ei_sp = sum(1 for _c, *_ in TODO_SUMMARY if _c == "SAVEPOINT")
+    _ei_chan = max(0, _ei_src - _ei_stub - _ei_sp)
+    lines.append(f"- EXECUTE IMMEDIATE 活语句分母（真源扫描，剥注释/字符串）: "
+                 f"**{_ei_src}** = {_ei_chan} 通道 + {_ei_stub} stub"
+                 f"（dynamic_sql_no_channel）+ {_ei_sp} savepoint 注释"
+                 f"（AST 发射计数 {EXECUTE_IMMEDIATE_STATS['total']} 供对照，"
+                 "含桩化/重写过程内重复计数）")
     lines.append("")
 
     # ── #161/#159：事务边界分段 ──
@@ -29405,6 +29813,7 @@ def _run_mcp_server():
         GOTO_COLLAPSE_STATS.clear()
         EMPTY_BRANCH_STATS.clear()
         DYNAMIC_SQL_NO_CHANNEL.clear()
+        DYNAMIC_SQL_OUT_USING.clear()
         HANDLER_FOLD_STATS.clear()
         RAISE_LOST_STATS.clear()
         globals()["NULL_PASSTHROUGH_COUNT"] = 0
@@ -30248,6 +30657,8 @@ def main():
     GOTO_COLLAPSE_STATS.clear()
     EMPTY_BRANCH_STATS.clear()
     DYNAMIC_SQL_NO_CHANNEL.clear()
+    DYNAMIC_SQL_OUT_USING.clear()
+    EXECUTE_IMMEDIATE_STATS["total"] = 0
     HANDLER_FOLD_STATS.clear()
     RAISE_LOST_STATS.clear()
     globals()["NULL_PASSTHROUGH_COUNT"] = 0

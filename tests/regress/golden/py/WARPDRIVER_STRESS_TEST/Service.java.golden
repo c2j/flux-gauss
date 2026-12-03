@@ -338,11 +338,91 @@ public class WarpdriverStressTestService {
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_goto_cleanup_master (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:294-351
-    @Transactional
     public void spGotoCleanupMaster(Long pOrderId, AtomicReference<String> pResult) {
-        // Source SQL: PKG_WARPDRIVER_STRESS_TEST.sql (lines 294-351)
-        // TODO: Auto-generated stub — complex PL/pgSQL pattern requires manual implementation
-        //   Reason: GOTO 模式无法识别，需要手动重构
+        String vLockKey;
+        Long vConnId;
+        java.math.BigDecimal vTempAmt;
+        boolean found = false;
+        int _sqlRowCount = 0;
+        String _gotoTarget;
+        int _gotoStop0 = 0;
+        TransactionStatus _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        boolean _txErr0 = false;
+        try {
+            vLockKey = null;
+            vConnId = 0L;
+            vTempAmt = java.math.BigDecimal.ZERO;
+            found = false;
+            _sqlRowCount = 0;
+            _gotoTarget = null;
+            _gotoStop0 = -1;
+            try {
+                pResult.set(null);
+                if (_gotoStop0 < 0 || _gotoStop0 <= 0) {
+                    vLockKey = "LOCK_ORDER_" + pOrderId;
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 1) {
+                    vConnId = (long) (Thread.currentThread().getId());
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 2) {
+                    _sqlRowCount = warpdriverStressTestMapper.insertDistributedLocks_1(pOrderId, vLockKey, vConnId);
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 3) {
+                    vTempAmt = _toBigDecimal(warpdriverStressTestMapper.selectOrders_1(pOrderId));
+                    if (vTempAmt == null) vTempAmt = java.math.BigDecimal.ZERO;
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 4) {
+                    if (!found) {
+                        pResult.set("ORDER_NOT_FOUND");
+                        _gotoStop0 = 11;
+                    }
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 5) {
+                    if (vTempAmt == null || vTempAmt.compareTo(java.math.BigDecimal.valueOf(0)) <= 0) {
+                        pResult.set("INVALID_AMOUNT");
+                        _gotoStop0 = 11;
+                    }
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 6) {
+                    _sqlRowCount = warpdriverStressTestMapper.updateOrders_3(pOrderId);
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 7) {
+                    if (_sqlRowCount == 0) {
+                        pResult.set("CONFLICT");
+                        _gotoStop0 = 11;
+                    }
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 8) {
+                    _sqlRowCount = warpdriverStressTestMapper.updateAccounts_1(pOrderId, vTempAmt);
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 9) {
+                    _sqlRowCount = warpdriverStressTestMapper.insertTransactionLog_1(pOrderId, vTempAmt);
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 10) {
+                    pResult.set("SUCCESS");
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 11) {
+                    _sqlRowCount = warpdriverStressTestMapper.deleteDistributedLocks_1(pOrderId, vLockKey);
+                }
+                if (_gotoStop0 < 0 || _gotoStop0 <= 12) {
+                    // __TXN_INPLACE__ COMMIT
+                    transactionManager.commit(_txSt0);
+                    _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                }
+            } catch (Exception e) { // EXCEPTION handlers — src: PKG_WARPDRIVER_STRESS_TEST.sql:294
+                // SqlStatement
+                pResult.set("ERROR:" + e.getMessage());
+                throw e;
+            }
+        } catch (RuntimeException | Error _txEx0) {
+            _txErr0 = true;
+            transactionManager.rollback(_txSt0);
+            throw _txEx0;
+        } finally {
+            if (!_txErr0) {
+                transactionManager.commit(_txSt0);
+            }
+        }
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_goto_loop_purge (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:356-392
@@ -355,9 +435,37 @@ public class WarpdriverStressTestService {
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_goto_skip_logic (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:397-437
     public void spGotoSkipLogic(String pReportType, String pBizDate, AtomicReference<String> pContent) {
-        // Source SQL: PKG_WARPDRIVER_STRESS_TEST.sql (lines 397-437)
-        // TODO: Auto-generated stub — complex PL/pgSQL pattern requires manual implementation
-        //   Reason: GOTO 模式无法识别，需要手动重构
+        String vHeader = null;
+        String vDetail = "";
+        String _gotoTarget = null;
+        int _gotoStop0 = -1;
+        java.sql.Date vDate = java.sql.Date.valueOf(String.valueOf(pBizDate));
+        pContent.set(null);
+        if (_gotoStop0 < 0 || _gotoStop0 <= 0) {
+            vHeader = String.valueOf("=== 清算报告 (" + pBizDate + ") ===" + _dChr(_toDouble(10)));
+        }
+        if (_gotoStop0 < 0 || _gotoStop0 <= 1) {
+            if (java.util.Objects.equals(String.valueOf(pReportType).toUpperCase(), "SUMMARY")) {
+                _gotoStop0 = 3;
+            }
+        }
+        if (_gotoStop0 < 0 || _gotoStop0 <= 2) {
+            List<Map<String, Object>> recList_2 = warpdriverStressTestMapper.selectSpGotoSkipLogic_5(pReportType, pBizDate, vDate);
+            if (recList_2 == null) recList_2 = new ArrayList<>();
+            for (Map<String, Object> rec : recList_2) {
+                _gotoTarget = null;
+                vDetail = String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(vDetail).concat(String.valueOf(rec.get("region_code")))).concat(String.valueOf("|"))).concat(String.valueOf(((Number) (rec.get("cnt") != null ? rec.get("cnt") : 0)).intValue()))).concat(String.valueOf("|"))).concat(String.valueOf(rec.get("amt")))).concat(String.valueOf("|"))).concat(String.valueOf(rec.get("avg_fee")))).concat(String.valueOf(_dChr(_toDouble(10)))));
+                if (_gotoTarget != null) continue;
+            }
+        }
+        if (_gotoStop0 < 0 || _gotoStop0 <= 3) {
+            if (java.util.Objects.equals(String.valueOf(pReportType).toUpperCase(), "SUMMARY")) {
+                vDetail = _strOrNull(warpdriverStressTestMapper.selectSettlementCount_1(pReportType, pBizDate, vDate));
+            }
+        }
+        if (_gotoStop0 < 0 || _gotoStop0 <= 4) {
+            pContent.set(String.valueOf(vHeader + vDetail + _dChr(_toDouble(10)) + "Generated at:" + new java.sql.Timestamp(System.currentTimeMillis())));
+        }
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape (PROCEDURE) — PKG_WARPDRIVER_STRESS_TEST.sql:442-512
@@ -375,17 +483,17 @@ public class WarpdriverStressTestService {
             vStock = 0;
             _sqlRowCount = 0;
             pInvalidCnt.set(null);
-            mainRecList_5 = warpdriverStressTestMapper.selectSpGotoDeepEscape_9(pBatchId);
+            mainRecList_5 = warpdriverStressTestMapper.selectSpGotoDeepEscape_10(pBatchId);
             if (mainRecList_5 == null) mainRecList_5 = new ArrayList<>();
             _gotoLp1: for (Map<String, Object> mainRec : mainRecList_5) {
-                List<Map<String, Object>> blackRecList_6 = warpdriverStressTestMapper.selectSpGotoDeepEscape_10(pBatchId, mainRec);
+                List<Map<String, Object>> blackRecList_6 = warpdriverStressTestMapper.selectSpGotoDeepEscape_11(pBatchId, mainRec);
                 if (blackRecList_6 == null) blackRecList_6 = new ArrayList<>();
                 for (Map<String, Object> blackRec : blackRecList_6) {
                     vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                     _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_4(pBatchId, mainRec);
                     continue _gotoLp1;
                 }
-                List<Map<String, Object>> riskRecList_7 = warpdriverStressTestMapper.selectSpGotoDeepEscape_11(pBatchId, mainRec);
+                List<Map<String, Object>> riskRecList_7 = warpdriverStressTestMapper.selectSpGotoDeepEscape_12(pBatchId, mainRec);
                 if (riskRecList_7 == null) riskRecList_7 = new ArrayList<>();
                 for (Map<String, Object> riskRec : riskRecList_7) {
                     try {
@@ -400,7 +508,7 @@ public class WarpdriverStressTestService {
                         // WHEN NO_DATA
                     }
                 }
-                List<Map<String, Object>> stockRecList_8 = warpdriverStressTestMapper.selectSpGotoDeepEscape_12(pBatchId, mainRec);
+                List<Map<String, Object>> stockRecList_8 = warpdriverStressTestMapper.selectSpGotoDeepEscape_13(pBatchId, mainRec);
                 if (stockRecList_8 == null) stockRecList_8 = new ArrayList<>();
                 for (Map<String, Object> stockRec : stockRecList_8) {
                     vStock = _toInteger(warpdriverStressTestMapper.selectInventory_1(pBatchId, stockRec));
@@ -452,7 +560,7 @@ public class WarpdriverStressTestService {
                 switch (currentState) {
                     case StateInit:
                     if (java.util.Objects.equals(pEvent, "SUBMIT")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_15(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_16(pOrderId, pEvent);
                         vState = "PENDING";
                         currentState = SpGotoStateMachineState.StatePending;
                         break;
@@ -462,23 +570,23 @@ public class WarpdriverStressTestService {
                     }
                     case StatePending:
                     if (java.util.Objects.equals(pEvent, "PAY")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_16(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_17(pOrderId, pEvent);
                         vState = "PAID";
                         currentState = SpGotoStateMachineState.StatePaid;
                         break;
                     } else if (java.util.Objects.equals(pEvent, "CANCEL")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_17(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_18(pOrderId, pEvent);
                         vState = "CANCELLED";
                         currentState = SpGotoStateMachineState.StateDone;
                         break;
                     } else if (java.util.Objects.equals(pEvent, "TIMEOUT")) {
                         if (vRetry < vMaxRetry) {
                             vRetry = _toInteger(_dAdd(_toDouble(vRetry), _toDouble(1)));
-                            _sqlRowCount = warpdriverStressTestMapper.updateOrders_18(pOrderId, pEvent, vRetry);
+                            _sqlRowCount = warpdriverStressTestMapper.updateOrders_19(pOrderId, pEvent, vRetry);
                             currentState = SpGotoStateMachineState.StatePending;
                             break;
                         } else {
-                            _sqlRowCount = warpdriverStressTestMapper.updateOrders_19(pOrderId, pEvent);
+                            _sqlRowCount = warpdriverStressTestMapper.updateOrders_20(pOrderId, pEvent);
                             vState = "EXPIRED";
                             currentState = SpGotoStateMachineState.StateDone;
                             break;
@@ -486,45 +594,45 @@ public class WarpdriverStressTestService {
                     }
                     case StatePaid:
                     if (java.util.Objects.equals(pEvent, "SHIP")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_20(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_21(pOrderId, pEvent);
                         vState = "SHIPPED";
                         currentState = SpGotoStateMachineState.StateShipped;
                         break;
                     } else if (java.util.Objects.equals(pEvent, "REFUND_REQ")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_21(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_22(pOrderId, pEvent);
                         vState = "REFUNDING";
                         currentState = SpGotoStateMachineState.StateRefunding;
                         break;
                     }
                     case StateShipped:
                     if (java.util.Objects.equals(pEvent, "DELIVER")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_22(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_23(pOrderId, pEvent);
                         vState = "COMPLETED";
                     } else if (java.util.Objects.equals(pEvent, "RETURN")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_23(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_24(pOrderId, pEvent);
                         vState = "REFUNDING";
                         currentState = SpGotoStateMachineState.StateRefunding;
                         break;
                     }
                     case StateRefunding:
                     if (java.util.Objects.equals(pEvent, "REFUND_APPROVE")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_24(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_25(pOrderId, pEvent);
                         vState = "REFUNDED";
                         currentState = SpGotoStateMachineState.StateDone;
                         break;
                     } else if (java.util.Objects.equals(pEvent, "REFUND_REJECT")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_25(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_26(pOrderId, pEvent);
                         vState = "PAID";
                         currentState = SpGotoStateMachineState.StatePaid;
                         break;
                     } else if (java.util.Objects.equals(pEvent, "PARTIAL_REFUND")) {
-                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_26(pOrderId, pEvent);
+                        _sqlRowCount = warpdriverStressTestMapper.updateOrders_27(pOrderId, pEvent);
                         vState = "PAID";
                         currentState = SpGotoStateMachineState.StatePaid;
                         break;
                     }
                     case StateCheck:
-                    vDbState = _strOrNull(warpdriverStressTestMapper.selectOrders_2(pOrderId, pEvent));
+                    vDbState = _strOrNull(warpdriverStressTestMapper.selectOrders_3(pOrderId, pEvent));
                     vState = vDbState;
                     if (java.util.Objects.equals(vDbState, "PENDING")) {
                         currentState = SpGotoStateMachineState.StatePending;
@@ -633,7 +741,7 @@ public class WarpdriverStressTestService {
         if (pDepth > 10) {
             return 0;
         }
-        vCurResult = warpdriverStressTestMapper.selectFnRecursiveTreeCleanup_13(pParentId, pDepth);
+        vCurResult = warpdriverStressTestMapper.selectFnRecursiveTreeCleanup_14(pParentId, pDepth);
         vCurIdx = 0;
         if (vCurResult == null) vCurResult = new java.util.ArrayList<>();
         while (true) {
@@ -681,10 +789,10 @@ public class WarpdriverStressTestService {
         List<Map<String, Object>> pCurPaymentsResult = null;
         pCurOrders.set(null);
         pCurPayments.set(null);
-        pCurOrdersResult = warpdriverStressTestMapper.selectFnMultiCursorReturn_14(pCustomerId);
+        pCurOrdersResult = warpdriverStressTestMapper.selectFnMultiCursorReturn_15(pCustomerId);
         pCurOrdersIdx = 0;
         if (pCurOrdersResult == null) pCurOrdersResult = new java.util.ArrayList<>();
-        pCurPaymentsResult = warpdriverStressTestMapper.selectFnMultiCursorReturn_15(pCustomerId);
+        pCurPaymentsResult = warpdriverStressTestMapper.selectFnMultiCursorReturn_16(pCustomerId);
         pCurPaymentsIdx = 0;
         if (pCurPaymentsResult == null) pCurPaymentsResult = new java.util.ArrayList<>();
         vOrderCnt = _toInteger(warpdriverStressTestMapper.selectOrdersCount(pCustomerId));
@@ -720,13 +828,13 @@ public class WarpdriverStressTestService {
                     if (vBalance == null) vBalance = java.math.BigDecimal.ZERO;
                     vSp1 = "sp_pre_" + pAccountId;
                     // SAVEPOINT vSp1 — use TransactionAspectSupport.currentTransactionStatus().createSavepoint() if needed
-                    _sqlRowCount = warpdriverStressTestMapper.updateAccounts_1(pAccountId, pAmount);
+                    _sqlRowCount = warpdriverStressTestMapper.updateAccounts_2(pAccountId, pAmount);
                     vSp2 = "sp_acct_" + pAccountId;
                     // SAVEPOINT vSp2 — use TransactionAspectSupport.currentTransactionStatus().createSavepoint() if needed
                     _sqlRowCount = warpdriverStressTestMapper.insertAccountJournal(pAccountId, pAmount);
                     if (pAmount.compareTo(vBalance) > 0) {
                         // ROLLBACK TO SAVEPOINT vSp1 — use TransactionAspectSupport.currentTransactionStatus().rollbackToSavepoint() if needed
-                        _sqlRowCount = warpdriverStressTestMapper.updateAccounts_2(pAccountId, pAmount);
+                        _sqlRowCount = warpdriverStressTestMapper.updateAccounts_3(pAccountId, pAmount);
                         _sqlRowCount = warpdriverStressTestMapper.insertRiskEvents(pAccountId, pAmount);
                         pFinalBal.set(_toBigDecimal(vBalance));
                         // __TXN_INPLACE__ COMMIT

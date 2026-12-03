@@ -2674,3 +2674,65 @@ class TestIssue169R7_ReviewFindings:
         assert "private static Integer _lengthb(Object v)" in svc
         assert "if (v == null) return null;" in svc
         assert "_lengthb(" in svc
+
+
+class TestIssue165R9_ReviewFindings:
+    """#165 r9 review findings (PR #154): _lengthb/_dAdd NULL-safe
+    ordering compares, OUT-in-USING explicit failure, GOTO residual
+    grading, EXECUTE IMMEDIATE denominator."""
+
+    def test_lengthb_cmp_null_safe_and_runtime_else(self, tmp_path):
+        """#169 r9/#7: `_lengthb(x) > 1` unboxes Integer → NPE on NULL.
+        PL truth: LENGTHB(NULL)>1 is NULL → IF false → ELSE branch.
+        Generated guard must be null-safe AND evaluate false for null."""
+        out_dir = _run_cli_pipeline(["issue_169_lengthb_cmp.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue169LengthbCmp"))
+        assert svc, "service not generated"
+        # null-safe guard emitted
+        assert "!= null && _lengthb(" in svc, svc[:2000]
+        # runtime: extract _lengthb helper + evaluate the emitted predicate
+        import re as _re
+        m = _re.search(r"if \(\((.+!= null && _lengthb\(.+?)\)\) \{", svc)
+        assert m, "null-safe lengthb predicate not found"
+        cond = m.group(1)
+        # find the var name used
+        vm = _re.search(r"_lengthb\((\w+)\)", cond)
+        vname = vm.group(1)
+        methods = [
+            _re.search(r"(private static Integer _lengthb\(Object v\) \{.*?\n    \})",
+                       svc, _re.S).group(1),
+        ]
+        main = (
+            "    public static void main(String[] a) {\n"
+            f"        Object {vname} = null;\n"
+            f"        boolean r = {cond};\n"
+            "        if (r) throw new AssertionError(\"null input took THEN branch\");\n"
+            f"        {vname} = \"abc\";\n"
+            f"        r = {cond};\n"
+            "        if (!r) throw new AssertionError(\"non-null len>1 must be true\");\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        harness = tmp_path / "Harness.java"
+        harness.write_text("public class Harness {\n" + "\n".join(methods)
+                           + "\n" + main + "\n}\n", encoding="utf-8")
+        javac = os.environ.get("JAVAC") or "javac"
+        if subprocess.run([javac, "-version"], capture_output=True).returncode != 0:
+            pytest.skip("javac not available")
+        cp = subprocess.run([javac, str(harness)], capture_output=True, text=True)
+        assert cp.returncode == 0, f"javac failed:\n{cp.stderr}"
+        run = subprocess.run(["java", "-cp", str(tmp_path), "Harness"],
+                             capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0 and "OK" in run.stdout + run.stderr, \
+            f"runtime lengthb-null check failed:\n{run.stdout}{run.stderr}"
+
+    def test_dadd_cmp_null_safe_shape(self):
+        """#169 r9/#7: `_dAdd(...) <= N` (Double unbox) gets the same
+        null-safe treatment — pure-function double-eval is safe."""
+        line = ("                        } else if (_dAdd(_toDouble(_lengthb(a)), "
+                "_toDouble(1)) <= 500) {")
+        out = fg._fix_lengthb_null_cmp(line)
+        assert "!= null &&" in out and out.count("_dAdd(") == 2, out
+        # non-comparison lines untouched
+        plain = "x = _dAdd(a, b);"
+        assert fg._fix_lengthb_null_cmp(plain) == plain

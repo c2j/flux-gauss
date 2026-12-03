@@ -1,0 +1,9 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue169LengthbCmpMapper {
+
+    // No direct DML operations for issue_169_lengthb_cmp
+}
