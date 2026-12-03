@@ -1154,6 +1154,7 @@ fn detect_missing_service_calls(analyzed: &AnalyzedPackages) -> Vec<(String, Str
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn phase3_generate(
     analyzed: &mut AnalyzedPackages,
     config: &AppConfig,

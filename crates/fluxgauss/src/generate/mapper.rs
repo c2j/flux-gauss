@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use encoding_rs::Encoding;
 
@@ -1908,6 +1909,37 @@ fn normalize_placeholder_param_case(
         .to_string()
 }
 
+/// Issue #155: 把 `#{...}`/`${...}` 占位符掩码为 `__PHPROT_n__`，供裸变量
+/// 替换跳过已生成的占位符内部（否则 `i` 会命中 `#{i.tableColumn}` 里的
+/// `i` 产出 `#{#{i}.tableColumn}` 嵌套占位符）。
+fn mask_mybatis_placeholders(s: &str) -> (String, Vec<String>) {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| cached_regex(r"#\{[^}]*\}|\$\{[^}]*\}"));
+    let mut prot: Vec<String> = Vec::new();
+    let out = re
+        .replace_all(s, |caps: &regex::Captures| {
+            prot.push(caps[0].to_string());
+            format!("__PHPROT_{}__", prot.len() - 1)
+        })
+        .to_string();
+    (out, prot)
+}
+
+fn restore_mybatis_placeholders(s: &str, prot: &[String]) -> String {
+    let mut out = s.to_string();
+    for (i, p) in prot.iter().enumerate() {
+        out = out.replace(&format!("__PHPROT_{}__", i), p);
+    }
+    out
+}
+
+/// 在 `#{...}`/`${...}` 之外执行裸名替换。
+fn replace_outside_placeholders(s: &str, re: &regex::Regex, replacement: &str) -> String {
+    let (masked, prot) = mask_mybatis_placeholders(s);
+    let replaced = re.replace_all(&masked, replacement).to_string();
+    restore_mybatis_placeholders(&replaced, &prot)
+}
+
 fn convert_params_to_mybatis(
     sql: &str,
     params: &[Parameter],
@@ -1960,7 +1992,7 @@ fn convert_params_to_mybatis(
             _ => format!("#{{{}}}", jn),
         };
         let re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(&p.name)));
-        s = re.replace_all(&s, placeholder.as_str()).to_string();
+        s = replace_outside_placeholders(&s, &re, &placeholder);
     }
 
     let mut sorted_local: Vec<_> = local_vars.iter().collect();
@@ -1981,8 +2013,10 @@ fn convert_params_to_mybatis(
                 })
                 .to_string();
 
+            // Issue #155: 裸名替换必须跳过已生成的 `#{jn.field}` 占位符
+            // 内部，否则 `i` 命中 `#{i.tableColumn}` 产出嵌套占位符。
             let bare_re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(var_name)));
-            s = bare_re.replace_all(&s, format!("#{{{}}}", jn).as_str()).to_string();
+            s = replace_outside_placeholders(&s, &bare_re, &format!("#{{{}}}", jn));
         } else {
             let is_collection = var_java_type.contains("List<") || var_java_type.contains("Map<");
             let jdbc = java_type_to_jdbc(var_java_type);
@@ -1995,7 +2029,7 @@ fn convert_params_to_mybatis(
                 format!("#{{{}}}", jn)
             };
             let re = cached_regex(&format!(r"(?i)\b{}\b", regex::escape(var_name)));
-            s = re.replace_all(&s, placeholder.as_str()).to_string();
+            s = replace_outside_placeholders(&s, &re, &placeholder);
         }
     }
 

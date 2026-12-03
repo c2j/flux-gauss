@@ -631,7 +631,55 @@ fn generate_logic_skip_goto(
     Ok(())
 }
 
-// ── Pattern D: DeepNestedBreak (mainLoop + continue/break) ──
+// ── Pattern D: DeepNestedBreak (_gotoTarget dispatch) ──
+//
+// Python `_generate_nested_breakout_goto` 对偶：循环内 GOTO 分两类 ——
+// 指向循环体内部标签的发 `continue;`（最近内层循环）；指向循环外标签的
+// 置 `_gotoTarget = "label"; break;` 跳出循环，循环后按标签分派执行
+// 对应代码块（`if ("label".equals(_gotoTarget)) { ... }`）。
+
+struct GnbCtx<'a> {
+    goto_labels: &'a HashSet<String>,
+    external_labels: &'a HashSet<String>,
+    needs_dispatch: bool,
+}
+
+/// 递归收集语句块内 Block 标签名（循环内部标签判定用）。
+fn collect_block_labels(stmts: &[PlStatement], out: &mut HashSet<String>) {
+    for s in stmts {
+        match s {
+            PlStatement::Block(b) => {
+                if let Some(l) = &b.node.label {
+                    out.insert(l.clone());
+                }
+                collect_block_labels(&b.node.body, out);
+                if let Some(exc) = &b.node.exception_block {
+                    for h in &exc.handlers {
+                        collect_block_labels(&h.statements, out);
+                    }
+                }
+            }
+            PlStatement::If(i) => {
+                collect_block_labels(&i.node.then_stmts, out);
+                for e in &i.node.elsifs {
+                    collect_block_labels(&e.stmts, out);
+                }
+                collect_block_labels(&i.node.else_stmts, out);
+            }
+            PlStatement::Case(c) => {
+                for w in &c.node.whens {
+                    collect_block_labels(&w.stmts, out);
+                }
+                collect_block_labels(&c.node.else_stmts, out);
+            }
+            PlStatement::Loop(l) => collect_block_labels(&l.node.body, out),
+            PlStatement::While(w) => collect_block_labels(&w.node.body, out),
+            PlStatement::For(f) => collect_block_labels(&f.node.body, out),
+            PlStatement::ForEach(f) => collect_block_labels(&f.node.body, out),
+            _ => {}
+        }
+    }
+}
 
 fn generate_deep_nested_goto(
     body: &[PlStatement],
@@ -641,155 +689,288 @@ fn generate_deep_nested_goto(
 ) -> Result<(), ConversionError> {
     let goto_labels: HashSet<String> = analysis.gotos.iter().map(|g| g.label.clone()).collect();
 
-    proc.java_logic_lines.push("mainLoop: while (true) {".to_string());
-
-    process_with_goto_replace(body, &goto_labels, proc, stmt_ctx)?;
-
-    let has_terminal = proc
-        .java_logic_lines
-        .iter()
-        .rev()
-        .find(|l| {
-            let t = l.trim();
-            !t.starts_with("//") && !t.is_empty() && !t.starts_with("}")
-        })
-        .is_some_and(|l| {
-            let t = l.trim();
-            t.starts_with("return ") || t == "return;" || t.starts_with("throw ")
-        });
-    if !has_terminal {
-        proc.java_logic_lines.push("    break mainLoop;".to_string());
+    // Python `_loop_idx` 对偶：首个顶层 For/While/Loop 且其内部含 GOTO。
+    // Rust 侧 goto.stmt_index 即最内层顶层语句下标。
+    let mut loop_idx: Option<usize> = None;
+    for (i, stmt) in body.iter().enumerate() {
+        if matches!(stmt, PlStatement::For(_) | PlStatement::While(_) | PlStatement::Loop(_))
+            && analysis.gotos.iter().any(|g| g.stmt_index == i)
+        {
+            loop_idx = Some(i);
+            break;
+        }
     }
-    proc.java_logic_lines.push("}".to_string());
+
+    // 循环内部标签 = 循环体内 Block 标签（Python `_loop_labels_internal`，
+    // target_depth > 0 的对偶——循环自身 label 不算内部）。
+    let mut internal_labels: HashSet<String> = HashSet::new();
+    if let Some(i) = loop_idx {
+        let loop_body: &[PlStatement] = match &body[i] {
+            PlStatement::For(f) => &f.node.body,
+            PlStatement::While(w) => &w.node.body,
+            PlStatement::Loop(l) => &l.node.body,
+            _ => &[],
+        };
+        collect_block_labels(loop_body, &mut internal_labels);
+    }
+
+    let external_labels: HashSet<String> = goto_labels.difference(&internal_labels).cloned().collect();
+    let needs_dispatch = !external_labels.is_empty();
+    let gnb = GnbCtx { goto_labels: &goto_labels, external_labels: &external_labels, needs_dispatch };
+
+    if needs_dispatch {
+        proc.java_logic_lines.push("String _gotoTarget = null;".to_string());
+    }
+
+    let Some(loop_i) = loop_idx else {
+        // 未定位到循环 —— 全量走 goto 替换（Python `_loop_idx is None` 分支）。
+        for stmt in body {
+            gnb_stmt(stmt, &gnb, proc, stmt_ctx)?;
+        }
+        return Ok(());
+    };
+
+    // Phase 1: 循环前语句
+    for stmt in &body[..loop_i] {
+        gnb_stmt(stmt, &gnb, proc, stmt_ctx)?;
+    }
+    // Phase 2: 循环本体
+    gnb_stmt(&body[loop_i], &gnb, proc, stmt_ctx)?;
+    // Phase 3: 循环后语句 —— 外部标签分派
+    let post = &body[loop_i + 1..];
+    if post.is_empty() {
+        return Ok(());
+    }
+    if !needs_dispatch {
+        for stmt in post {
+            gnb_stmt(stmt, &gnb, proc, stmt_ctx)?;
+        }
+        return Ok(());
+    }
+
+    let post_label = |stmt: &PlStatement| -> Option<String> {
+        if let PlStatement::Block(b) = stmt {
+            b.node.label.clone().filter(|l| external_labels.contains(l))
+        } else {
+            None
+        }
+    };
+
+    let first_label_idx = post.iter().position(|s| post_label(s).is_some());
+    let Some(first_label_idx) = first_label_idx else {
+        for stmt in post {
+            gnb_stmt(stmt, &gnb, proc, stmt_ctx)?;
+        }
+        return Ok(());
+    };
+
+    // 首个外部标签之前的语句 → `_gotoTarget == null`（正常流出循环）时执行
+    if first_label_idx > 0 {
+        proc.java_logic_lines.push("if (_gotoTarget == null) {".to_string());
+        for stmt in &post[..first_label_idx] {
+            gnb_stmt(stmt, &gnb, proc, stmt_ctx)?;
+        }
+        proc.java_logic_lines.push("}".to_string());
+    }
+
+    // 按外部标签分组：标签块 + 其后续语句（Raise 等）归入同组
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (pi, stmt) in post.iter().enumerate() {
+        if let Some(lbl) = post_label(stmt) {
+            groups.push((lbl, vec![pi]));
+        } else if let Some(g) = groups.last_mut() {
+            g.1.push(pi);
+        }
+    }
+
+    for (lbl, indices) in groups {
+        proc.java_logic_lines.push(format!("if (\"{}\".equals(_gotoTarget)) {{", lbl));
+        for pi in indices {
+            gnb_stmt(&post[pi], &gnb, proc, stmt_ctx)?;
+        }
+        proc.java_logic_lines.push("}".to_string());
+    }
 
     Ok(())
 }
 
-fn process_with_goto_replace(
+fn gnb_body(
     stmts: &[PlStatement],
-    goto_labels: &HashSet<String>,
+    gnb: &GnbCtx,
     proc: &mut ProcedureInfo,
     stmt_ctx: &mut crate::context::StatementContext,
 ) -> Result<(), ConversionError> {
     for stmt in stmts {
-        match stmt {
-            PlStatement::Goto { label } if goto_labels.contains(label) => {
-                proc.java_logic_lines.push("continue;".to_string());
-            }
-            PlStatement::If(if_stmt) => {
-                let cond = crate::expr::bool_expr_to_java(&if_stmt.node.condition, proc);
-                proc.java_logic_lines.push(format!("if ({}) {{", cond));
-                process_with_goto_replace(&if_stmt.node.then_stmts, goto_labels, proc, stmt_ctx)?;
-                for elsif in &if_stmt.node.elsifs {
-                    let elsif_cond = crate::expr::bool_expr_to_java(&elsif.condition, proc);
-                    proc.java_logic_lines.push(format!("}} else if ({}) {{", elsif_cond));
-                    process_with_goto_replace(&elsif.stmts, goto_labels, proc, stmt_ctx)?;
-                }
-                if !if_stmt.node.else_stmts.is_empty() {
-                    proc.java_logic_lines.push("} else {".to_string());
-                    process_with_goto_replace(&if_stmt.node.else_stmts, goto_labels, proc, stmt_ctx)?;
-                }
-                proc.java_logic_lines.push("}".to_string());
-            }
-            PlStatement::Block(block) => {
-                for decl in &block.node.declarations {
-                    crate::analyze::process_declaration(decl, proc, &std::collections::HashMap::new(), None);
-                }
-                let has_exceptions = block.node.exception_block.is_some();
-                if has_exceptions {
-                    proc.java_logic_lines.push("try {".to_string());
-                }
-                process_with_goto_replace(&block.node.body, goto_labels, proc, stmt_ctx)?;
-                if let Some(exc_block) = &block.node.exception_block {
-                    for handler in &exc_block.handlers {
-                        let is_others = handler.conditions.is_empty()
-                            || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
-                        let evar = format!("__e{}", {
-                            let n = proc.catch_counter;
-                            proc.catch_counter += 1;
-                            n + 1
-                        });
-                        if is_others {
-                            proc.java_logic_lines.push(format!("}} catch (Exception {evar}) {{"));
-                        } else {
-                            let cond = handler.conditions.join(", ");
-                            proc.java_logic_lines.push(format!("}} catch (BusinessException {evar}) {{ // {}", cond));
-                        }
-                        proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
-                        proc.java_logic_lines.push("    __SQLCODE__ = -1;".to_string());
-                        process_with_goto_replace(&handler.statements, goto_labels, proc, stmt_ctx)?;
-                    }
-                }
-                if has_exceptions {
-                    proc.java_logic_lines.push("}".to_string());
-                }
-            }
-            PlStatement::Loop(loop_stmt) => {
-                proc.java_logic_lines.push("while (true) {".to_string());
-                process_with_goto_replace(&loop_stmt.node.body, goto_labels, proc, stmt_ctx)?;
-                proc.java_logic_lines.push("}".to_string());
-            }
-            PlStatement::While(while_stmt) => {
-                let cond = crate::expr::bool_expr_to_java(&while_stmt.node.condition, proc);
-                proc.java_logic_lines.push(format!("while ({}) {{", cond));
-                process_with_goto_replace(&while_stmt.node.body, goto_labels, proc, stmt_ctx)?;
-                proc.java_logic_lines.push("}".to_string());
-            }
-            PlStatement::For(for_stmt) => {
-                let var = crate::naming::snake_to_camel(&for_stmt.node.variable);
-                match &for_stmt.node.kind {
-                    ogsql_parser::ast::plpgsql::PlForKind::Range { low, high, step, reverse } => {
-                        let lo = crate::expr::expr_to_java(low, proc);
-                        let hi = crate::expr::expr_to_java(high, proc);
-                        let already_declared = proc.local_vars.contains_key(&for_stmt.node.variable);
-                        if already_declared {
-                            if *reverse {
-                                proc.java_logic_lines
-                                    .push(format!("for ({0} = {1}; {0} >= {2}; {0}--) {{", var, hi, lo));
-                            } else {
-                                let step_code = match step {
-                                    Some(s) => format!("{} += {}", var, crate::expr::expr_to_java(s, proc)),
-                                    None => format!("{}++", var),
-                                };
-                                proc.java_logic_lines
-                                    .push(format!("for ({} = {}; {} <= {}; {}) {{", var, lo, var, hi, step_code));
-                            }
-                        } else {
-                            if *reverse {
-                                proc.java_logic_lines
-                                    .push(format!("for (int {0} = {1}; {0} >= {2}; {0}--) {{", var, hi, lo));
-                            } else {
-                                let step_code = match step {
-                                    Some(s) => format!("{} += {}", var, crate::expr::expr_to_java(s, proc)),
-                                    None => format!("{}++", var),
-                                };
-                                proc.java_logic_lines
-                                    .push(format!("for (int {} = {}; {} <= {}; {}) {{", var, lo, var, hi, step_code));
-                            }
-                        }
-                    }
-                    _ => {
-                        let already_declared = proc.local_vars.contains_key(&for_stmt.node.variable);
-                        if already_declared {
-                            let iter_var = format!("_{}", var);
-                            proc.java_logic_lines.push(
-                            format!("for (Map<String, Object> {} : java.util.Collections.<Map<String, Object>>emptyList()) {{", iter_var));
-                            proc.java_logic_lines.push(format!("{} = {};", var, iter_var));
-                        } else {
-                            proc.java_logic_lines.push(
-                            format!("for (Map<String, Object> {} : java.util.Collections.<Map<String, Object>>emptyList()) {{", var));
-                        }
-                    }
-                }
-                process_with_goto_replace(&for_stmt.node.body, goto_labels, proc, stmt_ctx)?;
-                proc.java_logic_lines.push("}".to_string());
-            }
-            _ => {
-                crate::statement::process_statement(stmt, proc, stmt_ctx)?;
-            }
-        }
+        gnb_stmt(stmt, gnb, proc, stmt_ctx)?;
     }
     Ok(())
+}
+
+fn gnb_stmt(
+    stmt: &PlStatement,
+    gnb: &GnbCtx,
+    proc: &mut ProcedureInfo,
+    stmt_ctx: &mut crate::context::StatementContext,
+) -> Result<(), ConversionError> {
+    match stmt {
+        PlStatement::Goto { label } if gnb.goto_labels.contains(label) => {
+            if gnb.needs_dispatch && gnb.external_labels.contains(label) {
+                proc.java_logic_lines.push(format!("_gotoTarget = \"{}\";", label));
+                proc.java_logic_lines.push("break;".to_string());
+            } else {
+                proc.java_logic_lines.push("continue;".to_string());
+            }
+            Ok(())
+        }
+        PlStatement::If(if_stmt) => {
+            let cond = crate::expr::bool_expr_to_java(&if_stmt.node.condition, proc);
+            proc.java_logic_lines.push(format!("if ({}) {{", cond));
+            gnb_body(&if_stmt.node.then_stmts, gnb, proc, stmt_ctx)?;
+            for elsif in &if_stmt.node.elsifs {
+                let elsif_cond = crate::expr::bool_expr_to_java(&elsif.condition, proc);
+                proc.java_logic_lines.push(format!("}} else if ({}) {{", elsif_cond));
+                gnb_body(&elsif.stmts, gnb, proc, stmt_ctx)?;
+            }
+            if !if_stmt.node.else_stmts.is_empty() {
+                proc.java_logic_lines.push("} else {".to_string());
+                gnb_body(&if_stmt.node.else_stmts, gnb, proc, stmt_ctx)?;
+            }
+            proc.java_logic_lines.push("}".to_string());
+            Ok(())
+        }
+        PlStatement::For(_) | PlStatement::While(_) | PlStatement::Loop(_) => gnb_loop(stmt, gnb, proc, stmt_ctx),
+        PlStatement::Block(block) => {
+            for decl in &block.node.declarations {
+                crate::analyze::process_declaration(decl, proc, &std::collections::HashMap::new(), None);
+            }
+            let has_exceptions = block.node.exception_block.is_some();
+            if has_exceptions {
+                proc.java_logic_lines.push("try {".to_string());
+            }
+            gnb_body(&block.node.body, gnb, proc, stmt_ctx)?;
+            if let Some(exc_block) = &block.node.exception_block {
+                for handler in &exc_block.handlers {
+                    let is_others = handler.conditions.is_empty()
+                        || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
+                    let evar = format!("__e{}", {
+                        let n = proc.catch_counter;
+                        proc.catch_counter += 1;
+                        n + 1
+                    });
+                    if is_others {
+                        proc.java_logic_lines.push(format!("}} catch (Exception {evar}) {{"));
+                    } else {
+                        let cond = handler.conditions.join(", ");
+                        proc.java_logic_lines.push(format!("}} catch (BusinessException {evar}) {{ // {}", cond));
+                    }
+                    proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
+                    proc.java_logic_lines.push("    __SQLCODE__ = -1;".to_string());
+                    gnb_body(&handler.statements, gnb, proc, stmt_ctx)?;
+                    if crate::statement::is_unreachable_after_terminal(&proc.java_logic_lines) {
+                        break;
+                    }
+                }
+            }
+            if has_exceptions {
+                proc.java_logic_lines.push("}".to_string());
+            }
+            Ok(())
+        }
+        _ => crate::statement::process_statement(stmt, proc, stmt_ctx),
+    }
+}
+
+/// 循环语句的 goto 替换版（Python `_process_loop_with_goto_replace` 对偶）：
+/// 循环头正常发射，体内 GOTO 走 `continue`/`_gotoTarget+break`；dispatch
+/// 模式下循环体末尾补 `if (_gotoTarget != null) continue;` 向外层传播。
+fn gnb_loop(
+    stmt: &PlStatement,
+    gnb: &GnbCtx,
+    proc: &mut ProcedureInfo,
+    stmt_ctx: &mut crate::context::StatementContext,
+) -> Result<(), ConversionError> {
+    match stmt {
+        PlStatement::For(for_stmt) => {
+            if !matches!(for_stmt.node.kind, ogsql_parser::ast::plpgsql::PlForKind::Range { .. }) {
+                // Query/Cursor 等非 Range 循环：委托常规处理（内部 GOTO 退化
+                // 为注释），保证循环取数与体内 DML 不丢。
+                return crate::statement::process_statement(stmt, proc, stmt_ctx);
+            }
+            let var = crate::naming::snake_to_camel(&for_stmt.node.variable);
+            if let ogsql_parser::ast::plpgsql::PlForKind::Range { low, high, step, reverse } = &for_stmt.node.kind {
+                let lo = crate::expr::expr_to_java(low, proc);
+                let hi = crate::expr::expr_to_java(high, proc);
+                let already_declared = proc.local_vars.contains_key(&for_stmt.node.variable);
+                if already_declared {
+                    if *reverse {
+                        proc.java_logic_lines.push(format!("for ({0} = {1}; {0} >= {2}; {0}--) {{", var, hi, lo));
+                    } else {
+                        let step_code = match step {
+                            Some(s) => format!("{} += {}", var, crate::expr::expr_to_java(s, proc)),
+                            None => format!("{}++", var),
+                        };
+                        proc.java_logic_lines
+                            .push(format!("for ({} = {}; {} <= {}; {}) {{", var, lo, var, hi, step_code));
+                    }
+                } else {
+                    if *reverse {
+                        proc.java_logic_lines.push(format!("for (int {0} = {1}; {0} >= {2}; {0}--) {{", var, hi, lo));
+                    } else {
+                        let step_code = match step {
+                            Some(s) => format!("{} += {}", var, crate::expr::expr_to_java(s, proc)),
+                            None => format!("{}++", var),
+                        };
+                        proc.java_logic_lines
+                            .push(format!("for (int {} = {}; {} <= {}; {}) {{", var, lo, var, hi, step_code));
+                    }
+                }
+                if gnb.needs_dispatch {
+                    proc.java_logic_lines.push("    _gotoTarget = null;".to_string());
+                }
+                gnb_body(&for_stmt.node.body, gnb, proc, stmt_ctx)?;
+                if gnb.needs_dispatch {
+                    if proc.java_logic_lines.last().is_some_and(|l| l.trim() == "continue;") {
+                        proc.java_logic_lines.pop();
+                    }
+                    proc.java_logic_lines.push("if (_gotoTarget != null) continue;".to_string());
+                }
+                proc.java_logic_lines.push("}".to_string());
+            }
+            Ok(())
+        }
+        PlStatement::While(while_stmt) => {
+            let cond = crate::expr::bool_expr_to_java(&while_stmt.node.condition, proc);
+            proc.java_logic_lines.push(format!("while ({}) {{", cond));
+            if gnb.needs_dispatch {
+                proc.java_logic_lines.push("    _gotoTarget = null;".to_string());
+            }
+            gnb_body(&while_stmt.node.body, gnb, proc, stmt_ctx)?;
+            if gnb.needs_dispatch {
+                if proc.java_logic_lines.last().is_some_and(|l| l.trim() == "continue;") {
+                    proc.java_logic_lines.pop();
+                }
+                proc.java_logic_lines.push("if (_gotoTarget != null) continue;".to_string());
+            }
+            proc.java_logic_lines.push("}".to_string());
+            Ok(())
+        }
+        PlStatement::Loop(loop_stmt) => {
+            proc.java_logic_lines.push("while (true) {".to_string());
+            if gnb.needs_dispatch {
+                proc.java_logic_lines.push("    _gotoTarget = null;".to_string());
+            }
+            gnb_body(&loop_stmt.node.body, gnb, proc, stmt_ctx)?;
+            if gnb.needs_dispatch {
+                if proc.java_logic_lines.last().is_some_and(|l| l.trim() == "continue;") {
+                    proc.java_logic_lines.pop();
+                }
+                proc.java_logic_lines.push("if (_gotoTarget != null) continue;".to_string());
+            }
+            proc.java_logic_lines.push("}".to_string());
+            Ok(())
+        }
+        _ => crate::statement::process_statement(stmt, proc, stmt_ctx),
+    }
 }
 
 // ── Pattern E: StateMachine (while-switch) ──

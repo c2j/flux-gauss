@@ -30,7 +30,7 @@
         UPDATE ${pTableName}
         <where>
             <if test="true">
-                AND id = ${pId}
+                AND id = #{pId}
             </if>
         </where>
     </update>

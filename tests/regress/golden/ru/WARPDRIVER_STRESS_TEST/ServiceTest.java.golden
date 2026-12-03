@@ -60,9 +60,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -123,9 +127,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -188,9 +196,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -251,9 +263,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -314,9 +330,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -378,9 +398,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -418,7 +442,6 @@ class WarpdriverStressTestServiceTest {
         org.junit.jupiter.api.Assumptions.assumeTrue(pContent.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pContent");
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_spGotoDeepEscape_success() {
@@ -441,9 +464,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -506,9 +533,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -570,9 +601,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -633,9 +668,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -696,9 +735,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -759,9 +802,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);
@@ -823,9 +870,13 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.deleteOperationLogs_1(any(), any(), any())).thenReturn(1);
         { var m = new java.util.HashMap<String,Object>(); m.put("region_code", 1); m.put("cnt", 1); m.put("amt", 1); m.put("avg_fee", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoSkipLogic_1(any(), any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectSettlement_1(any(), any(), any())).thenReturn("1");
+        { var m = new java.util.HashMap<String,Object>(); m.put("order_id", 1); m.put("customer_id", 1); m.put("order_type", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_4(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        { var m = new java.util.HashMap<String,Object>(); m.put("1", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_5(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.updateBulkOrders_4(any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("rule_id", 1); m.put("threshold", 1); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_6(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectCustomerRisk_1(any(), any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_5(any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("product_id", 1); m.put("required_qty", 5); m.putAll(_rowTmpl); when(warpdriverStressTestMapper.selectSpGotoDeepEscape_7(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         when(warpdriverStressTestMapper.selectInventory_1(any(), any())).thenReturn(999);
         when(warpdriverStressTestMapper.updateBulkOrders_6(any(), any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.updateBulkOrders_7(any(), any())).thenReturn(1);

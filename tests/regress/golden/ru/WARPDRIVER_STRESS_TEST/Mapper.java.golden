@@ -43,11 +43,19 @@ public interface WarpdriverStressTestMapper {
     // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:397 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_skip_logic
     String selectSettlement_1(@Param("pReportType") String pReportType, @Param("pBizDate") String pBizDate, @Param("vDate") java.sql.Date vDate);
     // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
+    List<Map<String, Object>> selectSpGotoDeepEscape_4(@Param("pBatchId") Long pBatchId);
+    // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
+    List<Map<String, Object>> selectSpGotoDeepEscape_5(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
+    // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
     int updateBulkOrders_4(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
+    // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
+    List<Map<String, Object>> selectSpGotoDeepEscape_6(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
     // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
     Integer selectCustomerRisk_1(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec, @Param("riskRec") Map<String, Object> riskRec);
     // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
     int updateBulkOrders_5(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec, @Param("riskRec") Map<String, Object> riskRec);
+    // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
+    List<Map<String, Object>> selectSpGotoDeepEscape_7(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
     // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
     Integer selectInventory_1(@Param("pBatchId") Long pBatchId, @Param("stockRec") Map<String, Object> stockRec);
     // {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape

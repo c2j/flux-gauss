@@ -1,0 +1,35 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue155Mapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql
+public class Issue155Service {
+    private static final Logger log = LoggerFactory.getLogger(Issue155Service.class);
+
+    private final Issue155Mapper issue155Mapper;
+
+    public Issue155Service(Issue155Mapper issue155Mapper) {
+        this.issue155Mapper = issue155Mapper;
+    }
+
+    // Source: pkg_issue155.prc_dyn_frag (PROCEDURE) — {FIXTURES_ROOT}/issue_155_concat_fragments.sql:14-32
+    @Transactional
+    public void prcDynFrag(String pIOperationNo, String pIUsage, String pIValue) {
+        String vSql = "";
+        String vSqlDiff = "";
+        String vSqlUsage = "";
+        String vTableName = null;
+        vTableName = "t_issue155";
+        vSqlUsage = " AND usage = 'T'";
+        vSqlDiff = " AND grp = 'B'";
+        vSql = String.valueOf(String.valueOf(String.valueOf(String.valueOf("delete from ").concat(String.valueOf(vTableName))).concat(String.valueOf(" where id = :1"))).concat(String.valueOf(vSqlUsage))).concat(String.valueOf(vSqlDiff));
+        issue155Mapper.deletePrcDynFrag(pIOperationNo,  pIUsage,  pIValue,  String.valueOf(pIValue).toUpperCase());
+        issue155Mapper.updatePrcDynFrag(pIOperationNo, pIUsage, pIValue, String.valueOf(pIValue.trim()).toUpperCase());
+    }
+}
