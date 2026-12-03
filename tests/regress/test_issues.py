@@ -2736,3 +2736,121 @@ class TestIssue165R9_ReviewFindings:
         # non-comparison lines untouched
         plain = "x = _dAdd(a, b);"
         assert fg._fix_lengthb_null_cmp(plain) == plain
+
+
+class TestIssue171R9_DynamicCallOut:
+    """#171 r9/C-1: EXECUTE IMMEDIATE 'call '||proc||'(:1..:N)' USING …, OUT …
+    must emit a faithful CallableStatement channel (_callDynamicWithOut),
+    not a hard failure. IN/OUT positions come from AST using_args[].mode."""
+
+    def _convert(self, tmp_path):
+        out_dir = _run_cli_pipeline(["issue_171_dyn_out.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue171DynOut"))
+        assert svc, "service not generated"
+        return svc
+
+    def test_channel_emission_shape(self, tmp_path):
+        svc = self._convert(tmp_path)
+        # faithful channel, not the r8 hard failure
+        assert "throw new BusinessException(\"DYNAMIC-SQL-NO-CHANNEL" not in svc
+        assert "_callDynamicWithOut(" in svc
+        assert "registerOutParameter" in svc
+        assert "setObject" in svc
+        assert "import org.springframework.jdbc.core.JdbcTemplate;" in svc
+        assert "private final JdbcTemplate jdbcTemplate;" in svc
+        # both branches emitted: INIT (2 OUTs pos 5,6) + ELSE (1 OUT pos 4)
+        assert "new int[]{5, 6}" in svc
+        assert "new int[]{4}" in svc
+        # OUT write-back to AtomicReference carriers
+        assert ".set((String) _dynOut" in svc or ".set((String)_dynOut" in svc
+
+    def test_callout_helper_runtime_writeback(self, tmp_path):
+        """javac harness: stub JdbcTemplate + proxy CallableStatement —
+        verify :N→? rewrite, positional IN binding, OUT registration and
+        position-keyed write-back values."""
+        svc = self._convert(tmp_path)
+        start = svc.index("private java.util.Map<Integer, Object> _callDynamicWithOut")
+        end = svc.index("\n    }\n", start) + len("\n    }\n")
+        helper = svc[start:end]
+
+        stub_dir = tmp_path / "stub" / "org" / "springframework" / "jdbc" / "core"
+        stub_dir.mkdir(parents=True)
+        (stub_dir / "JdbcTemplate.java").write_text(
+            "package org.springframework.jdbc.core;\n"
+            "public class JdbcTemplate {\n"
+            "    public <T> T execute(ConnectionCallback<T> cb) { return null; }\n"
+            "}\n", encoding="utf-8")
+        (stub_dir / "ConnectionCallback.java").write_text(
+            "package org.springframework.jdbc.core;\n"
+            "import java.sql.*;\n"
+            "public interface ConnectionCallback<T> {\n"
+            "    T doInConnection(Connection con) throws SQLException;\n"
+            "}\n", encoding="utf-8")
+
+        harness = tmp_path / "Harness.java"
+        harness.write_text(
+            "import java.lang.reflect.*;\n"
+            "import java.sql.*;\n"
+            "import java.util.*;\n"
+            "public class Harness {\n"
+            "    static Map<Integer,Object> bound = new HashMap<>();\n"
+            "    static Set<Integer> outReg = new HashSet<>();\n"
+            "    static String[] seenSql = new String[1];\n"
+            "    static class FakeJdbc extends org.springframework.jdbc.core.JdbcTemplate {\n"
+            "        @Override public <T> T execute(org.springframework.jdbc.core.ConnectionCallback<T> cb) {\n"
+            "            try {\n"
+            "                InvocationHandler csH = (p, m, a) -> {\n"
+            "                    switch (m.getName()) {\n"
+            "                        case \"setObject\": bound.put((Integer)a[0], a[1]); return null;\n"
+            "                        case \"setNull\": bound.put((Integer)a[0], null); return null;\n"
+            "                        case \"registerOutParameter\": outReg.add((Integer)a[0]); return null;\n"
+            "                        case \"getObject\": return \"OUT@\" + a[0];\n"
+            "                        case \"execute\": return true;\n"
+            "                        default: return null;\n"
+            "                    }\n"
+            "                };\n"
+            "                CallableStatement cs = (CallableStatement) Proxy.newProxyInstance(\n"
+            "                    Harness.class.getClassLoader(), new Class<?>[]{CallableStatement.class}, csH);\n"
+            "                InvocationHandler conH = (p, m, a) -> {\n"
+            "                    if (m.getName().equals(\"prepareCall\")) { seenSql[0] = (String)a[0]; return cs; }\n"
+            "                    return null;\n"
+            "                };\n"
+            "                Connection con = (Connection) Proxy.newProxyInstance(\n"
+            "                    Harness.class.getClassLoader(), new Class<?>[]{Connection.class}, conH);\n"
+            "                return cb.doInConnection(con);\n"
+            "            } catch (Exception e) { throw new RuntimeException(e); }\n"
+            "        }\n"
+            "    }\n"
+            "    static class BusinessException extends RuntimeException { BusinessException(String m) { super(m); } }\n"
+            "    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate = new FakeJdbc();\n"
+            + helper +
+            "    public static void main(String[] x) {\n"
+            "        Harness h = new Harness();\n"
+            "        Map<Integer,Object> r = h._callDynamicWithOut(\n"
+            "            \"call p(:1,:2,:3,:4,:5,:6)\",\n"
+            "            new Object[]{\"A\",\"B\",null,\"proc\",null,null},\n"
+            "            new int[]{5,6});\n"
+            "        if (!\"call p(?,?,?,?,?,?)\".equals(seenSql[0])) throw new AssertionError(\"sql rewrite: \" + seenSql[0]);\n"
+            "        if (!outReg.equals(new HashSet<>(Arrays.asList(5,6)))) throw new AssertionError(\"outReg: \" + outReg);\n"
+            "        if (!\"A\".equals(bound.get(1)) || !\"B\".equals(bound.get(2)) || !\"proc\".equals(bound.get(4)))\n"
+            "            throw new AssertionError(\"IN binding: \" + bound);\n"
+            "        if (bound.containsKey(5) || bound.containsKey(6)) throw new AssertionError(\"OUT pos must not be IN-bound\");\n"
+            "        if (!\"OUT@5\".equals(r.get(5)) || !\"OUT@6\".equals(r.get(6))) throw new AssertionError(\"writeback: \" + r);\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+            "}\n", encoding="utf-8")
+
+        javac = os.environ.get("JAVAC") or "javac"
+        if subprocess.run([javac, "-version"], capture_output=True).returncode != 0:
+            pytest.skip("javac not available")
+        classes = tmp_path / "classes"
+        classes.mkdir()
+        cp = subprocess.run(
+            [javac, "-d", str(classes),
+             str(stub_dir / "JdbcTemplate.java"), str(stub_dir / "ConnectionCallback.java"), str(harness)],
+            capture_output=True, text=True)
+        assert cp.returncode == 0, f"javac failed:\n{cp.stderr}"
+        run = subprocess.run(["java", "-cp", str(classes), "Harness"],
+                             capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0 and "OK" in run.stdout + run.stderr, \
+            f"runtime call-out check failed:\n{run.stdout}{run.stderr}"

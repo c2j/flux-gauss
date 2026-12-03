@@ -601,6 +601,7 @@ GOTO_COLLAPSE_STATS: list = []      # [(proc, file, detail)] 状态机塌陷或 
 EMPTY_BRANCH_STATS: list = []       # [(proc, file, detail)] THEN/ELSE 体丢失
 DYNAMIC_SQL_NO_CHANNEL: list = []   # [(proc, file, detail)] EXECUTE IMMEDIATE 无法执行
 DYNAMIC_SQL_OUT_USING: list = []    # [(proc, file, detail)] USING 含 OUT 参数的 stub
+DYNAMIC_SQL_CALL_OUT: list = []     # [(proc, file, detail)] #171 r9/C-1 忠实 CallableStatement OUT 通道
 EXECUTE_IMMEDIATE_STATS: dict = {"total": 0}  # AST ExecuteImmediate 节点数（活语句口径）
 
 
@@ -615,7 +616,7 @@ _EMIT_STATS_SNAPSHOT_KEYS = (
     "NULL_STUB_STATS", "_MISSING_OVERLOAD_CALLSITES", "BRANCH_REACHABILITY",
     "LITERAL_TYPE_VIOLATIONS", "VARIABLE_SET_STATS",
     "GOTO_COLLAPSE_STATS", "EMPTY_BRANCH_STATS", "DYNAMIC_SQL_NO_CHANNEL",
-    "DYNAMIC_SQL_OUT_USING",
+    "DYNAMIC_SQL_OUT_USING", "DYNAMIC_SQL_CALL_OUT",
 )
 
 
@@ -864,6 +865,8 @@ def _add_stub_reason(proc, reason: str):
                                  if not (e[0] in _pnames and e[1] == _sf)]
     DYNAMIC_SQL_OUT_USING[:] = [e for e in DYNAMIC_SQL_OUT_USING
                                 if not (e[0] in _pnames and e[1] == _sf)]
+    DYNAMIC_SQL_CALL_OUT[:] = [e for e in DYNAMIC_SQL_CALL_OUT
+                               if not (e[0] in _pnames and e[1] == _sf)]
     for _st in (RAISE_RETHROW_STATS, ROLLBACK_HANDLER_STATS):
         if isinstance(_st.get("sites"), list):
             _st["sites"] = [e for e in _st["sites"]
@@ -5055,6 +5058,12 @@ def analyze_procedure(proc: ProcedureInfo, all_packages: dict):
     # 重跑 _process_statement，若不回滚快照，RAISE/handler 折叠等计数会被
     # 首遍（已废弃输出）与重写遍各计一次，报告数 ≠ 磁盘数。
     proc._emit_stats_snap = _snapshot_emit_stats()
+    # #171 r10/C-2：站点序号/动态 OUT 计数是 proc 级状态，GOTO 重写重跑
+    # 发射会重复递增 —— 随统计快照一并保存/恢复。
+    proc._emit_proc_snap = {
+        "_site_seq_by_kind": dict(getattr(proc, "_site_seq_by_kind", None) or {}),
+        "_dyn_out_n": getattr(proc, "_dyn_out_n", 0),
+    }
     for i, stmt in enumerate(_iter_statements(body_stmts)):
         proc._current_stmt_idx = i
         pre_idx = len(proc.java_logic_lines)
@@ -5940,11 +5949,16 @@ def _goto_seq_dispatch_eligible(body_stmts, labels, gotos, label_stmt_map):
     return True
 
 
-def _next_site_seq(proc) -> int:
-    """#165 r9/#4：AST 语句无源行号 —— 站点表改用「过程内第 N 个站点
-    （按发射顺序）」，避免伪造/回退行号造成的 line=None 或恒 :1。"""
-    n = getattr(proc, "_site_seq", 0) + 1
-    proc._site_seq = n
+def _next_site_seq(proc, kind: str = "") -> int:
+    """#165 r9/#4 + #171 r10/C-2：AST 语句无源行号 —— 站点表用「过程内
+    第 N 个站点（按发射顺序）」。#171：RAISE 与 ROLLBACK 各自独立计数
+    （proc._site_seq_by_kind[kind]），避免跨类型共享序号；序号在 GOTO
+    重写回滚时随 proc._emit_proc_snap 一并恢复。"""
+    seq = getattr(proc, "_site_seq_by_kind", None)
+    if seq is None:
+        seq = proc._site_seq_by_kind = {}
+    n = seq.get(kind, 0) + 1
+    seq[kind] = n
     return n
 
 
@@ -5984,6 +5998,10 @@ def _analyze_and_rewrite_goto(proc: ProcedureInfo, all_packages: dict, dml_count
     # #165/#6：首遍发射的全局统计随被丢弃的 java_logic_lines 一并作废 ——
     # 回滚到语句循环前快照，由本次重写遍重新计数，保证报告数 == 磁盘数。
     _restore_emit_stats(getattr(proc, "_emit_stats_snap", None))
+    _psnap = getattr(proc, "_emit_proc_snap", None)
+    if _psnap is not None:
+        proc._site_seq_by_kind = dict(_psnap.get("_site_seq_by_kind") or {})
+        proc._dyn_out_n = _psnap.get("_dyn_out_n", 0)
 
     # #169/B1：循环顶标签的 GOTO = continue 语义。状态机（pattern E）把
     # 标签 target_idx 当成顶层下标，循环内标签全部塌陷成 running=false。
@@ -11400,7 +11418,7 @@ def _wrap_handler_stmts(stmts, proc, all_packages,
                 ROLLBACK_HANDLER_STATS["source"] += 1
                 ROLLBACK_HANDLER_STATS["sites"].append(
                     (proc.proc_name, getattr(proc, "source_file", "") or "",
-                     _next_site_seq(proc)))
+                     _next_site_seq(proc, "rollback")))
                 _lines.append(f"{indent}__TXN_HANDLER_ROLLBACK__")
             elif sk == "ProcedureCall":
                 if all_packages:
@@ -12555,16 +12573,28 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     _emit_dml_with_rowcount(proc, _mc)
                 return
         vn_camel = snake_to_camel(var_name.split('.')[0]) if var_name else "unknown"
-        # Extract USING args and INTO targets for the skeleton comment block
-        _using_names = []
-        for arg in using_args:
-            if isinstance(arg, dict):
-                arg_name = _extract_var_name_from_expr(arg.get("argument", {}))
-                if arg_name:
-                    _using_names.append(snake_to_camel(arg_name))
+        # #171 r9/C-1：USING 参数的 IN/OUT 模式由 AST using_args[].mode 静态可知；
+        # openGauss 实测接受动态 CALL + USING OUT 并回填 → 忠实
+        # CallableStatement 通道（_callDynamicWithOut），不再硬失败。
+        _out_params = {pp.name.lower(): pp for pp in proc.parameters
+                       if getattr(pp, "mode", "") in ("OUT", "INOUT", "out", "inout")}
+        _out_jnames = {pp.java_name for pp in _out_params.values()}
+        _using_entries = []   # (raw_name, java_name, is_out, pos1)
+        for _ai, arg in enumerate(using_args):
+            if not isinstance(arg, dict):
+                continue
+            arg_name = _extract_var_name_from_expr(arg.get("argument", {}))
+            if not arg_name:
+                continue
+            _mode = str(arg.get("mode") or "").lower()
+            _is_out = _mode in ("out", "inout") or arg_name.lower() in _out_params
+            _using_entries.append((arg_name, snake_to_camel(arg_name), _is_out, _ai + 1))
+        _using_names = [e[1] for e in _using_entries]
+        _using_out = [e[1] for e in _using_entries if e[2]]
         _into_names = _extract_all_into_variables(into_targets) if into_targets else []
         _into_camel = [snake_to_camel(vn) for vn in _into_names]
-        proc.java_logic_lines.append(f"// [DYNAMIC-SQL-NO-CHANNEL] Dynamic SQL could not be resolved at conversion time")
+        _tag = "[DYNAMIC-SQL-CALL-OUT]" if _using_out else "[DYNAMIC-SQL-NO-CHANNEL]"
+        proc.java_logic_lines.append(f"// {_tag} Dynamic SQL could not be resolved at conversion time")
         proc.java_logic_lines.append(f"// Original: EXECUTE IMMEDIATE {var_name}" + (f" USING {', '.join(_using_names)}" if _using_names else "") + (f" INTO {', '.join(_into_names)}" if _into_names else ""))
         proc.java_logic_lines.append(f"// Resolved variables:")
         proc.java_logic_lines.append(f"//   SQL: {vn_camel} (determined at runtime)")
@@ -12572,31 +12602,70 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             proc.java_logic_lines.append(f"//   USING: {', '.join(_using_names)}")
         if _into_camel:
             proc.java_logic_lines.append(f"//   INTO: {', '.join(_into_camel)}")
-        proc.java_logic_lines.append(f"// Manual implementation:")
-        proc.java_logic_lines.append(f"//   1. Resolve the SQL string in {vn_camel} at runtime")
-        proc.java_logic_lines.append(f"//   2. Execute via mapper method or JdbcTemplate")
-        if _into_camel:
-            proc.java_logic_lines.append(f"//   3. Capture result into {', '.join(_into_camel)}")
-        proc.java_logic_lines.append(f"// Example: jdbcTemplate.update({vn_camel}" + (", " + ", ".join(_using_names) if _using_names else "") + ");")
-        # #169 r8/B3+B4：显式 stub 语义 —— 计入 dynamic_sql_no_channel 分级；
-        # INTO 目标显式置 null（对象类型），禁止静默保留旧值。
-        # #169 r9/#3：USING 含 OUT 参数 → PL 语义此处报错；产物不得静默
-        # 保留调用方值（后续 if(pX.get()) 惰性通过）。显式 throw + 分级。
-        _out_jnames = {pp.java_name for pp in proc.parameters
-                       if getattr(pp, "mode", "") in ("OUT", "INOUT", "out", "inout")}
-        _using_out = [u for u in _using_names if u in _out_jnames]
-        DYNAMIC_SQL_NO_CHANNEL.append(
-            (proc.proc_name, getattr(proc, "source_file", "") or "",
-             f"var={var_name}" + (f" INTO={','.join(_into_names)}" if _into_names else "")
-             + (f" OUT-USING={','.join(_using_out)}" if _using_out else "")))
         if _using_out:
-            DYNAMIC_SQL_OUT_USING.append(
-                (proc.proc_name, getattr(proc, "source_file", "") or "",
-                 f"var={var_name} USING_OUT={','.join(_using_out)}"))
+            proc.java_logic_lines.append("//   OUT 参数经 _callDynamicWithOut CallableStatement 通道回填")
+        else:
+            proc.java_logic_lines.append(f"// Manual implementation:")
+            proc.java_logic_lines.append(f"//   1. Resolve the SQL string in {vn_camel} at runtime")
+            proc.java_logic_lines.append(f"//   2. Execute via mapper method or JdbcTemplate")
+            if _into_camel:
+                proc.java_logic_lines.append(f"//   3. Capture result into {', '.join(_into_camel)}")
+            proc.java_logic_lines.append(f"// Example: jdbcTemplate.update({vn_camel}" + (", " + ", ".join(_using_names) if _using_names else "") + ");")
+        if _using_out:
+            # #171 r9/C-1：忠实通道 —— JdbcTemplate CallableStatement，
+            # IN 位按序 setObject、OUT 位 registerOutParameter(VARCHAR)、
+            # 执行后按位置回填到 AtomicReference 载体或局部变量。
+            _dyn_n = getattr(proc, "_dyn_out_n", 0) + 1
+            proc._dyn_out_n = _dyn_n
+            _arg_exprs = []
+            for _raw, _j, _o, _pos in _using_entries:
+                if _o:
+                    _arg_exprs.append("null")
+                elif _j in _out_jnames:
+                    _arg_exprs.append(f"{_j}.get()")
+                else:
+                    _arg_exprs.append(_j)
+            _out_pos = [str(e[3]) for e in _using_entries if e[2]]
             proc.java_logic_lines.append(
-                "throw new BusinessException(\"DYNAMIC-SQL-NO-CHANNEL: "
-                "EXECUTE IMMEDIATE USING 含 OUT 参数 " + ", ".join(_using_out)
-                + " —— PL 语义此处报错，产物显式失败\");")
+                f"java.util.Map<Integer, Object> _dynOut{_dyn_n} = _callDynamicWithOut("
+                f"{vn_camel}, new Object[]{{{', '.join(_arg_exprs)}}}, "
+                f"new int[]{{{', '.join(_out_pos)}}});")
+            for _raw, _j, _o, _pos in _using_entries:
+                if not _o:
+                    continue
+                _pp = _out_params.get(_raw.lower())
+                if _pp is not None:
+                    _inner = (_carrier_inner_java_type(_pp.java_type) or "Object").strip()
+                    if "Map" in _inner:
+                        _cast = "(java.util.Map<String, Object>)"
+                    elif "BigDecimal" in _inner:
+                        _cast = "_toBigDecimal"
+                        proc.java_logic_lines.append(
+                            f"{_j}.set(_toBigDecimal(_dynOut{_dyn_n}.get({_pos})));")
+                        continue
+                    else:
+                        _cast = f"({_inner})"
+                    proc.java_logic_lines.append(
+                        f"{_j}.set({_cast} _dynOut{_dyn_n}.get({_pos}));")
+                else:
+                    _t = (_lookup_var_type(proc, _raw) or "").strip()
+                    if "BigDecimal" in _t:
+                        proc.java_logic_lines.append(
+                            f"{_j} = _toBigDecimal(_dynOut{_dyn_n}.get({_pos}));")
+                    elif _t and _t != "Object":
+                        proc.java_logic_lines.append(
+                            f"{_j} = ({_t}) _dynOut{_dyn_n}.get({_pos});")
+                    else:
+                        proc.java_logic_lines.append(
+                            f"{_j} = _dynOut{_dyn_n}.get({_pos}); // [DYNAMIC-SQL-CALL-OUT] OUT 回填（类型未知）")
+            DYNAMIC_SQL_CALL_OUT.append(
+                (proc.proc_name, getattr(proc, "source_file", "") or "",
+                 f"var={var_name} OUT={','.join(_using_out)}"))
+        else:
+            DYNAMIC_SQL_NO_CHANNEL.append(
+                (proc.proc_name, getattr(proc, "source_file", "") or "",
+                 f"var={var_name}" + (f" INTO={','.join(_into_names)}" if _into_names else "")))
+        # #169 r8/B3+B4：INTO 目标显式置 null（对象类型），禁止静默保留旧值。
         _PRIM = {"int", "long", "boolean", "double", "float", "short", "byte", "char"}
         for _iv in _into_names:
             _ivt = (_lookup_var_type(proc, _iv) or "").strip()
@@ -13357,7 +13426,7 @@ def _process_raise(raise_data: dict, proc: ProcedureInfo):
         RAISE_RETHROW_STATS["generated"] += 1
         RAISE_RETHROW_STATS["sites"].append(
             (proc.proc_name, getattr(proc, "source_file", "") or "",
-             _next_site_seq(proc)))
+             _next_site_seq(proc, "raise")))
         proc.java_logic_lines.append("throw __RETHROW__;")
         return
 
@@ -20203,6 +20272,10 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         all_imports.add("import org.springframework.transaction.TransactionStatus;")
         all_imports.add("import org.springframework.transaction.TransactionDefinition;")
         all_imports.add("import org.springframework.transaction.support.DefaultTransactionDefinition;")
+    # #171 r9/C-1：动态 CALL+USING OUT 通道需要 JdbcTemplate 注入
+    _needs_jdbc = "_callDynamicWithOut(" in _all_method_text
+    if _needs_jdbc:
+        all_imports.add("import org.springframework.jdbc.core.JdbcTemplate;")
 
     service_injections = _collect_service_injections(pkg)
 
@@ -20251,6 +20324,9 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     if _needs_txmanager:
         constructor_params.append("PlatformTransactionManager transactionManager")
         constructor_assigns.append("        this.transactionManager = transactionManager;")
+    if _needs_jdbc:
+        constructor_params.append("JdbcTemplate jdbcTemplate")
+        constructor_assigns.append("        this.jdbcTemplate = jdbcTemplate;")
     for svc_var, pkg_name in service_injections.items():
         if pkg_name:
             svc_class = f"{package_to_classname(pkg_name)}Service"
@@ -20264,6 +20340,8 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
     lines.append(f"    private final {package_to_classname(pkg.package_name)}Mapper {mapper_name};")
     if _needs_txmanager:
         lines.append("    private final PlatformTransactionManager transactionManager;")
+    if _needs_jdbc:
+        lines.append("    private final JdbcTemplate jdbcTemplate;")
     for svc_var, pkg_name in service_injections.items():
         if pkg_name:
             svc_class = f"{package_to_classname(pkg_name)}Service"
@@ -20448,6 +20526,39 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("        // String.valueOf(null)→\"null\"→4 是错误数据。")
         lines.append("        if (v == null) return null;")
         lines.append("        return String.valueOf(v).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;")
+        lines.append("    }")
+    if "_callDynamicWithOut(" in all_body_text:
+        lines.append("")
+        lines.append("    private java.util.Map<Integer, Object> _callDynamicWithOut(String sql, Object[] args, int[] outPositions) {")
+        lines.append("        // #171 r9/C-1：动态 CALL + USING OUT 忠实通道 —— openGauss 实测")
+        lines.append("        // 接受 EXECUTE IMMEDIATE 'call '||proc||'(:1..:N)' USING …, OUT …；")
+        lines.append("        // JDBC 侧以 CallableStatement 按位置注册 OUT 并回填。")
+        lines.append("        // PL :N 占位符按出现顺序改写为 JDBC ?（本语料均为 :1..:N 顺序）。")
+        lines.append("        String _jdbcSql = sql == null ? null : sql.replaceAll(\":\\\\d+\", \"?\");")
+        lines.append("        java.util.Set<Integer> _outSet = new java.util.HashSet<>();")
+        lines.append("        for (int _p : outPositions) _outSet.add(_p);")
+        lines.append("        // 显式 cast 消除 JdbcTemplate.execute 多重重载歧义")
+        lines.append("        // （ConnectionCallback vs CallableStatementCreator 单参 lambda 均适用）。")
+        lines.append("        try (java.sql.CallableStatement cs = jdbcTemplate.execute(")
+        lines.append("                (org.springframework.jdbc.core.ConnectionCallback<java.sql.CallableStatement>)")
+        lines.append("                (con -> con.prepareCall(_jdbcSql)))) {")
+        lines.append("            for (int i = 0; i < args.length; i++) {")
+        lines.append("                int _idx = i + 1;")
+        lines.append("                if (_outSet.contains(_idx)) {")
+        lines.append("                    cs.registerOutParameter(_idx, java.sql.Types.VARCHAR);")
+        lines.append("                } else if (args[i] != null) {")
+        lines.append("                    cs.setObject(_idx, args[i]);")
+        lines.append("                } else {")
+        lines.append("                    cs.setNull(_idx, java.sql.Types.VARCHAR);")
+        lines.append("                }")
+        lines.append("            }")
+        lines.append("            cs.execute();")
+        lines.append("            java.util.Map<Integer, Object> _res = new java.util.HashMap<>();")
+        lines.append("            for (int _p : outPositions) _res.put(_p, cs.getObject(_p));")
+        lines.append("            return _res;")
+        lines.append("        } catch (java.sql.SQLException e) {")
+        lines.append("            throw new BusinessException(\"DYNAMIC-CALL-OUT: \" + e.getMessage());")
+        lines.append("        }")
         lines.append("    }")
     if "_xmlConcat(" in all_body_text:
         lines.append("")
@@ -23192,10 +23303,42 @@ def _fix_lengthb_null_cmp(line: str) -> str:
         r"\s*(>=|<=|>|<)\s*(-?\d+)", _rep_d, line)
 
 
+def _count_src_empty_branches(node) -> int:
+    """#171 r10/C-3：统计源 AST 中「本就为空」的 if/elsif/else 分支数
+    （空列表或全 Null/Noop 语句）—— 与转换丢失导致的空块区分。"""
+    cnt = 0
+    def _noop(st):
+        return not isinstance(st, dict) or not st or set(st.keys()) <= {"Null", "Noop"}
+    def _branch_empty(lst):
+        return not lst or all(_noop(x) for x in _iter_statements(lst))
+    def _rec(o):
+        nonlocal cnt
+        if isinstance(o, dict):
+            if "then_stmts" in o:
+                if _branch_empty(o.get("then_stmts")):
+                    cnt += 1
+                for _e in o.get("elsifs") or []:
+                    if isinstance(_e, dict) and _branch_empty(_e.get("stmts")):
+                        cnt += 1
+                if o.get("else_stmts") and _branch_empty(o.get("else_stmts")):
+                    cnt += 1
+            for _v in o.values():
+                _rec(_v)
+        elif isinstance(o, list):
+            for _v in o:
+                _rec(_v)
+    _rec(node)
+    return cnt
+
+
 def _mark_empty_branches(proc, body_lines):
     """#169 r8/B2：THEN/ELSE 体整体丢失的 if/else 在产物中落成空块 ——
     插入 [EMPTY-BRANCH] 标记注释并计入 EMPTY_BRANCH_STATS 分级，
-    禁止无标记空分支（源语句丢失须显式可见）。"""
+    禁止无标记空分支（源语句丢失须显式可见）。
+    #171 r10/C-3：按桶分类 —— scaffold（脚手架/动态SQL标记占位，去重）、
+    empty-src（源分支本就为空）、dropped（源有语句但产物丢失 → issue #171）。"""
+    if not hasattr(proc, "_src_empty_budget"):
+        proc._src_empty_budget = [_count_src_empty_branches(proc.body)]
     _OPEN_THEN = re.compile(r'^\s*if\s*\(.*\)\s*\{\s*$')
     _OPEN_ELSIF = re.compile(r'^\s*\}\s*else\s+if\s*\(.*\)\s*\{\s*$')
     _OPEN_ELSE = re.compile(r'^\s*\}\s*else\s*\{\s*$')
@@ -23255,9 +23398,19 @@ def _mark_empty_branches(proc, body_lines):
                 _ind = line[:len(line) - len(line.lstrip())] + "    "
                 out.append(line)
                 out.append(f"{_ind}// [EMPTY-BRANCH] {kind} 体在源→Java 转换中整体丢失")
+                _skip_txt = "\n".join(body_lines[i + 1:j])
+                if re.search(r"DYNAMIC-SQL|_goto|TXN-SEMANTIC|SAVEPOINT|__TXN"
+                             r"|cursor\s+\w+\s+closed|//\s*Close\s*$"
+                             r"|auto-committed|COMMIT\s*—|ROLLBACK\s*—", _skip_txt):
+                    _bucket = "scaffold"
+                elif proc._src_empty_budget[0] > 0:
+                    proc._src_empty_budget[0] -= 1
+                    _bucket = "empty-src"
+                else:
+                    _bucket = "dropped"
                 EMPTY_BRANCH_STATS.append(
                     (proc.proc_name, getattr(proc, "source_file", "") or "",
-                     f"{kind}@java_body_line{i + 1}"))
+                     f"{kind}@java_body_line{i + 1}[{_bucket}]"))
                 i += 1
                 continue
         out.append(line)
@@ -29081,10 +29234,11 @@ def _render_report_markdown(report: ConversionReport) -> str:
     # ── #169 r7/r8：无标记静默降级分级 ──
     lines.append("---")
     lines.append("")
-    # #169 r9/#1：磁盘残留对账 —— `_gotoTarget = "X";` 写点若其后无
-    # `if ("X".equals(_gotoTarget))` 分发（或同循环 `_gotoStopN` 守卫），
-    # 即 break 后读侧 guard 不可达的塌陷残留，计入分级。
+    # #171 r10/C-4：逐标签校验 —— 以前文件级「存在任一 equals 即放行」会把
+    # 同文件其他标签的未分发写点掩盖。现按 (file,label) 配对写点与分发点；
+    # 脚手架残留（_gotoTarget=null 死写、!=null 守卫、声明）单独计数披露。
     _goto_residual = []
+    _goto_scaffold = {"null_writes": 0, "neq_guards": 0, "decls": 0}
     _svc_root_g = os.path.join(getattr(report, "output_dir", "") or ".",
                                "src", "main", "java")
     for _dpg, _dng, _fng in os.walk(_svc_root_g):
@@ -29095,22 +29249,35 @@ def _render_report_markdown(report: ConversionReport) -> str:
                 _tg = open(os.path.join(_dpg, _fg), encoding="utf-8").read()
             except OSError:
                 continue
+            _goto_scaffold["null_writes"] += len(re.findall(r'_gotoTarget = null;', _tg))
+            _goto_scaffold["neq_guards"] += len(re.findall(r'if \(_gotoTarget != null\)', _tg))
+            _goto_scaffold["decls"] += len(re.findall(r'String _gotoTarget\b', _tg))
+            _writes = {}
             for _mm in re.finditer(r'_gotoTarget = "(\w+)";', _tg):
-                _lbl = _mm.group(1)
-                if f'"{_lbl}".equals(_gotoTarget)' not in _tg \
-                        and "_gotoStop" not in _tg:
-                    _ln = _tg[:_mm.start()].count("\n") + 1
-                    _goto_residual.append((_fg, _ln, _lbl))
+                _writes.setdefault(_mm.group(1), []).append(
+                    _tg[:_mm.start()].count("\n") + 1)
+            for _lbl, _lns in _writes.items():
+                _n_disp = len(re.findall(
+                    r'"' + re.escape(_lbl) + r'"\.equals\(_gotoTarget\)', _tg))
+                _n_stop = len(re.findall(r'_gotoStop\d+', _tg))
+                if _n_disp < len(_lns) and _n_stop == 0:
+                    for _ln in _lns:
+                        _goto_residual.append((_fg, _ln, _lbl))
     lines.append("## 🔀 GOTO 塌陷分级（goto_collapse）")
     lines.append("")
     if _goto_residual:
-        lines.append(f"⚠️ 磁盘残留 **{len(_goto_residual)}** 处 `_gotoTarget` "
-                     "写点无对应分发/守卫（break 后读侧 guard 不可达 = "
-                     "循环终止语义）：")
+        lines.append(f"⚠️ 逐标签校验残留 **{len(_goto_residual)}** 处 `_gotoTarget` "
+                     "写点在同文件内无对应 `"<label>".equals(_gotoTarget)` 分发"
+                     "且无 `_gotoStopN` 守卫（break 后读侧 guard 不可达）：")
         lines.append("")
         for _fg, _ln, _lbl in _goto_residual[:50]:
             lines.append(f"- `{_fg}:{_ln}` → `{_lbl}`")
         lines.append("")
+    lines.append(f"脚手架残留（已分发路径的惰性死代码，不影响语义，单独披露）："
+                 f"`_gotoTarget = null` 死写 **{_goto_scaffold['null_writes']}**、"
+                 f"`if (_gotoTarget != null)` 守卫 **{_goto_scaffold['neq_guards']}**、"
+                 f"`String _gotoTarget` 声明 **{_goto_scaffold['decls']}**。")
+    lines.append("")
     if GOTO_COLLAPSE_STATS:
         lines.append(f"以下过程的 GOTO 落入 pattern E 状态机 —— 循环内标签的 "
                      f"`target_idx` 被当作顶层下标，`case <Label>: running=false` "
@@ -29124,20 +29291,39 @@ def _render_report_markdown(report: ConversionReport) -> str:
                      " 或其他等价机制表达，未发生状态机塌陷。")
     lines.append("")
 
+    # #171 r10/C-3：三桶分类 —— scaffold=脚手架/动态SQL标记占位（去重，
+    # 非语句丢失）；empty-src=源分支本就为空（NULL;/注释，良性）；
+    # dropped=源有语句但产物空块（真实丢失 → issue #171）。
+    _eb_buckets = {"scaffold": [], "empty-src": [], "dropped": []}
+    for _p, _f, _d in EMPTY_BRANCH_STATS:
+        _m = re.search(r"\[([a-z-]+)\]$", _d)
+        _eb_buckets[_m.group(1) if _m else "dropped"].append((_p, _f, _d))
+    _eb_loss = len(_eb_buckets["empty-src"]) + len(_eb_buckets["dropped"])
     lines.append("## ∅ 空分支分级（empty_branch）")
     lines.append("")
-    if EMPTY_BRANCH_STATS:
-        lines.append(f"以下 if/else 的 THEN/ELSE 体在源→Java 转换中整体丢失，"
-                     f"产物中已插入 `[EMPTY-BRANCH]` 标记注释。共 "
-                     f"**{len(EMPTY_BRANCH_STATS)}** 处（`java_body_line` = "
-                     "生成方法体 `java_logic_lines` 内行序，1 起；AST 无精确"
-                     "行号映射，非源文件行号亦非最终 .java 文件行号）：")
-        lines.append("")
-        for _p, _f, _d in EMPTY_BRANCH_STATS:
-            lines.append(f"- `{_p}` ({_f}): {_d}")
-    else:
-        lines.append("无（✅）—— 未发现空 THEN/ELSE 分支。")
+    lines.append(f"`[EMPTY-BRANCH]` 标记共 **{len(EMPTY_BRANCH_STATS)}** 处"
+                 f"（`java_body_line` = 生成方法体 `java_logic_lines` 内行序，"
+                 f"1 起；AST 无精确行号映射）：语义丢失口径 **{_eb_loss}** 处"
+                 f"（empty-src {_eb_buckets['empty-src'].__len__()} + "
+                 f"dropped {_eb_buckets['dropped'].__len__()}），"
+                 f"脚手架/动态SQL占位去重 **{len(_eb_buckets['scaffold'])}** 处。")
     lines.append("")
+    for _bk, _title in (("empty-src", "源分支本就为空（NULL;/仅注释，良性）"),
+                        ("dropped", "源有语句但产物丢失（真实保真缺口 → issue #171）"),
+                        ("scaffold", "脚手架/动态SQL标记占位（非语句丢失，去重披露）")):
+        _lst = _eb_buckets[_bk]
+        if not _lst:
+            continue
+        lines.append(f"### {_bk}（{_title}）— {len(_lst)} 处")
+        lines.append("")
+        for _p, _f, _d in _lst[:60]:
+            lines.append(f"- `{_p}` ({_f}): {_d}")
+        if len(_lst) > 60:
+            lines.append(f"- … 另 {len(_lst) - 60} 处略")
+        lines.append("")
+    if not EMPTY_BRANCH_STATS:
+        lines.append("无（✅）—— 未发现空 THEN/ELSE 分支。")
+        lines.append("")
 
     lines.append("## 🧵 动态 SQL 无执行通道（dynamic_sql_no_channel）")
     lines.append("")
@@ -29152,29 +29338,55 @@ def _render_report_markdown(report: ConversionReport) -> str:
         lines.append("无（✅）—— 全部 EXECUTE IMMEDIATE 均有执行通道"
                      "（mapper `${}` 插值或参数化重建）。")
     lines.append("")
-    # #169 r9/#3：USING 含 OUT 参数的 stub —— 显式 throw（PL 语义报错），
-    # 不再静默保留调用方值。
-    if DYNAMIC_SQL_OUT_USING:
-        lines.append(f"### dynamic_sql_out_using（USING 含 OUT 参数 → 显式失败）")
+    # #171 r10/C-1：USING 含 OUT 参数 → 忠实 CallableStatement 通道
+    # （审核方 openGauss 探针证实动态 CALL + USING OUT 可回填；r8 的
+    # 硬失败理由不成立）。IN/OUT 模式由 AST using_args[].mode 静态确定。
+    if DYNAMIC_SQL_CALL_OUT:
+        lines.append(f"### dynamic_sql_call_out（USING 含 OUT → CallableStatement 通道）")
         lines.append("")
-        lines.append(f"共 **{len(DYNAMIC_SQL_OUT_USING)}** 处：产物在 stub 处"
-                     " `throw new BusinessException(\"DYNAMIC-SQL-NO-CHANNEL…\")`，"
-                     "对齐 PL/pgSQL 运行期报错语义，不会静默沿用调用方值：")
+        lines.append(f"共 **{len(DYNAMIC_SQL_CALL_OUT)}** 处：产物经 "
+                     "`_callDynamicWithOut(jdbcTemplate, sql, args, outPositions)` "
+                     "以 `CallableStatement` 按位置 `registerOutParameter`/"
+                     "`setObject` 执行动态 CALL，OUT 位执行后回填 "
+                     "`AtomicReference`/局部变量 —— 与 PL `EXECUTE IMMEDIATE … "
+                     "USING …, OUT v` 语义一致：")
         lines.append("")
-        for _p, _f, _d in DYNAMIC_SQL_OUT_USING:
+        for _p, _f, _d in DYNAMIC_SQL_CALL_OUT:
             lines.append(f"- `{_p}` ({_f}): {_d}")
         lines.append("")
-    # #169 r9/#2：EXECUTE IMMEDIATE 分母口径 —— 真源扫描活语句数
-    # （剥 /* */、-- 注释与字符串字面量，与 raise 口径同一状态机）。
+    # #169 r9/#2 + #171 r10/C-5：EXECUTE IMMEDIATE 分母口径 —— 真源扫描
+    # 活语句数（剥 /* */、-- 注释与字符串字面量，与 raise 口径同一状态机）；
+    # 附磁盘可复算 grep 行。
     _ei_src = getattr(report, "source_execute_immediate", 0)
     _ei_stub = len(DYNAMIC_SQL_NO_CHANNEL)
+    _ei_callout = len(DYNAMIC_SQL_CALL_OUT)
     _ei_sp = sum(1 for _c, *_ in TODO_SUMMARY if _c == "SAVEPOINT")
-    _ei_chan = max(0, _ei_src - _ei_stub - _ei_sp)
+    _ei_chan = max(0, _ei_src - _ei_stub - _ei_callout - _ei_sp)
     lines.append(f"- EXECUTE IMMEDIATE 活语句分母（真源扫描，剥注释/字符串）: "
-                 f"**{_ei_src}** = {_ei_chan} 通道 + {_ei_stub} stub"
+                 f"**{_ei_src}** = {_ei_chan} 通道 + {_ei_callout} "
+                 f"call_out（dynamic_sql_call_out）+ {_ei_stub} stub"
                  f"（dynamic_sql_no_channel）+ {_ei_sp} savepoint 注释"
                  f"（AST 发射计数 {EXECUTE_IMMEDIATE_STATS['total']} 供对照，"
                  "含桩化/重写过程内重复计数）")
+    _droot = os.path.join(getattr(report, "output_dir", "") or ".",
+                          "src", "main", "java")
+    _d_noc = _d_outw = _d_call = 0
+    for _dd, _dn, _df in os.walk(_droot):
+        for _ff in _df:
+            if not _ff.endswith(".java"):
+                continue
+            try:
+                _dt = open(os.path.join(_dd, _ff), encoding="utf-8").read()
+            except OSError:
+                continue
+            _d_noc += len(re.findall(r"could not be resolved at conversion time", _dt))
+            _d_outw += len(re.findall(r'USING 含 OUT 参数.*PL 语义此处报错', _dt))
+            _d_call += len(re.findall(r"_callDynamicWithOut\(", _dt))
+    lines.append(f"- 磁盘复算：`[DYNAMIC-SQL-NO-CHANNEL]`/`could not be resolved` "
+                 f"标记 **{_d_noc}**（== stub+call_out 站点 {_ei_stub + _ei_callout} "
+                 f"附近口径，含注释行）；旧错误措辞 `USING 含 OUT 参数…报错` "
+                 f"残留 **{_d_outw}**（应为 0）；`_callDynamicWithOut(` 调用/"
+                 f"定义出现 **{_d_call}** 处。")
     lines.append("")
 
     # ── #161/#159：事务边界分段 ──
@@ -29814,6 +30026,7 @@ def _run_mcp_server():
         EMPTY_BRANCH_STATS.clear()
         DYNAMIC_SQL_NO_CHANNEL.clear()
         DYNAMIC_SQL_OUT_USING.clear()
+        DYNAMIC_SQL_CALL_OUT.clear()
         HANDLER_FOLD_STATS.clear()
         RAISE_LOST_STATS.clear()
         globals()["NULL_PASSTHROUGH_COUNT"] = 0
@@ -30658,6 +30871,7 @@ def main():
     EMPTY_BRANCH_STATS.clear()
     DYNAMIC_SQL_NO_CHANNEL.clear()
     DYNAMIC_SQL_OUT_USING.clear()
+    DYNAMIC_SQL_CALL_OUT.clear()
     EXECUTE_IMMEDIATE_STATS["total"] = 0
     HANDLER_FOLD_STATS.clear()
     RAISE_LOST_STATS.clear()

@@ -1,0 +1,88 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue171DynOutMapper;
+import com.example.demo.service.Issue171DynOutService;
+import java.math.BigDecimal;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue171DynOutServiceTest {
+
+    @Mock
+    private Issue171DynOutMapper issue171DynOutMapper;
+
+    @InjectMocks
+    private Issue171DynOutService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_callProc_success() {
+        String pOperationNo = "test_pOperationNo";
+        String pDataDate = "20240101";
+        java.math.BigDecimal pInstNum = new java.math.BigDecimal("99.99");
+        String pType = "INIT";
+        String pProc = "test_pProc";
+        AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+        AtomicReference<String> pOMap = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.callProc(pOperationNo, pDataDate, pInstNum, pType, pProc, pOSucceed, pOMap);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pOSucceed.get() != null, "OUT not written back on mocked path (pOSucceed)");
+        assertNotNull(pOSucceed.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_callProc_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        {
+            String pOperationNo = "test_pOperationNo";
+            String pDataDate = "INVALID";
+            java.math.BigDecimal pInstNum = new java.math.BigDecimal("99.99");
+            String pType = "INIT";
+            String pProc = "test_pProc";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            AtomicReference<String> pOMap = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.callProc(pOperationNo, pDataDate, pInstNum, pType, pProc, pOSucceed, pOMap); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pOperationNo = "test_pOperationNo";
+            String pDataDate = "00000000";
+            java.math.BigDecimal pInstNum = new java.math.BigDecimal("99.99");
+            String pType = "INIT";
+            String pProc = "test_pProc";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            AtomicReference<String> pOMap = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.callProc(pOperationNo, pDataDate, pInstNum, pType, pProc, pOSucceed, pOMap); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pOperationNo = "test_pOperationNo";
+            String pDataDate = null;
+            java.math.BigDecimal pInstNum = new java.math.BigDecimal("99.99");
+            String pType = "INIT";
+            String pProc = "test_pProc";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            AtomicReference<String> pOMap = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.callProc(pOperationNo, pDataDate, pInstNum, pType, pProc, pOSucceed, pOMap); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
+    }
+}
