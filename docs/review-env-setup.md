@@ -66,6 +66,20 @@ docker exec split16-gaussdb bash -c "su opengauss -c 'export LD_LIBRARY_PATH=/us
 
 多语句建议写成 `/tmp/x.sql`（`chown opengauss`）再 `-f` 执行，避免三层引号转义出错（`'` 在 `bash -c "..."` 内用 `printf %s'...'%s \"'\" \"'\"` 传）。
 
+### 1.2b 一次性角色/Schema 隔离（多会话审核）
+
+多审核方并行时，为每方建一次性角色 + 独立 schema（如 `it154r2` + `split16_r2b_py`）：
+
+```sql
+CREATE ROLE it154r2 LOGIN PASSWORD '<必须满足复杂度策略：大小写+数字+特殊字符>';
+CREATE SCHEMA split16_r2b_py AUTHORIZATION it154r2;
+```
+
+两个实测坑：
+
+1. **`ALTER ROLE ... PASSWORD` 可能因复杂度策略被拒绝但命令不报显式错误**——连续认证失败会把账号刷到锁定，IT 表现为"大量 error"（一行一条，极易误读为转换器缺陷）。建完角色立即用 JDBC 从宿主机验证一次连通。
+2. **用 `application-integration.yml` 的 `currentSchema=<隔离 schema>`** 隔离表；`itest-schema.sql` 每用例自建 553 张表，跑完即可 `DROP SCHEMA ... CASCADE` 回收。
+
 ### 1.3 不要多会话共用一个账号密码不同的连库
 
 并发 agent / 后台 `mvn` 残留进程用**旧密码**连库会把共享账号刷到锁定，让正在跑的验收全部 329 errors。症状：surefire 全红且 `Caused by: ... The account has been locked.`。排查：`ps aux | grep -E "java.*dest" `，`kill` 残留进程后再 UNLOCK。
