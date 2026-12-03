@@ -21,12 +21,12 @@ public class Issue144StubTypedService {
 
     // Source: issue_144_stub_typed.helper_map (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:17-20
     public void helperMap(String pA, AtomicReference<Object> pM) {
-        pM.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:helper_map */ null);
+        pM.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:helper_map */ fluxgaussUnresolvedFn("map_object", "helper_map", 17));
     }
 
     // Source: issue_144_stub_typed.helper_num (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:22-25
     public void helperNum(long pN, AtomicReference<Long> pOut) {
-        pOut.set(Long.parseLong(String.valueOf(pN * 2)));
+        pOut.set(_toLong(pN * 2));
     }
 
     // Source: issue_144_stub_typed.helper_str (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:27-30
@@ -41,7 +41,7 @@ public class Issue144StubTypedService {
         AtomicReference<Object> vMap = new AtomicReference<>(null);
         AtomicReference<Long> vNum = new AtomicReference<>(1L);
         AtomicReference<String> vTxt = new AtomicReference<>(null);
-        Object vMap2 = /* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_typed */ 0;
+        Object vMap2 = /* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_typed */ fluxgaussUnresolvedFn("map_object", "prc_stub_typed", 32);
         this.helperMap(vIn, vMap);
         this.helperNum(Long.valueOf(vCnt), vNum);
         this.helperStr(vIn, vTxt);
@@ -51,7 +51,21 @@ public class Issue144StubTypedService {
     public void prcStubCast() {
         String vIn = "x";
         AtomicReference<Object> vMap2 = new AtomicReference<>(null);
-        vMap2.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_cast */ 0);
+        vMap2.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_cast */ fluxgaussUnresolvedFn("map_object", "prc_stub_cast", 58));
         this.helperMap(vIn, vMap2);
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

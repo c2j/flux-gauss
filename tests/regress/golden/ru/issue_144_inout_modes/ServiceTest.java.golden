@@ -31,6 +31,8 @@ class InoutModesServiceTest {
         AtomicReference<Long> pX = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncInout(pX);
+        assertNotNull(result, "function/cursor return must be produced");
+        org.junit.jupiter.api.Assumptions.assumeTrue(pX.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pX");
     }
 
     @Test
@@ -39,5 +41,7 @@ class InoutModesServiceTest {
         AtomicReference<Long> pX = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncInoutKw(pX);
+        assertNotNull(result, "function/cursor return must be produced");
+        org.junit.jupiter.api.Assumptions.assumeTrue(pX.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pX");
     }
 }

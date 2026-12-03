@@ -32,9 +32,10 @@ public class Issue41TypesService {
     public void procTransfer(long pFromAccount, long pToAccount, java.math.BigDecimal pAmount, java.sql.Date pTransferDate, boolean pIsUrgent, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
         java.math.BigDecimal vFromBalance = java.math.BigDecimal.ZERO;
         java.math.BigDecimal vToBalance = java.math.BigDecimal.ZERO;
+        String __SQLERRM__ = "";
         { Object _val = issue41TypesMapper.selectTIssue41Account(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) vFromBalance = (java.math.BigDecimal) _val; }
         if (vFromBalance.compareTo(pAmount) < 0) {
-            log.info("");
+            throw new BusinessException(__SQLERRM__);
         }
         if (pIsUrgent) {
             pStatus.set("URGENT TRANSFER");
@@ -57,10 +58,10 @@ public class Issue41TypesService {
         try {
             { Object _val = issue41TypesMapper.selectTIssue41Account_2(pAccountId,  pAmount); if (_val != null) vBalance = (java.math.BigDecimal) _val; }
             if (pAmount.compareTo(java.math.BigDecimal.valueOf(0)) <= 0) {
-                log.info("");
+                throw new BusinessException(__SQLERRM__);
             }
             if (vBalance.compareTo(pAmount) < 0) {
-                log.info("");
+                throw new BusinessException(__SQLERRM__);
             }
             vBalance = vBalance.subtract(pAmount);
             issue41TypesMapper.updateTIssue41Account_2(pAccountId,  pAmount,  vBalance);
@@ -98,19 +99,14 @@ public class Issue41TypesService {
                 vActive = _row.get("v_active");
             }
             if (!vActive) {
-                log.info("");
+                throw new BusinessException(__SQLERRM__);
             }
             pIsValid.set(true);
             pBalance.set(vBalance);
         } catch (BusinessException __e1) { // NO_DATA_FOUND
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
-            log.info("");
-        } catch (BusinessException __e2) { // e_account_closed
-            __SQLERRM__ = __e2.getMessage();
-            __SQLCODE__ = -1;
-            pIsValid.set(false);
-            pBalance.set(java.math.BigDecimal.valueOf(0L));
+            throw new BusinessException(__SQLERRM__, __e1);
         }
     }
 }

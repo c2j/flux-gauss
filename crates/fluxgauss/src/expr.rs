@@ -158,6 +158,21 @@ fn strip_outer_parens(t: &str) -> &str {
     }
 }
 
+/// Issue #153: `fluxgaussUnresolvedFn` is generic `<T>` — Java binary
+/// operators need a concrete operand type and `T` erases to `Object`, so
+/// `u() * 1.2` / `u() < 5` do not compile. The stub throws
+/// unconditionally, so any compilable coercion preserves semantics; use a
+/// `(double)` cast in numeric/comparison operator contexts.
+fn unresolved_stub_numeric(expr: &str) -> String {
+    if expr.contains("fluxgaussUnresolvedFn(") && !expr.trim_start().starts_with("(long)") {
+        // `(long)` (not `(double)`): downstream `Long.valueOf(...)` has a
+        // long overload but no double one; both compile everywhere else.
+        format!("(long) ({})", expr)
+    } else {
+        expr.to_string()
+    }
+}
+
 /// SQL NULL is not a Java boolean primitive — `x && NULL` / `x || NULL`
 /// cannot compile. In boolean context SQL NULL is falsy, so the operand
 /// degrades to `false` (delivery postprocess patched `&& (null)` -> `&&
@@ -167,8 +182,13 @@ fn boolean_operand_java(expr: &str) -> String {
     // Issue #144 batch5 (Python `&&`/`||` 分支对偶): `_unsupportedScalarSublink`
     // 是泛型 `<T> T`，在布尔上下文推断为 Object 不合法 —— cast Boolean 定型
     // （反正必抛 UnsupportedOperationException）。
-    let e = if expr.contains("_unsupportedScalarSublink(") && !expr.trim_start().starts_with("(Boolean)") {
-        format!("(Boolean) {}", expr)
+    // Issue #153: `fluxgaussUnresolvedFn` 同为泛型 `<T> T`，同法定型。
+    let e = if (expr.contains("_unsupportedScalarSublink(") || expr.contains("fluxgaussUnresolvedFn("))
+        && !expr.trim_start().starts_with("(Boolean)")
+    {
+        // Parens are required: `(Boolean) a == b` would bind the cast to `a`
+        // only — the whole operand expression must be the cast target.
+        format!("(Boolean) ({})", expr)
     } else {
         expr.to_string()
     };
@@ -222,6 +242,32 @@ pub fn expr_to_java(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> Str
 
 pub fn bool_expr_to_java(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> String {
     let val = expr_to_java(expr, proc);
+    // Issue #145 B5e: 未解析函数/名称在条件上下文被硬编码 false/0/null，
+    // 受守卫分支永久不可达。保留 TOBEFIX 标记但按 fail-open 置 true，
+    // 让分支保持可达、缺陷仍在报告中可见。
+    if val.contains("TOBEFIX") {
+        // `*/ false` 只来自 null_comparison_result（SQL `x = NULL` 三值逻辑
+        // → UNKNOWN→false），与 Python `_sqlEq3(null, x)` → false 一致，
+        // 不得翻转——翻转会让 `regexp_substr(...) = p` 这类守卫恒真、
+        // 进入 Python 永远不会进入的分支（formatValue DecimalFormat IAE）。
+        let t = val.trim_end();
+        for suffix in ["null", "0"] {
+            if let Some(prefix) = t.strip_suffix(suffix) {
+                // 仅当字面量紧跟在注释标记之后（`/* TOBEFIX */ <lit>`）才改写，
+                // 避免误伤表达式内部恰好以这些后缀结尾的形态。
+                if prefix.trim_end().ends_with("*/") {
+                    return format!("{} true", prefix.trim_end());
+                }
+            }
+        }
+    }
+    // Issue #153: the unresolved-fn stub is generic `<T>` — in boolean
+    // condition context it must be cast to Boolean (it throws anyway).
+    if val.contains("fluxgaussUnresolvedFn(") && !val.trim_start().starts_with("(Boolean)") {
+        // Parens required — the cast must cover the whole condition expr,
+        // not just its first operand (`(Boolean) a < b` binds to `a`).
+        return format!("(Boolean) ({})", val);
+    }
     if is_nullish_java_expr(&val) {
         "/* unhandled */ false".into()
     } else {
@@ -531,6 +577,13 @@ pub(crate) fn todo_stub_typed(expr: &str, inner_type: &str) -> String {
     if t.is_empty() {
         return expr.to_string();
     }
+    // Issue #153: the unresolved-fn stub is a generic <T> call — it already
+    // infers the AtomicReference inner type and must throw at runtime, so it
+    // is passed through untouched (appending a typed empty would be a syntax
+    // error and would also swallow the failure).
+    if expr.contains("fluxgaussUnresolvedFn(") {
+        return expr.to_string();
+    }
     if inner_type_is_string(t) {
         let e = expr.trim_start();
         return if e.starts_with("String.valueOf(") { expr.to_string() } else { format!("String.valueOf({})", expr) };
@@ -821,7 +874,31 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
                 default = Some("null".to_string());
             }
         }
-        let default = default.unwrap_or_else(|| if trimmed == "null" { "null".to_string() } else { "0".to_string() });
+        // 未解析 stub（`/* TOBEFIX/TODO */ null`）按目标类型给保真空值
+        // （Python `_todo_stub_typed` 对偶）：Object→null、Map→HashMap、
+        // List→ArrayList、Set→HashSet——裸 `0` 会让 `(Map)(Object) oTable`
+        // 这类下游强转在运行时 CCE（fncSplitClob 族）。
+        let default = default.unwrap_or_else(|| {
+            if trimmed == "null" {
+                return "null".to_string();
+            }
+            if trimmed.contains("/*") {
+                if let Some(t) = target_type {
+                    if t.starts_with("Map<") || t.starts_with("java.util.Map") {
+                        return "new java.util.HashMap<>()".to_string();
+                    }
+                    if t.starts_with("List<") || t.starts_with("java.util.List") || t.starts_with("java.util.ArrayList")
+                    {
+                        return "new java.util.ArrayList<>()".to_string();
+                    }
+                    if t.starts_with("Set<") || t.starts_with("java.util.Set") {
+                        return "new java.util.HashSet<>()".to_string();
+                    }
+                }
+                return "null".to_string();
+            }
+            "0".to_string()
+        });
         // TOBEFIX marker must survive coercion to a type default, otherwise the
         // unresolved-name warning silently disappears from generated code (Task 6).
         if trimmed.contains("/* TOBEFIX") {
@@ -907,7 +984,7 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
     if is_bare_identifier(trimmed) && resolve_var_java_type(trimmed, proc).as_deref() == Some("String") {
         match target_type {
             Some(t) if t == "Long" || t == "long" => {
-                return format!("Long.parseLong(String.valueOf({}))", trimmed);
+                return format!("_toLong({})", trimmed);
             }
             Some(t) if t == "Integer" || t == "int" => {
                 return format!("Integer.parseInt(String.valueOf({}))", trimmed);
@@ -927,7 +1004,7 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
     if call_expr_return_type(trimmed, proc).as_deref() == Some("String") {
         match target_type {
             Some(t) if t == "Long" || t == "long" => {
-                return format!("Long.parseLong(String.valueOf({}))", trimmed);
+                return format!("_toLong({})", trimmed);
             }
             Some(t) if t == "Integer" || t == "int" => {
                 return format!("Integer.parseInt(String.valueOf({}))", trimmed);
@@ -951,7 +1028,7 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
     {
         match target_type {
             Some(t) if t == "Long" || t == "long" => {
-                return format!("Long.parseLong(String.valueOf({}))", trimmed);
+                return format!("_toLong({})", trimmed);
             }
             Some(t) if t == "Integer" || t == "int" => {
                 return format!("Integer.parseInt(String.valueOf({}))", trimmed);
@@ -1198,7 +1275,9 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
             if looks_like_timestamp_expr(trimmed, proc) {
                 format!("{}.getTime()", trimmed)
             } else if looks_like_string_expr(trimmed) {
-                format!("Long.parseLong(String.valueOf({}))", trimmed)
+                // Issue #153 r6: String→Long coercion must preserve SQL NULL
+                // (TO_NUMBER(NULL) → NULL), not NFE on "null"/null input.
+                format!("_toLong({})", trimmed)
             } else if trimmed.ends_with(".length()")
                 || trimmed.ends_with(".size()")
                 || trimmed.contains(".indexOf(")
@@ -1209,11 +1288,17 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
                 )
             {
                 // int-producing exprs cannot cast to Number — box directly.
-                format!("Long.valueOf({})", trimmed)
+                // Long→Long needs no wrap: Long.valueOf(Long) unboxes and
+                // NPEs on SQL NULL.
+                if t == "Long" && resolve_var_java_type(trimmed, proc).as_deref() == Some("Long") {
+                    trimmed.to_string()
+                } else {
+                    format!("Long.valueOf({})", trimmed)
+                }
             } else if trimmed.contains('?') && trimmed.contains('"') {
                 // String-typed ternary (NVL/CASE mixing quoted literals and
                 // String vars) cannot cast to Number — parse the text.
-                format!("Long.parseLong(String.valueOf({}))", trimmed)
+                format!("_toLong({})", trimmed)
             } else {
                 format!("((Number)({})).longValue()", trimmed)
             }
@@ -1300,9 +1385,24 @@ pub(crate) fn coerce_for_type(expr: &str, target_type: Option<&str>, proc: &Proc
                 || t.contains("java.util.List")
                 || t.starts_with("Map<")
                 || t.contains("Map<String"))
-                && (trimmed.contains("TOBEFIX") || trimmed.chars().all(|c| c.is_ascii_digit())) =>
+                && trimmed.chars().all(|c| c.is_ascii_digit()) =>
         {
             format!("/* TOBEFIX: literal->collection assignment has no sound coercion */ (({}) (Object) null)", t)
+        }
+        // Issue #153: TOBEFIX-degraded RHS (incl. the unresolved-fn throwing
+        // stub) keeps its expression inside the cast — substituting `null`
+        // would silently drop the runtime failure the stub exists to raise.
+        Some(t)
+            if (t.contains("List<")
+                || t.contains("java.util.List")
+                || t.starts_with("Map<")
+                || t.contains("Map<String"))
+                && trimmed.contains("TOBEFIX") =>
+        {
+            format!(
+                "/* TOBEFIX: literal->collection assignment has no sound coercion */ (({}) (Object) {})",
+                t, trimmed
+            )
         }
         Some(t)
             if (t.contains("List<") || t.contains("java.util.List"))
@@ -1537,15 +1637,22 @@ pub(crate) fn coerce_arg_to_type(arg: &str, target_type: &str, proc: &ProcedureI
     }
 
     if target_is_long {
+        // `<ref>.get()` on an AtomicReference<Long> already yields Long-or-null —
+        // `Long.parseLong(String.valueOf(..))` throws NFE on the null stub path
+        // ("For input string: \"null\""), and `Long.valueOf` would unbox-NPE.
+        // Pass the boxed value through; `.set()`/assignment accepts null.
+        if target_type == "Long" && atomic_get_inner_type(trimmed, proc).as_deref() == Some("Long") {
+            return trimmed.to_string();
+        }
         let arg_type = infer_arg_type_from_expr(trimmed, proc);
         if arg_type == "BigDecimal" {
             return format!("({}).longValue()", trimmed);
         }
         if arg_type == "Object" {
-            return format!("Long.parseLong(String.valueOf({}))", trimmed);
+            return format!("_toLong({})", trimmed);
         }
         if arg_type == "String" {
-            return format!("Long.parseLong(String.valueOf({}))", trimmed);
+            return format!("_toLong({})", trimmed);
         }
         // int/long literals and primitive vars cannot widen+box to Long in one
         // step (`set(1)`, `fn(60)` fail javac) — box via Long.valueOf.
@@ -1621,6 +1728,40 @@ fn infer_arg_type_from_expr(expr: &str, proc: &ProcedureInfo) -> &'static str {
     "Object"
 }
 
+/// `<recv>.get()` where `recv` names an `AtomicReference<T>` slot — OUT param,
+/// promoted local (`out_local_vars`), or an `AtomicReference<T>`-typed local.
+/// Returns the inner type `T` ("Long", "String", ...) or None.
+fn atomic_get_inner_type(expr: &str, proc: &ProcedureInfo) -> Option<String> {
+    let t = expr.trim();
+    let recv = t.strip_suffix(".get()")?;
+    if !is_bare_identifier(recv) {
+        return None;
+    }
+    let norm = |s: &str| s.to_lowercase().replace('_', "");
+    let recv_norm = norm(recv);
+    // OUT param: java_type is the INNER type (AtomicReference<inner> in sig).
+    for p in &proc.parameters {
+        if p.is_out() && (norm(&p.name) == recv_norm || snake_to_camel(&p.name) == recv) {
+            return Some(p.java_type.clone());
+        }
+    }
+    // Promoted local: out_local_vars value IS the AtomicReference<inner> form.
+    if let Some((_, inner)) =
+        proc.out_local_vars.iter().find(|(k, _)| norm(k) == recv_norm || snake_to_camel(k) == recv)
+    {
+        return Some(inner.trim_start_matches("AtomicReference<").trim_end_matches('>').to_string());
+    }
+    // Plain local already declared AtomicReference<T>.
+    if let Some(t) =
+        proc.local_vars.iter().find(|(k, _)| norm(k) == recv_norm || snake_to_camel(k) == recv).map(|(_, t)| t)
+    {
+        if let Some(inner) = t.strip_prefix("AtomicReference<").and_then(|s| s.strip_suffix('>')) {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
 fn is_out_param(name: &str, proc: &ProcedureInfo) -> bool {
     // Already-dereferenced or call expressions (e.g. `x.get()`) are not param names;
     // matching them would make coerce_arg_to_type recurse forever appending `.get()`.
@@ -1669,7 +1810,7 @@ pub fn take_pending_out_promotions() -> Vec<(String, String)> {
 /// params get `0L`/`0`, booleans `false`. Explicit DEFAULT literals are
 /// rendered for the effective type (`DEFAULT 0` → `0L` on `long`,
 /// `DEFAULT ''` → `""` on `String`). Issue #136-A/G.
-fn default_padding_for_param(param: &crate::types::Parameter) -> String {
+pub(crate) fn default_padding_for_param(param: &crate::types::Parameter) -> String {
     if param.is_out() {
         // Explicit type arg: diamond inference fails in arg position (#144).
         return format!("new java.util.concurrent.atomic.AtomicReference<{}>(null)", param.java_type);
@@ -1681,28 +1822,56 @@ fn default_padding_for_param(param: &crate::types::Parameter) -> String {
         crate::generate::service::boxed_to_primitive(&param.java_type)
     };
     if let Some(dv) = param.default_value.as_deref().filter(|d| !d.trim().eq_ignore_ascii_case("null")) {
-        let d = dv.trim();
-        if d.starts_with('\'') {
-            let inner = d.trim_matches('\'').replace("''", "'");
+        let d_raw = dv.trim();
+        // Python `_param_default_java` 对偶：带引号 DEFAULT 只在 String
+        // 目标产出 Java 字符串字面量；数值目标取内层做数字判定，
+        // 否则回落类型默认值（`DEFAULT ''` on NUMBER → `0L`，不是 `""`）。
+        let quoted = d_raw.len() >= 2 && d_raw.starts_with('\'') && d_raw.ends_with('\'');
+        let unquoted;
+        let d = if quoted {
+            unquoted = d_raw[1..d_raw.len() - 1].replace("''", "'");
+            unquoted.as_str()
+        } else {
+            d_raw
+        };
+        if eff == "String" {
+            let inner = if quoted { d } else { d_raw };
             return format!("\"{}\"", inner.replace('\\', "\\\\").replace('"', "\\\""));
         }
-        if eff == "String" {
-            return format!("\"{}\"", d);
-        }
         if eff == "long" {
-            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') { format!("{}L", d) } else { "0L".into() };
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') && !d.is_empty() {
+                format!("{}L", d)
+            } else {
+                "0L".into()
+            };
         }
         if eff == "int" {
-            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') { d.to_string() } else { "0".into() };
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-') && !d.is_empty() {
+                d.to_string()
+            } else {
+                "0".into()
+            };
         }
         if eff == "double" {
-            return format!("{}d", d);
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.') && !d.is_empty() {
+                format!("{}d", d)
+            } else {
+                "0.0".into()
+            };
         }
         if eff == "float" {
-            return format!("{}f", d);
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.') && !d.is_empty() {
+                format!("{}f", d)
+            } else {
+                "0.0f".into()
+            };
         }
         if eff.contains("BigDecimal") {
-            return format!("new java.math.BigDecimal(\"{}\")", d);
+            return if d.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.') && !d.is_empty() {
+                format!("new java.math.BigDecimal(\"{}\")", d)
+            } else {
+                "java.math.BigDecimal.ZERO".into()
+            };
         }
         if eff == "boolean" {
             return if d.eq_ignore_ascii_case("true") { "true".into() } else { "false".into() };
@@ -2073,12 +2242,27 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
                 // list fields are PL/pgSQL 1-based arrays → get(i - 1).
                 let idx =
                     lower.as_ref().or(upper.as_ref()).map(|e| expr_to_java(e, proc)).unwrap_or_else(|| "0".into());
+                // Issue #153: `List.get(T)` needs int — the generic-<T> stub
+                // must be unboxed through Number (it throws anyway).
+                let idx = if idx.contains("fluxgaussUnresolvedFn(") {
+                    format!("Integer.parseInt(String.valueOf({}))", idx)
+                } else {
+                    idx
+                };
                 let obj_java = expr_to_java(object, proc);
                 // Issue #136 batch-4 F4: `null.get(i)` does not compile —
                 // degrade unresolved/null receivers to a compile-safe marker.
-                if obj_java.trim() == "null" {
+                if obj_java.trim() == "null" || is_nullish_java_expr(&obj_java) {
                     return "/* TOBEFIX: subscript on unresolved/null receiver */ null".into();
                 }
+                // Issue #153: a TOBEFIX receiver (e.g. the unresolved-fn
+                // throwing stub) cannot be dereferenced bare — cast-wrap it
+                // as List so `.get(idx)` compiles AND the stub still throws.
+                let obj_java = if obj_java.contains("TOBEFIX") {
+                    format!("((java.util.List<Object>) ({}))", obj_java)
+                } else {
+                    obj_java
+                };
                 if record_list_field_access(object, proc) {
                     format!("{}.get((int) (({}) - 1))", obj_java, idx)
                 } else {
@@ -2092,11 +2276,13 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
             if object_java.trim() == "null" {
                 return "/* TOBEFIX: field access on unresolved/null receiver */ null".into();
             }
-            // A TOBEFIX-degraded receiver (`/* TOBEFIX */ null`) cannot be
-            // dereferenced either — substitute a typed null map so the
-            // `.getOrDefault`/`.get` chain still compiles.
+            // A TOBEFIX-degraded receiver cannot be dereferenced bare —
+            // cast-wrap it as a Map so the `.getOrDefault`/`.get` chain still
+            // compiles. Issue #153: preserve the expression inside the cast
+            // (unlike the old typed-null substitution) so the unresolved-fn
+            // throwing stub still fails at runtime instead of going silent.
             if object_java.contains("TOBEFIX") {
-                object_java = "((java.util.Map<String, Object>) null)".to_string();
+                object_java = format!("((java.util.Map<String, Object>) ({}))", object_java);
             }
             // Review #129 §4.3: `coll(i).field` reads must be gated on the
             // collection's element type — scalar elements (List<Long> etc.)
@@ -2384,6 +2570,12 @@ fn resolve_column_ref(name: &str, proc: &ProcedureInfo) -> String {
                     );
                 }
                 if field == "count" {
+                    // Map-backed collections (varchar_table/map_object 族)
+                    // count entries via Map.size() — a `(List)` cast would
+                    // CCE at runtime. List/Object keep the legacy cast form.
+                    if base_type.contains("Map") {
+                        return format!("({}).size()", var_name);
+                    }
                     return format!("((java.util.List<?>) {}).size()", var_name);
                 }
                 // Issue #124: collection pseudo-attributes FIRST/LAST return
@@ -3090,7 +3282,11 @@ fn local_date_arg(arg: &str, proc: &ProcedureInfo) -> String {
     if is_temporal_java_expr(t, proc) {
         temporal_to_local_date(t)
     } else {
-        format!("java.time.LocalDate.parse(String.valueOf({}))", t)
+        // `_parseLocalDate` (service helper): bare LocalDate.parse throws
+        // DateTimeParseException on mock/test values like "1"/"test_x" or
+        // datetime strings — the helper trims, splits the time part, tries
+        // ISO then [yyyy-MM-dd][yyyyMMdd], and falls back to 2024-01-01.
+        format!("_parseLocalDate(String.valueOf({}), null)", t)
     }
 }
 
@@ -3101,10 +3297,7 @@ fn local_date_arg_fmt(arg: &str, fmt_pattern: &str, proc: &ProcedureInfo) -> Str
     if is_temporal_java_expr(t, proc) {
         temporal_to_local_date(t)
     } else {
-        format!(
-            "java.time.LocalDate.parse(String.valueOf({}), java.time.format.DateTimeFormatter.ofPattern(\"{}\"))",
-            t, fmt_pattern
-        )
+        format!("_parseLocalDate(String.valueOf({}), \"{}\")", t, fmt_pattern)
     }
 }
 
@@ -3190,6 +3383,12 @@ fn safe_long_value(expr: &str) -> String {
 pub(crate) fn coerce_range_for_bound(bound: &str, counter_java_type: &str) -> String {
     let b = bound.trim();
     let b = if needs_get_unwrap(b) { safe_long_value(b) } else { b.to_string() };
+    // Issue #153: the generic-<T> unresolved-fn stub cannot be an operand of
+    // `counter <= bound` — route through String so any expr shape compiles
+    // (the stub throws during evaluation anyway).
+    if b.contains("fluxgaussUnresolvedFn(") {
+        return format!("Integer.parseInt(String.valueOf({}))", b);
+    }
     if counter_java_type == "Long" {
         if let Some(digits) = int_literal_digits(&b) {
             return format!("{}L", digits);
@@ -3732,11 +3931,11 @@ fn binary_op_to_java(
                 }
                 if let Some(lo) = optional_numeric_operand(&l) {
                     let ro = if needs_get_unwrap(&r) { safe_long_value(&r) } else { r.clone() };
-                    return format!("{} {} {}", lo, op, ro);
+                    return format!("{} {} {}", lo, op, unresolved_stub_numeric(&ro));
                 }
                 if let Some(ro) = optional_numeric_operand(&r) {
                     let lo = if needs_get_unwrap(&l) { safe_long_value(&l) } else { l.clone() };
-                    return format!("{} {} {}", lo, op, ro);
+                    return format!("{} {} {}", unresolved_stub_numeric(&lo), op, ro);
                 }
                 let has_get_l = needs_get_unwrap(&l);
                 let has_get_r = needs_get_unwrap(&r);
@@ -3747,7 +3946,9 @@ fn binary_op_to_java(
                 } else {
                     (l.clone(), r.clone())
                 };
-                format!("{} {} {}", l_out, op, r_out)
+                // Issue #153: generic-<T> stub operands need a concrete type
+                // for ordering operators (they throw anyway).
+                format!("{} {} {}", unresolved_stub_numeric(&l_out), op, unresolved_stub_numeric(&r_out))
             }
         }
         "*" if is_bigdecimal_var(&l, proc)
@@ -3879,7 +4080,14 @@ fn binary_op_to_java(
             {
                 format!("({} != 0 ? {} {} {} : 0)", r_out, l_out, op, r_out)
             } else {
-                format!("{} {} {}", l_out, op, r_out)
+                // Issue #153: generic-<T> stub operands need a concrete type
+                // for Java arithmetic/comparison operators (they throw anyway).
+                let (l_fix, r_fix) = if is_arith || is_comparison {
+                    (unresolved_stub_numeric(&l_out), unresolved_stub_numeric(&r_out))
+                } else {
+                    (l_out.clone(), r_out.clone())
+                };
+                format!("{} {} {}", l_fix, op, r_fix)
             }
         }
     }
@@ -3913,6 +4121,16 @@ fn unary_op_to_java(op: &str, operand: &ogsql_parser::ast::Expr, proc: &Procedur
                 num
             }
         }
+        // Issue #153: generic-<T> stub needs a concrete numeric/boolean type
+        // for unary operators (it throws anyway).
+        "-" | "+" if inner.contains("fluxgaussUnresolvedFn(") => {
+            if op == "-" {
+                format!("(-(long) ({}))", inner)
+            } else {
+                format!("((long) ({}))", inner)
+            }
+        }
+        "NOT" if inner.contains("fluxgaussUnresolvedFn(") => format!("!((Boolean) ({}))", inner),
         "-" => format!("(-{})", inner),
         "NOT" => format!("!{}", inner),
         _ => format!("{}{}", op, inner),
@@ -4405,8 +4623,49 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                         format!("new java.text.SimpleDateFormat(\"{}\").format(new java.util.Date(java.sql.Timestamp.valueOf(String.valueOf({})).getTime()))", java_fmt, arg)
                     }
                 } else {
-                    let num_fmt = fmt_clean.replace("fm", "").replace(",", "").replace("9", "#");
-                    format!("new java.text.DecimalFormat(\"{}\").format({})", num_fmt, arg)
+                    // Python to_char 对偶（#144 batch7）：Oracle 掩码修饰符
+                    // fm/fx 剥离、'9'→'#'；Java DecimalFormat 整数部分要求
+                    // '#'（可选位）先于 '0'（必填位），Oracle 常见 0…0#
+                    // 逆序（'fm0000000009'→'000000000#'）会 MalformedPattern，
+                    // 需重排为 '#000000000'。NEXTVAL/CURRVAL 等桩值渲染为
+                    // `null`，DecimalFormat.format(null) 抛 NFE——以
+                    // BigDecimal.ZERO 兜底。
+                    let mut num_fmt =
+                        fmt_clean.replace("fm", "").replace("fx", "").replace(",", "").replace("9", "#");
+                    if let Some(dot) = num_fmt.find('.') {
+                        let (int_part, frac_part) = num_fmt.split_at(dot);
+                        let frac = &frac_part[1..];
+                        if int_part.contains('#')
+                            && int_part.contains('0')
+                            && int_part.chars().all(|c| c == '#' || c == '0')
+                        {
+                            num_fmt = format!(
+                                "{}{}.{}",
+                                "#".repeat(int_part.chars().filter(|&c| c == '#').count()),
+                                "0".repeat(int_part.chars().filter(|&c| c == '0').count()),
+                                frac
+                            );
+                        }
+                    } else if num_fmt.contains('#')
+                        && num_fmt.contains('0')
+                        && num_fmt.chars().all(|c| c == '#' || c == '0')
+                    {
+                        num_fmt = format!(
+                            "{}{}",
+                            "#".repeat(num_fmt.chars().filter(|&c| c == '#').count()),
+                            "0".repeat(num_fmt.chars().filter(|&c| c == '0').count())
+                        );
+                    }
+                    let fmt_arg = if arg.trim() == "null"
+                        || ["NEXTVAL", "CURRVAL", "TODO", "UNSUPPORTED"]
+                            .iter()
+                            .any(|k| arg.contains(*k))
+                    {
+                        "java.math.BigDecimal.ZERO".to_string()
+                    } else {
+                        arg.to_string()
+                    };
+                    format!("new java.text.DecimalFormat(\"{}\").format({})", num_fmt, fmt_arg)
                 }
             } else {
                 format!("String.valueOf({})", jargs.first().map(|s| s.as_str()).unwrap_or("null"))
@@ -4960,14 +5219,49 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             } else {
                 format!(", candidates=[{}]", ambig_candidates.join(", "))
             };
+            // PL/SQL 类型构造器调用（`varchar_table()`、`map_object.map_object()`）
+            // 命中已注册 custom type 时给类型保真空集合而非 null——
+            // record→HashMap、collection→ArrayList（与 analyze.rs 局部变量
+            // 类型约定一致），否则 `(Map)(Object) oTable` / `.get().add()`
+            // 下游使用点 NPE/CCE（fncSplitClob 族）。
+            if jargs.is_empty() {
+                if let Some(ct) = crate::extract::find_custom_type(&proc.custom_types, func_short)
+                    .or_else(|| crate::extract::find_custom_type(&proc.custom_types, func_short.to_lowercase().as_str()))
+                {
+                    let empty = if ct.is_record {
+                        "new java.util.HashMap<>()"
+                    } else {
+                        "new java.util.ArrayList<>()"
+                    };
+                    return format!(
+                        "/* TOBEFIX: type ctor {}() - caller={}:{} */ {}",
+                        flatten_comment(func_short),
+                        flatten_comment(&proc.source_file),
+                        flatten_comment(&proc.proc_name),
+                        empty,
+                    );
+                }
+            }
+            // Issue #153: an unresolved function used to degrade to `null`,
+            // silently dropping the call's semantics (map_object() /
+            // fnc_get_sys_data_source() 类). Emit a call to the per-service
+            // `fluxgaussUnresolvedFn` helper instead — it throws
+            // UnsupportedOperationException with the function name and
+            // source line at runtime. The generic <T> return keeps every
+            // expression position (Object/String/Map/primitive-unbox)
+            // compilable; the TOBEFIX comment is preserved for the report
+            // scanner and human triage.
             format!(
-                "/* TOBEFIX: unresolved fn {}({}) - pkg={}, caller={}:{}{} */ null",
+                "/* TOBEFIX: unresolved fn {}({}) - pkg={}, caller={}:{}{} */ fluxgaussUnresolvedFn({}, {}, {})",
                 flatten_comment(func_short),
                 flatten_comment(&jargs.join(", ")),
                 flatten_comment(pkg_hint),
                 flatten_comment(&proc.source_file),
                 flatten_comment(&proc.proc_name),
                 ambig_suffix,
+                java_string_literal(&flatten_comment(func_short)),
+                java_string_literal(&flatten_comment(&proc.proc_name)),
+                proc.source_start_line,
             )
         }
     }
@@ -5987,13 +6281,26 @@ fn case_to_java(
             Some(op) => {
                 let op_java = expr_to_java(op, proc);
                 let when_java = expr_to_java(&when.condition, proc);
-                if is_integer_type(&op_java, proc) || is_integer_type(&when_java, proc) {
+                // Issue #153: `==` on the generic-<T> stub vs a primitive does
+                // not compile — route through Objects.equals (it throws anyway).
+                let stub_involved =
+                    op_java.contains("fluxgaussUnresolvedFn(") || when_java.contains("fluxgaussUnresolvedFn(");
+                if !stub_involved && (is_integer_type(&op_java, proc) || is_integer_type(&when_java, proc)) {
                     format!("{} == {}", op_java, when_java)
                 } else {
                     format!("{}.equals({})", op_java, when_java)
                 }
             }
-            None => expr_to_java(&when.condition, proc),
+            None => {
+                let c = expr_to_java(&when.condition, proc);
+                // Issue #153: generic-<T> stub needs Boolean in ternary-cond
+                // position (it throws anyway).
+                if c.contains("fluxgaussUnresolvedFn(") && !c.trim_start().starts_with("(Boolean)") {
+                    format!("(Boolean) ({})", c)
+                } else {
+                    c
+                }
+            }
         };
         let result = if has_bd_branch && !is_bigdecimal_var(&results_java[i], proc) {
             wrap_bigdecimal(&results_java[i], false, proc)
@@ -6636,7 +6943,8 @@ mod tests {
         };
         let out = expr_to_java(&expr, &proc);
         assert!(out.contains("TOBEFIX"), "unknown qualified pkg must not emit a service call: {}", out);
-        assert!(out.trim_end().ends_with("null"), "got: {}", out);
+        // #153: unresolved fn emits a compile-safe throwing stub, not `null`.
+        assert!(out.contains("fluxgaussUnresolvedFn(\"some_fn\""), "got: {}", out);
         assert!(!out.contains("Service."), "must not reference a non-existent service: {}", out);
     }
 
@@ -7614,7 +7922,8 @@ mod tests {
         let expr = fc_expr(&["DBE_XMLDOM", "GETCHILDNODES"], vec![col_expr(&["p_node"])]);
         let out = expr_to_java(&expr, &proc);
         assert!(out.contains("TOBEFIX"), "got: {}", out);
-        assert!(out.trim_end().ends_with("null"), "got: {}", out);
+        // #153: unresolved fn emits a compile-safe throwing stub, not `null`.
+        assert!(out.contains("fluxgaussUnresolvedFn(\"GETCHILDNODES\""), "got: {}", out);
         assert!(!out.contains("this.getchildnodes"), "must not emit phantom self-call: {}", out);
     }
 
@@ -7634,7 +7943,7 @@ mod tests {
         );
         assert_eq!(call, "this.fncText(\"1\")");
         let out = coerce_for_type(&call, Some("Long"), &proc);
-        assert_eq!(out, "Long.parseLong(String.valueOf(this.fncText(\"1\")))");
+        assert_eq!(out, "_toLong(this.fncText(\"1\"))");
     }
 
     #[test]

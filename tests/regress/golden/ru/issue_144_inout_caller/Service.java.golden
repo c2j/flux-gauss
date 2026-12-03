@@ -22,7 +22,7 @@ public class InoutCalleeService {
     // Source: pkg_inout_callee.prc_set (PROCEDURE) — {FIXTURES_ROOT}/issue_144_inout_caller.sql:14-18
     public void prcSet(long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum) {
         pOMsg.set(String.valueOf(String.valueOf("set-").concat(String.valueOf(pIId))));
-        pONum.set(Long.parseLong(String.valueOf(pIId * 10)));
+        pONum.set(_toLong(pIId * 10));
     }
 
     // Source: pkg_inout_caller.prc_drive (PROCEDURE) — {FIXTURES_ROOT}/issue_144_inout_caller.sql:28-41
@@ -34,5 +34,15 @@ public class InoutCalleeService {
         vNum.set(((Number)(Long.valueOf(1))).longValue());
         this.prcSet(Long.valueOf(pX), vMsg, vNum);
         vAfter = String.valueOf(vMsg.get());
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

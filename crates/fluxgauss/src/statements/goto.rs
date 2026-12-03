@@ -835,9 +835,10 @@ fn generate_state_machine_goto(
 
     proc.java_logic_lines.push("    switch (currentState) {".to_string());
 
-    for (label_name, target_idx) in &ordered_labels {
+    for (label_pos, (label_name, target_idx)) in ordered_labels.iter().enumerate() {
         let state_java = crate::naming::snake_to_pascal(label_name);
         proc.java_logic_lines.push(format!("        case {}:", state_java));
+        let case_body_start = proc.java_logic_lines.len();
 
         let target = *target_idx;
         let end_idx = ordered_labels
@@ -896,6 +897,24 @@ fn generate_state_machine_goto(
                 if t == "break;" || t.starts_with("return ") || t == "return;" {
                     break;
                 }
+            }
+        }
+        // Issue #145 B5a: PL 标签是顺序代码位置——case 体内没有显式
+        // GOTO 转移时，执行应 fallthrough 到源码序的下一个标签，而不是
+        // 留在原状态死循环（_smGuard 耗尽）或提前 running=false。
+        // 仅当本 case 未发出 currentState=/running=false/return/throw
+        // 终止信号时补顺序转移；最后一个标签则结束状态机。
+        let case_has_transition = proc.java_logic_lines[case_body_start..].iter().any(|l| {
+            let t = l.trim();
+            t.contains("currentState =") || t == "running = false;" || t.starts_with("return") || t.starts_with("throw")
+        });
+        if !case_has_transition {
+            if let Some((next_label, _)) = ordered_labels.get(label_pos + 1) {
+                let next_state = crate::naming::snake_to_pascal(next_label);
+                proc.java_logic_lines.push(format!("            currentState = {}.{};", enum_name, next_state));
+            } else {
+                proc.java_logic_lines.push("            running = false;".to_string());
+                proc.java_logic_lines.push("            break;".to_string());
             }
         }
         let last_meaningful = proc.java_logic_lines.iter().rev().find(|l| {

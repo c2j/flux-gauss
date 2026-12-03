@@ -552,7 +552,7 @@ pub(crate) fn custom_type_java_type(ct: &CustomTypeInfo) -> String {
 
 /// Resolve a `PlDataType` (collection element / var decl type) to a Java type,
 /// consulting already-registered custom types before falling back to scalars.
-fn custom_type_elem_java(
+pub(crate) fn custom_type_elem_java(
     dt: &ogsql_parser::ast::plpgsql::PlDataType,
     custom_types: &HashMap<String, CustomTypeInfo>,
 ) -> String {

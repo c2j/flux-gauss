@@ -27,4 +27,8 @@ public class StringHelperCoercionService {
         // TODO: Auto-generated stub — complex PL/pgSQL pattern requires manual implementation
         return null;
     }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
 }

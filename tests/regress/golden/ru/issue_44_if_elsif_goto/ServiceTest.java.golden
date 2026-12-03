@@ -28,8 +28,8 @@ class Issue44BugsServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procDynamicSqlIfElse_success() {
-        String pStatus = "test_pStatus";
-        String pDate = "2024-01-01";
+        String pStatus = "ACTIVE";
+        String pDate = "20240101";
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue44BugsMapper.selectTIssue44Orders(any(), any())).thenReturn(0);
@@ -39,6 +39,7 @@ class Issue44BugsServiceTest {
         when(issue44BugsMapper.selectTIssue44Orders_4(any())).thenReturn("1");
         when(issue44BugsMapper.selectTIssue44Orders_5(any())).thenReturn("1");
         service.procDynamicSqlIfElse(pStatus, pDate, pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pResult");
     }
 
     @Test
@@ -55,12 +56,13 @@ class Issue44BugsServiceTest {
         when(issue44BugsMapper.selectTIssue44Orders_4(any())).thenReturn("1");
         when(issue44BugsMapper.selectTIssue44Orders_5(any())).thenReturn("1");
         service.procDynamicSqlIfElsif(pFilter, pMode, pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pResult");
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procNestedDynamicIf_success() {
-        String pType = "test_pType";
+        String pType = "SUMMARY";
         String pSubType = null;
         AtomicReference<String> pResult = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
@@ -71,6 +73,7 @@ class Issue44BugsServiceTest {
         when(issue44BugsMapper.selectTIssue44Orders_4(any())).thenReturn("1");
         when(issue44BugsMapper.selectTIssue44Orders_5(any())).thenReturn("1");
         service.procNestedDynamicIf(pType, pSubType, pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pResult");
     }
 
     @Test
@@ -86,6 +89,7 @@ class Issue44BugsServiceTest {
         when(issue44BugsMapper.selectTIssue44Orders_4(any())).thenReturn("1");
         when(issue44BugsMapper.selectTIssue44Orders_5(any())).thenReturn("1");
         service.procNonDynamicIfElse(pFlag, pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pResult");
     }
 
     @Test
@@ -101,5 +105,6 @@ class Issue44BugsServiceTest {
         when(issue44BugsMapper.selectTIssue44Orders_4(any())).thenReturn("1");
         when(issue44BugsMapper.selectTIssue44Orders_5(any())).thenReturn("1");
         service.procChainedIfWithConcat(pCode, pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pResult");
     }
 }

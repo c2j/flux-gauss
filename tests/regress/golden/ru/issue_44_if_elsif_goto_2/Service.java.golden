@@ -34,11 +34,11 @@ public class Issue44NestedExcService {
             { Object _val = issue44NestedExcMapper.selectTIssue44Config(); if (_val != null) vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
             if (vCount > 0) {
                 try {
-                    vConfig = String.valueOf(issue44NestedExcMapper.selectTIssue44Config_1());
+                    vConfig = _strOrNull(issue44NestedExcMapper.selectTIssue44Config_1());
                     if (java.util.Objects.equals(vFlag, "0")) {
                         vConfig = String.valueOf(vConfig).concat(String.valueOf(",extra"));
                         try {
-                            vFlag2 = String.valueOf(issue44NestedExcMapper.selectTIssue44Config_2(vDate));
+                            vFlag2 = _strOrNull(issue44NestedExcMapper.selectTIssue44Config_2(vDate));
                         } catch (Exception __e1) {
                             __SQLERRM__ = __e1.getMessage();
                             __SQLCODE__ = -1;
@@ -59,5 +59,9 @@ public class Issue44NestedExcService {
             __SQLCODE__ = -1;
             vMsg = String.valueOf("outer_error:").concat(String.valueOf(__SQLERRM__));
         }
+    }
+
+    private static String _strOrNull(Object v) {
+        return v == null ? null : String.valueOf(v);
     }
 }

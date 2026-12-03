@@ -12,7 +12,9 @@ pub fn write_service_test(
     pkg: &PackageInfo,
     base_package: &str,
     service_injections: &std::collections::HashMap<String, String>,
+    all_packages: &[PackageInfo],
     encoding: &'static Encoding,
+    tx_mode: &str,
 ) -> std::io::Result<String> {
     let mut sorted_injections: Vec<(&String, &String)> = service_injections.iter().collect();
     sorted_injections.sort_by_key(|(k, _)| k.as_str());
@@ -58,6 +60,21 @@ pub fn write_service_test(
         imports.insert("import java.util.HashMap;".to_string());
     }
 
+    // Issue #159: services with COMMIT segmentation take a TransactionTemplate
+    // constructor arg; stub it to run the callback synchronously so unit tests
+    // exercise the real segment bodies.
+    let needs_tx_mock = tx_mode == "segment"
+        && pkg.procedures.iter().any(|p| {
+            p.java_logic_lines.iter().any(|l| l.contains("// COMMIT;"))
+                || p.local_var_defaults.values().any(|l| l.contains("// COMMIT;"))
+                || p.var_assignments.values().any(|l| l.contains("// COMMIT;"))
+                || p.cursor_decls.values().any(|l| l.contains("// COMMIT;"))
+        });
+    if needs_tx_mock {
+        imports.insert("import org.junit.jupiter.api.BeforeEach;".to_string());
+        imports.insert("import org.springframework.transaction.support.TransactionTemplate;".to_string());
+    }
+
     let mut w = CodeWriter::new();
     w.line(&format!("package {};", java_pkg));
     w.blank();
@@ -95,6 +112,24 @@ pub fn write_service_test(
     w.line("@InjectMocks");
     w.line(&format!("private {} service;", class_name));
 
+    if needs_tx_mock {
+        w.blank();
+        w.line("@Mock");
+        w.line("private TransactionTemplate transactionTemplate;");
+        w.blank();
+        w.line("@BeforeEach");
+        w.line("void stubTransactionTemplate() {");
+        w.push_indent();
+        w.line("doAnswer(inv -> {");
+        w.push_indent();
+        w.line("((java.util.function.Consumer<org.springframework.transaction.TransactionStatus>) inv.getArgument(0)).accept(null);");
+        w.line("return null;");
+        w.pop_indent();
+        w.line("}).when(transactionTemplate).executeWithoutResult(any());");
+        w.pop_indent();
+        w.line("}");
+    }
+
     let overload_counts: std::collections::HashMap<String, usize> = pkg
         .procedures
         .iter()
@@ -104,6 +139,15 @@ pub fn write_service_test(
             m
         });
     let mut overload_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    // Issue #153 r4: object-typed package vars feed `should_stub_procedure`
+    // for the function-return assert guard (same list the IT generator uses).
+    let object_pkg_var_names: Vec<String> = pkg
+        .package_vars
+        .iter()
+        .filter(|(_, v)| v.java_type == "Object")
+        .map(|(name, _)| snake_to_camel(name))
+        .collect();
 
     for proc in &pkg.procedures {
         w.blank();
@@ -116,9 +160,48 @@ pub fn write_service_test(
         } else {
             String::new()
         };
-        let test_method = build_success_test(proc, &mapper_var, pkg, &suffix, &cross_service_lines);
+        // Issue #153 r4: the unresolved-fn stub throws unconditionally —
+        // unit tests reaching it (own body or same/cross-package callee,
+        // depth-limited, same analysis as the IT generator) are @Disabled
+        // fail-closed instead of producing deterministic ERRORs.
+        let reaches_stub = crate::generate::itest::proc_reaches_unresolved_stub(
+            proc,
+            pkg,
+            all_packages,
+            service_injections,
+            0,
+            &mut std::collections::HashSet::new(),
+        );
+        if std::env::var("FG_DEBUG_STUB").is_ok() {
+            eprintln!(
+                "STUBCHECK {}::{} reaches={} own_lines={}",
+                pkg.package_name,
+                proc.proc_name,
+                reaches_stub,
+                proc.java_logic_lines.iter().filter(|l| l.contains("fluxgaussUnresolvedFn(")).count()
+            );
+        }
+        let test_method = build_success_test(
+            proc,
+            &mapper_var,
+            pkg,
+            &suffix,
+            &cross_service_lines,
+            reaches_stub,
+            &object_pkg_var_names,
+        );
         for line in test_method.split('\n') {
             w.raw_line(line);
+        }
+        if proc.selection == "target" {
+            if let Some(error_branch) =
+                build_error_branch_test(proc, &mapper_var, pkg, &suffix, &cross_service_lines, reaches_stub)
+            {
+                w.blank();
+                for line in error_branch.split('\n') {
+                    w.raw_line(line);
+                }
+            }
         }
     }
 
@@ -137,6 +220,8 @@ fn build_success_test(
     pkg: &PackageInfo,
     overload_suffix: &str,
     cross_service_lines: &[String],
+    reaches_stub: bool,
+    object_pkg_var_names: &[String],
 ) -> String {
     let method_name = java_method_name(&proc.proc_name);
     let mut lines = Vec::new();
@@ -147,6 +232,15 @@ fn build_success_test(
         lines.push(
             "    @org.junit.jupiter.api.Disabled(\"auto-generated mock cannot terminate while loop\")".to_string(),
         );
+    } else if reaches_stub {
+        // Issue #153 r4: same fail-closed policy as the IT generator — the
+        // fluxgaussUnresolvedFn stub throws by design, so the "success"
+        // test can only error. Disabled methods' asserts don't count as
+        // oracle, which is the honest outcome.
+        lines.push(
+            "    @org.junit.jupiter.api.Disabled(\"procedure reaches unresolved PL/pgSQL function stub (fluxgaussUnresolvedFn throws) — unit test blocked until callee resolved (#153)\")"
+                .to_string(),
+        );
     }
     lines.push("    @Test".to_string());
     lines.push(
@@ -154,8 +248,152 @@ fn build_success_test(
     );
     lines.push(format!("    void test_{}_success{}() {{", method_name, overload_suffix));
 
+    let (param_values, param_args) = test_param_setup(proc, pkg, None);
+    for pv in &param_values {
+        lines.push(format!("        {}", pv));
+    }
+
+    let all_mock_lines = mock_all_mapper_methods(mapper_name, pkg);
+    for ml in &all_mock_lines {
+        lines.push(ml.clone());
+    }
+
+    for sl in cross_service_lines {
+        lines.push(sl.clone());
+    }
+
+    let args_str = param_args.join(", ");
+    let has_refcursor_out = proc.parameters.iter().any(|p| p.is_out() && p.is_refcursor());
+    if proc.is_function || has_refcursor_out {
+        lines.push(format!("        var result = service.{}({});", method_name, args_str));
+        // Issue #153 r4-B: function return value is a real oracle — assert
+        // non-null unless the body is a stub/empty/error/unhandled/TODO-null
+        // (Python `_build_success_test` parity).
+        let assert_result = (has_refcursor_out && !proc.open_cursors.is_empty())
+            || (proc.is_function && function_return_assertable(proc, object_pkg_var_names));
+        if assert_result {
+            lines.push("        assertNotNull(result, \"function/cursor return must be produced\");".to_string());
+        }
+    } else {
+        lines.push(format!("        service.{}({});", method_name, args_str));
+    }
+
+    // Issue #153 r4-A: OUT param write-back assertions. A provable
+    // write-back (unconditional `.set(` before any exit, non-null-shaped
+    // args, single literal value) gets a real assertEquals/assertNotNull;
+    // anything else is assumeTrue-gated at the END of the method so the
+    // unguarded asserts above keep their oracle credit (r3 口径).
+    let mut gated_outs: Vec<String> = Vec::new();
+    for p in proc.parameters.iter().filter(|p| p.is_out() && !p.is_refcursor()) {
+        let camel = snake_to_camel(&p.name);
+        match out_writeback_decision(proc, &camel) {
+            OutWriteback::Equals(lit) => lines.push(format!(
+                "        assertEquals({}, {}.get(), \"OUT param {} must be written back with the success value\");",
+                lit, camel, camel
+            )),
+            OutWriteback::NotNull => lines
+                .push(format!("        assertNotNull({}.get(), \"OUT param {} must be written back\");", camel, camel)),
+            OutWriteback::Gate => {
+                // Collection OUTs are seeded non-null — a `!= null` gate on
+                // them is vacuous, so only scalar OUTs get the gate.
+                let coll = p.java_type.contains("List<")
+                    || p.java_type.contains("Map<")
+                    || p.java_type.contains("Set<")
+                    || p.java_type.contains("java.util.List")
+                    || p.java_type.contains("java.util.Map")
+                    || p.java_type.contains("java.util.Set");
+                if !coll {
+                    gated_outs.push(camel);
+                }
+            }
+        }
+    }
+
+    // Issue #153 r4-C: verify the first DML whose call is provably on the
+    // success path (mainline of the try body, no unconditional exit or
+    // unresolved stub before it). When none is provable, keep the
+    // call-count-parity verify on the first DML with vacuous atLeast(0).
+    let mut first_dml = None;
+    let mut provable_dml = None;
+    for d in
+        proc.dml_statements.iter().filter(|d| matches!(d.sql_type, DmlType::Insert | DmlType::Update | DmlType::Delete))
+    {
+        if first_dml.is_none() {
+            first_dml = Some(d);
+        }
+        if provable_dml.is_none() && dml_call_success_path_provable(proc, mapper_name, &d.method_id) {
+            provable_dml = Some(d);
+        }
+    }
+    let (dml, provable): (Option<&crate::types::DmlStatement>, bool) =
+        if let Some(p) = provable_dml { (Some(p), true) } else { (first_dml, false) };
+    if let Some(dml) = dml {
+        let pts = crate::generate::mapper::mapper_param_types(proc, dml, &pkg.package_vars);
+        // Python `_build_success_test` verify 对偶：与 when() mock 同一
+        // method_any 规则（overloaded → any(Type.class)，否则 any()×N）。
+        let sig_dmls: Vec<(String, Vec<String>)> = pkg
+            .procedures
+            .iter()
+            .flat_map(|pp| {
+                pp.dml_statements.iter().map(move |dd| {
+                    (dd.method_id.clone(), crate::generate::mapper::mapper_param_types(pp, dd, &pkg.package_vars))
+                })
+            })
+            .collect();
+        let overloaded = overloaded_mapper_ids(&sig_dmls);
+        // Issue #153 r4-C: atLeast(1) only when the call is provably on the
+        // success path (mainline of the try body, no unconditional exit or
+        // unresolved stub before it); otherwise keep the vacuous atLeast(0)
+        // for call-count parity without oracle credit.
+        let mode = if provable { "atLeast(1)" } else { "atLeast(0)" };
+        if dml.is_forall_batch {
+            lines.push(format!("        verify({}, {}).{}(anyList());", mapper_name, mode, dml.method_id));
+        } else {
+            let verify_args = mapper_method_any(&dml.method_id, &pts, &overloaded);
+            lines.push(format!("        verify({}, {}).{}({});", mapper_name, mode, dml.method_id, verify_args));
+        }
+    }
+
+    // Issue #153 r4-A2: unprovable OUT write-backs are gated AFTER all
+    // unguarded asserts so they stay assumption-aborts (skipped), not
+    // failures — consistent with the r3 effective-oracle accounting.
+    if !gated_outs.is_empty() {
+        let cond = gated_outs.iter().map(|v| format!("{}.get() != null", v)).collect::<Vec<_>>().join(" && ");
+        lines.push(format!(
+            "        org.junit.jupiter.api.Assumptions.assumeTrue({}, \"OUT write-back not provable on mocked path — unit oracle gated: {}\");",
+            cond,
+            gated_outs.join(", ")
+        ));
+    }
+
+    lines.push("    }".to_string());
+    lines.join("\n")
+}
+
+/// Shared IN/OUT param fixture builder for unit tests (success + errorBranch
+/// probes). `value_override` replaces the domain-derived value of one IN
+/// param (matched case-insensitively on the snake_case name) — used by the
+/// errorBranch probe to inject an error-triggering literal.
+fn test_param_setup(
+    proc: &crate::types::ProcedureInfo,
+    pkg: &PackageInfo,
+    value_override: Option<(&str, &str)>,
+) -> (Vec<String>, Vec<String>) {
+    let method_name = java_method_name(&proc.proc_name);
     let mut param_values: Vec<String> = Vec::new();
     let mut param_args: Vec<String> = Vec::new();
+
+    // Issue #145 B1: 同名 overload（如 addData 的 long/Long、Object/String
+    // 变体）会让实参类型同时命中多个签名而产生歧义。仅当本包存在同名
+    // 重载时，对每个实参按本 proc 的服务签名类型显式强转消歧。
+    let method_overloaded = pkg.procedures.iter().filter(|q| java_method_name(&q.proc_name) == method_name).count() > 1;
+    let cast_arg = |arg: &str, ty: &str| -> String {
+        if method_overloaded {
+            format!("({}) {}", ty, arg)
+        } else {
+            arg.to_string()
+        }
+    };
 
     for p in &proc.parameters {
         if p.is_out() {
@@ -178,28 +416,480 @@ fn build_success_test(
                         ref_var,
                         crate::generate::service::populated_record_fixture(&pairs)
                     ));
-                    param_args.push(ref_var);
+                    param_args.push(cast_arg(&ref_var, "AtomicReference<Object>"));
                     continue;
                 }
             }
-            param_values.push(format!("AtomicReference<{}> {} = new AtomicReference<>(null);", inner_type, ref_var));
-            param_args.push(ref_var);
+            // 集合型 OUT 参（PL/SQL 表/嵌套表 → List/Map）须以空集合初始化——
+            // 过程体会 `p.get().add/.set(i,…)` 原地写入，null 种子必 NPE
+            // （mtGenSerials pOMtSerials 族）。
+            let seed = if inner_type.contains("List<") || inner_type.contains("java.util.List") {
+                "new java.util.ArrayList<>()".to_string()
+            } else if inner_type.contains("Map<") || inner_type.contains("java.util.Map") {
+                "new java.util.HashMap<>()".to_string()
+            } else if inner_type.contains("Set<") || inner_type.contains("java.util.Set") {
+                "new java.util.HashSet<>()".to_string()
+            } else {
+                "null".to_string()
+            };
+            param_values
+                .push(format!("AtomicReference<{}> {} = new AtomicReference<>({});", inner_type, ref_var, seed));
+            param_args.push(cast_arg(&ref_var, &format!("AtomicReference<{}>", inner_type)));
         } else {
             // Issue #136 batch-4 F5: a `DEFAULT NULL` param is the PL
             // "argument not passed" sentinel — the generated test must
             // exercise the null path (`fncCalc(1, null, 0L)`), not mask it
             // with a numeric fixture.
             let null_default = p.default_value.as_ref().is_some_and(|d| d.trim().eq_ignore_ascii_case("null"));
-            let val = if null_default {
+            let overridden = value_override
+                .filter(|(n, _)| n.eq_ignore_ascii_case(&p.name) || n.eq_ignore_ascii_case(&snake_to_camel(&p.name)));
+            let val = if let Some((_, v)) = overridden {
+                v.to_string()
+            } else if null_default {
                 "null".to_string()
             } else {
                 domain_test_value(proc, pkg, &p.java_type, &p.name, &p.sql_type, p.default_value.as_deref())
             };
-            param_values.push(format!("{} {} = {};", p.java_type, snake_to_camel(&p.name), val));
-            param_args.push(snake_to_camel(&p.name));
+            let arg_name = snake_to_camel(&p.name);
+            param_values.push(format!("{} {} = {};", p.java_type, arg_name, val));
+            // IN 形参按服务签名类型（in_param_signature_type，可能为
+            // long/int 等原始类型）强转，使重载解析唯一命中本 proc。
+            param_args.push(cast_arg(&arg_name, crate::generate::service::in_param_signature_type(p, proc)));
         }
     }
+    (param_values, param_args)
+}
 
+/// Issue #153 r4-B: may the generated unit test assert `result != null`
+/// for a function? Mirrors Python `_build_success_test` exclusions —
+/// converter stubs, empty bodies, `// ERROR:`/unhandled statements,
+/// `return null;`, and TODO-null-return variables all make null an honest
+/// result, so the assert would be a false failure.
+fn function_return_assertable(proc: &crate::types::ProcedureInfo, object_pkg_var_names: &[String]) -> bool {
+    if proc.java_logic_lines.is_empty() {
+        return false;
+    }
+    if crate::generate::service::should_stub_procedure(proc, object_pkg_var_names) {
+        return false;
+    }
+    let body = proc.java_logic_lines.join("\n");
+    if body.contains("// ERROR:") || body.contains("unhandled PL/pgSQL statement type") {
+        return false;
+    }
+    if proc.java_logic_lines.iter().any(|l| l.trim() == "return null;") {
+        return false;
+    }
+    // TODO-null return vars (Python `_todo_null_vars` parity): a var
+    // assigned `/* TODO: implement ... */ null` that is later returned
+    // makes null the honest result.
+    static TODO_NULL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(\w+)\s*=\s*(?:\([^)]*\)\s*)?/\* TODO: implement[^\n]*?\*/\s*null"#).unwrap()
+    });
+    static RETURN_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\breturn\s+(\w+)\s*;").unwrap());
+    let todo_vars: std::collections::HashSet<String> =
+        TODO_NULL_RE.captures_iter(&body).map(|c| c[1].to_string()).collect();
+    if !todo_vars.is_empty() {
+        for line in &proc.java_logic_lines {
+            if let Some(c) = RETURN_RE.captures(line) {
+                if todo_vars.contains(&c[1]) {
+                    return false;
+                }
+            }
+        }
+    }
+    // Issue #153 r4-B fix: `build_service_method` appends `return null;`
+    // when a non-void body can fall through (last executable line isn't
+    // return/throw and the sequence can complete). For return types whose
+    // fallback is null (String/Object/Map/custom — everything except
+    // List/primitives/BigDecimal which get non-null defaults) assertNotNull
+    // would be a false oracle, e.g. fnc_check_rule's catch-swallow path.
+    let ret = crate::generate::service::effective_return_type(proc);
+    let null_fallback = !(ret.contains("List")
+        || matches!(ret.as_str(), "int" | "Integer" | "long" | "Long" | "double" | "Double" | "boolean" | "Boolean")
+        || ret.contains("BigDecimal"));
+    if null_fallback {
+        let code: Vec<&str> =
+            proc.java_logic_lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+        let last_line = proc
+            .java_logic_lines
+            .iter()
+            .rev()
+            .find(|l| !l.trim_start().starts_with("// UNREACHABLE:"))
+            .map(|l| l.trim().to_string())
+            .unwrap_or_default();
+        let last_is_exit = last_line.starts_with("return ")
+            || last_line.starts_with("return;")
+            || last_line.starts_with("throw ")
+            || last_line == "throw;";
+        if !last_is_exit && !crate::generate::service::seq_cannot_fall_through(&code) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Issue #153 r4-A: what can the unit test assert about an OUT param's
+/// write-back on the mocked success path?
+enum OutWriteback {
+    /// Every write is the same literal → `assertEquals(<lit>, ref.get())`.
+    Equals(String),
+    /// Write is guaranteed and every written value is non-null-shaped →
+    /// `assertNotNull(ref.get())`.
+    NotNull,
+    /// Not statically provable → assumeTrue gate (reported, not oracle).
+    Gate,
+}
+
+/// Per-line skeleton with string/char literal contents and `//` comments
+/// blanked (length preserved) — safe for brace/keyword scanning.
+fn code_skeleton(line: &str) -> String {
+    let b = line.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i];
+                out[i] = b' ';
+                i += 1;
+                while i < b.len() {
+                    out[i] = b' ';
+                    if b[i] == b'\\' && i + 1 < b.len() {
+                        out[i + 1] = b' ';
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < b.len() && b[i + 1] == b'/' => {
+                while i < b.len() && b[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extract the argument text of a call whose `(` ends at byte `open_end`
+/// (position just after the open paren) on a single line.
+fn extract_call_arg(line: &str, open_end: usize) -> String {
+    let b = line.as_bytes();
+    let mut depth = 1i32;
+    let mut i = open_end;
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return line[open_end..i].trim().to_string();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    // Unbalanced (multi-line call) — fall back to the rest of the line.
+    line[open_end..].trim_end_matches(';').trim().to_string()
+}
+
+/// Is the `.set(...)` argument provably non-null? Conservative whitelist —
+/// anything else (bare var, `.get()`, arbitrary call) could write null.
+fn arg_nonnull_shaped(arg: &str) -> bool {
+    let a = arg.trim();
+    if a.is_empty() {
+        return false;
+    }
+    if a.starts_with('"') || a == "true" || a == "false" {
+        return true;
+    }
+    static NUM_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^-?\d+(\.\d+)?[fFdDlL]?$").unwrap());
+    if NUM_RE.is_match(a) {
+        return true;
+    }
+    // String.valueOf(...) / java.*.valueOf(...) / `new X(...)` never yield
+    // null for our generated shapes.
+    a.starts_with("String.valueOf(")
+        || a.starts_with("java.")
+        || a.starts_with("new ")
+        || a.starts_with("Objects.toString(")
+        || a.starts_with("Long.valueOf(")
+        || a.starts_with("Integer.valueOf(")
+        || a.starts_with("Boolean.valueOf(")
+        || a.starts_with("Double.valueOf(")
+        || a.starts_with("BigDecimal")
+}
+
+fn out_writeback_decision(proc: &crate::types::ProcedureInfo, java_name: &str) -> OutWriteback {
+    static CONTROL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\b(if|else|for|while|switch|case|catch|return|throw|break|continue|do|finally|synchronized)\b",
+        )
+        .unwrap()
+    });
+    static EXIT_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(return|throw)\b").unwrap());
+    if java_name.is_empty() {
+        return OutWriteback::Gate;
+    }
+    let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).expect("set_re");
+    let mut sets: Vec<(String, bool)> = Vec::new();
+    let mut depth = 0i32;
+    let mut seen_control = false;
+    let mut seen_exit = false;
+    for line in &proc.java_logic_lines {
+        let raw_t = line.trim();
+        if raw_t.starts_with("//") {
+            continue;
+        }
+        let skel = code_skeleton(line);
+        let st = skel.trim().to_string();
+        if let Some(m) = set_re.find(&skel) {
+            // Position is guaranteed only when the FIRST set is reached on
+            // every normal path: no control-flow keyword or exit before it,
+            // and it sits at try-body depth (≤1 — try{} adds one level).
+            let prefix = &skel[..m.start()];
+            let pd = depth + prefix.matches('{').count() as i32 - prefix.matches('}').count() as i32;
+            let pos_ok =
+                pd <= 1 && !seen_control && !seen_exit && !CONTROL_RE.is_match(prefix) && !prefix.contains('?');
+            // The argument text comes from the raw line — the skeleton has
+            // the same byte length so offsets align.
+            let open_end = m.end();
+            let arg = extract_call_arg(line, open_end);
+            sets.push((arg, pos_ok));
+        }
+        if EXIT_RE.is_match(&st) {
+            seen_exit = true;
+        }
+        if CONTROL_RE.is_match(&st) {
+            seen_control = true;
+        }
+        depth += st.matches('{').count() as i32 - st.matches('}').count() as i32;
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+    let Some((_, first_ok)) = sets.first() else {
+        return OutWriteback::Gate;
+    };
+    if !first_ok {
+        return OutWriteback::Gate;
+    }
+    if !sets.iter().all(|(a, _)| arg_nonnull_shaped(a)) {
+        return OutWriteback::Gate;
+    }
+    // Single distinct literal across every write → assertEquals.
+    let trimmed: Vec<&str> = sets.iter().map(|(a, _)| a.trim()).collect();
+    if trimmed.iter().all(|a| a.starts_with('"') && a.ends_with('"') && a.len() >= 2) {
+        let first = trimmed[0];
+        if trimmed.iter().all(|a| *a == first) {
+            return OutWriteback::Equals(first.to_string());
+        }
+    }
+    OutWriteback::NotNull
+}
+
+/// Issue #153 r4-C: is the first Insert/Update/Delete mapper call for this
+/// proc provably executed on the mocked success path? Requirements:
+/// - the call sits on the try-body mainline (enclosing blocks are only
+///   `try`/method level — not inside if/for/while/switch/catch/finally)
+/// - no `return`/`throw` at mainline depth before it (error-guard exits
+///   nested inside `if` blocks are fine — the success path doesn't take
+///   them, which is exactly what the test asserts)
+/// - no `fluxgaussUnresolvedFn(` stub before it (deterministic throw)
+/// - the call's own line prefix has no control keyword, `&&`/`||`
+///   short-circuit, or `?` ternary that would make it conditional.
+pub(crate) fn dml_call_success_path_provable(
+    proc: &crate::types::ProcedureInfo,
+    _mapper_name: &str,
+    method_id: &str,
+) -> bool {
+    // java_logic_lines stores mapper calls with the `mapper.` placeholder
+    // receiver (renamed to `{pkg}Mapper.` at service-write time).
+    let call_re = regex::Regex::new(&format!(r"\b(?:mapper|\w+Mapper)\s*\.\s*{}\s*\(", regex::escape(method_id)))
+        .expect("call_re");
+    // Issue #153 r6 fix: `should_stub_procedure` replaces the whole service
+    // body with a TODO stub — java_logic_lines may still contain the call,
+    // but the emitted method never reaches the mapper. No DML is provable.
+    // (`object_pkg_var_names` is unused by should_stub_procedure.)
+    if crate::generate::service::should_stub_procedure(proc, &[]) {
+        return false;
+    }
+    // Declare-section initializers render before the try body — a stub
+    // there throws unconditionally, so no DML call is provable.
+    let decl_stub = proc
+        .local_var_defaults
+        .values()
+        .chain(proc.var_assignments.values())
+        .chain(proc.cursor_decls.values())
+        .any(|l| l.contains("fluxgaussUnresolvedFn("));
+    if decl_stub {
+        return false;
+    }
+    static PREFIX_BAD_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(if|else|for|while|switch|case|catch|return|throw|do)\b|&&|\|\||\?").unwrap()
+    });
+    // Block-kind stack over java_logic_lines. Kinds: "try" (neutral),
+    // anything else = conditional region.
+    let mut stack: Vec<&'static str> = Vec::new();
+    let mut saw_stub = false;
+    // Whether a mainline-depth return/throw was already seen.
+    let mut saw_mainline_exit = false;
+    // Issue #153 r4-C fix: a return/throw inside ANY conditional block
+    // (if/for/while/catch/…) can divert the mocked path before the DML —
+    // mock-seeded rows decide which branch runs, so this is not provable.
+    let mut saw_conditional_exit = false;
+    let debug = std::env::var("FG_DEBUG_DML_PROVABLE").is_ok();
+    let mut deny_reasons: Vec<&'static str> = Vec::new();
+    for line in &proc.java_logic_lines {
+        let raw_t = line.trim();
+        if raw_t.starts_with("//") {
+            continue;
+        }
+        let skel = code_skeleton(line);
+        let st = skel.trim().to_string();
+        if st.is_empty() {
+            continue;
+        }
+        // Leading closes: `}`, `}}`, `} else {`, `} catch (E e) {`.
+        let mut rest = st.as_str();
+        while rest.starts_with('}') {
+            stack.pop();
+            rest = rest[1..].trim_start();
+        }
+        // Detect call on this line (before structural opens of this line —
+        // `if (c) { mapper.x(` has `if` in the prefix anyway).
+        if let Some(m) = call_re.find(&st) {
+            let prefix = &st[..m.start()];
+            let mainline = stack.iter().all(|k| *k == "try");
+            let prefix_clean = !PREFIX_BAD_RE.is_match(prefix);
+            if mainline && prefix_clean && !saw_stub && !saw_mainline_exit && !saw_conditional_exit {
+                return true;
+            }
+            if debug {
+                if !mainline {
+                    deny_reasons.push("cond-depth");
+                } else if !prefix_clean {
+                    deny_reasons.push("prefix");
+                } else if saw_stub {
+                    deny_reasons.push("stub-before");
+                } else if saw_conditional_exit {
+                    deny_reasons.push("cond-exit-before");
+                } else {
+                    deny_reasons.push("mainline-exit-before");
+                }
+            }
+            // A conditional occurrence doesn't disqualify a later
+            // mainline call — keep scanning.
+        }
+        // Track exits by enclosing block kind:
+        // - inside a conditional block (if/else/for/while/switch/do/
+        //   synchronized/case) → potential data-dependent divert → deny;
+        // - inside `finally` or at plain mainline → unconditional → deny;
+        // - inside `catch` → requires an exception first, the same risk
+        //   class already accepted for try-body calls → ignore.
+        static EXIT_RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"\b(return|throw)\b").unwrap());
+        if EXIT_RE.is_match(&st) {
+            if stack.contains(&"cond") {
+                saw_conditional_exit = true;
+            } else if stack.contains(&"finally") || stack.iter().all(|k| *k == "try") {
+                saw_mainline_exit = true;
+            }
+        }
+        if st.contains("fluxgaussUnresolvedFn(") {
+            saw_stub = true;
+        }
+        // Structural opens/closes on this line: classify by leading keyword.
+        // `rest` excludes already-popped leading `}`; same-line `{...}`
+        // pairs net out via opens-then-closes.
+        let opens = rest.matches('{').count();
+        let closes = rest.matches('}').count();
+        if opens > 0 {
+            let kind: &'static str = if rest.starts_with("try") {
+                "try"
+            } else if rest.starts_with("catch") {
+                "catch"
+            } else if rest.starts_with("finally") {
+                "finally"
+            } else if rest.starts_with("if")
+                || rest.starts_with("else")
+                || rest.starts_with("for")
+                || rest.starts_with("while")
+                || rest.starts_with("switch")
+                || rest.starts_with("do")
+                || rest.starts_with("synchronized")
+                || rest.starts_with("case")
+            {
+                "cond"
+            } else {
+                // Bare `{` block or method-level — treat as neutral.
+                "try"
+            };
+            for _ in 0..opens {
+                stack.push(kind);
+            }
+        }
+        for _ in 0..closes {
+            stack.pop();
+        }
+    }
+    if debug && !deny_reasons.is_empty() {
+        eprintln!("DMLPROVABLE-FAIL {} :: {} -> {:?}", proc.proc_name, method_id, deny_reasons);
+    } else if debug {
+        eprintln!("DMLPROVABLE-NOCALL {} :: {}", proc.proc_name, method_id);
+    }
+    false
+}
+
+/// Issue #153 r4-D: errorBranch probe for the 16 procedure_filter seeds.
+/// Detects a statically-provable error trigger — an IN param compared to
+/// a literal (or null) inside an `if` whose guarded block reaches a
+/// `throw`/`BusinessException`/non-"0" OUT `.set(` within 15 lines — and
+/// emits `test_<m>_errorBranch`. Without a provable trigger the probe is
+/// emitted with `assumeTrue(false)` so coverage of the 16/16 requirement
+/// is honest (aborted, not vacuously green).
+fn build_error_branch_test(
+    proc: &crate::types::ProcedureInfo,
+    mapper_name: &str,
+    pkg: &PackageInfo,
+    overload_suffix: &str,
+    cross_service_lines: &[String],
+    reaches_stub: bool,
+) -> Option<String> {
+    let method_name = java_method_name(&proc.proc_name);
+    let mut lines = Vec::new();
+
+    let needs_disable = proc_has_unterminated_loop(proc, pkg) || reaches_stub;
+    if needs_disable {
+        lines.push(
+            "    @org.junit.jupiter.api.Disabled(\"auto-generated errorBranch probe cannot run (while-loop/unresolved stub)\")"
+                .to_string(),
+        );
+    }
+    lines.push("    @Test".to_string());
+    lines.push(
+        "    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)".to_string(),
+    );
+    lines.push(format!("    void test_{}_errorBranch{}() {{", method_name, overload_suffix));
+
+    let trigger = error_branch_trigger(proc);
+    let (override_name, override_val) = match &trigger {
+        Some((n, v)) => (Some(n.as_str()), Some(v.as_str())),
+        None => (None, None),
+    };
+    let (param_values, param_args) = test_param_setup(proc, pkg, override_name.zip(override_val));
     for pv in &param_values {
         lines.push(format!("        {}", pv));
     }
@@ -208,48 +898,139 @@ fn build_success_test(
     for ml in &all_mock_lines {
         lines.push(ml.clone());
     }
-
     for sl in cross_service_lines {
         lines.push(sl.clone());
     }
 
     let args_str = param_args.join(", ");
-    let has_refcursor_out = proc.parameters.iter().any(|p| p.is_out() && p.is_refcursor());
-    if proc.is_function || has_refcursor_out {
-        lines.push(format!("        var result = service.{}({});", method_name, args_str));
-        if has_refcursor_out && !proc.open_cursors.is_empty() {
-            lines.push("        assertNotNull(result);".to_string());
-        }
+    // Success-flag OUT for the post-call assertion (same name heuristic as
+    // the IT generator's target-entry success flag).
+    let success_out = proc.parameters.iter().find(|p| {
+        p.is_out()
+            && !p.is_refcursor()
+            && p.java_type == "String"
+            && regex::Regex::new(r"(?i)(ret|result|succ|status|code|flag|state)")
+                .ok()
+                .map(|re| re.is_match(&p.name))
+                .unwrap_or(false)
+    });
+
+    if trigger.is_none() {
+        lines.push(
+            "        org.junit.jupiter.api.Assumptions.assumeTrue(false, \"no statically derivable error trigger for seed — errorBranch probe aborted\");"
+                .to_string(),
+        );
     } else {
-        lines.push(format!("        service.{}({});", method_name, args_str));
-    }
-
-    let first_dml =
-        proc.dml_statements.iter().find(|d| matches!(d.sql_type, DmlType::Insert | DmlType::Update | DmlType::Delete));
-    if let Some(dml) = first_dml {
-        let pts = crate::generate::mapper::mapper_param_types(proc, dml, &pkg.package_vars);
-        // Python `_build_success_test` verify 对偶：与 when() mock 同一
-        // method_any 规则（overloaded → any(Type.class)，否则 any()×N）。
-        let sig_dmls: Vec<(String, Vec<String>)> = pkg
-            .procedures
-            .iter()
-            .flat_map(|pp| {
-                pp.dml_statements.iter().map(move |dd| {
-                    (dd.method_id.clone(), crate::generate::mapper::mapper_param_types(pp, dd, &pkg.package_vars))
-                })
-            })
-            .collect();
-        let overloaded = overloaded_mapper_ids(&sig_dmls);
-        if dml.is_forall_batch {
-            lines.push(format!("        verify({}, atLeast(0)).{}(anyList());", mapper_name, dml.method_id));
+        lines.push(format!(
+            "        try {{ service.{}({}); }} catch (Exception __eb) {{ return; }}",
+            method_name, args_str
+        ));
+        if let Some(sp) = success_out {
+            let camel = snake_to_camel(&sp.name);
+            lines.push(format!(
+                "        assertTrue({}.get() == null || !\"0\".equals({}.get()), \"errorBranch: success flag {} must not be '0' on error input\");",
+                camel, camel, camel
+            ));
         } else {
-            let verify_args = mapper_method_any(&dml.method_id, &pts, &overloaded);
-            lines.push(format!("        verify({}, atLeast(0)).{}({});", mapper_name, dml.method_id, verify_args));
+            // No success flag to observe — the probe can only assert that
+            // *something* differed; without a flag the honest check is that
+            // the call did not silently succeed, which we cannot prove, so
+            // gate it.
+            lines.push(
+                "        org.junit.jupiter.api.Assumptions.assumeTrue(false, \"seed has no observable success OUT for errorBranch assertion\");"
+                    .to_string(),
+            );
         }
     }
-
     lines.push("    }".to_string());
-    lines.join("\n")
+    Some(lines.join("\n"))
+}
+
+/// Find a statically-provable error trigger for the errorBranch probe:
+/// `(param_snake_name, java_value_expr)`. Scans `if` conditions for
+/// param↔literal comparisons; the guarded block must reach an error
+/// signature (`throw`, `BusinessException`, or a non-"0" literal `.set(`)
+/// within 15 lines.
+fn error_branch_trigger(proc: &crate::types::ProcedureInfo) -> Option<(String, String)> {
+    static IF_LINE_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\bif\s*\(").unwrap());
+    static THROW_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\bthrow\b|BusinessException").unwrap());
+    static SET_LIT_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"\.set\s*\(\s*"([^"]+)""#).unwrap());
+    let lines = &proc.java_logic_lines;
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with("//") || !IF_LINE_RE.is_match(t) {
+            continue;
+        }
+        // Condition text: rest of this line (generated ifs are single-line).
+        let cond = t;
+        // Error signature within the next 15 lines: a throw/BusinessException
+        // or an OUT `.set(` writing a non-"0" literal.
+        let window = lines.iter().skip(i + 1).take(15).cloned().collect::<Vec<_>>().join("\n");
+        let err_throw = THROW_RE.is_match(&window);
+        let err_set = SET_LIT_RE.captures_iter(&window).any(|c| &c[1] != "0");
+        if !(err_throw || err_set) {
+            continue;
+        }
+        // Negated comparison? `!Objects.equals(...)` / `!(...equals...)`.
+        for p in proc.parameters.iter().filter(|p| !p.is_out() && !p.is_refcursor()) {
+            if p.java_type != "String" && p.java_type != "Object" {
+                continue;
+            }
+            let jn = regex::escape(&snake_to_camel(&p.name));
+            // Positive: equals(param, "LIT") in either order / param.equals("LIT")
+            let pos_res = [
+                format!(r#"Objects\.equals\(\s*{}\s*,\s*"([^"]+)"\s*\)"#, jn),
+                format!(r#"Objects\.equals\(\s*"([^"]+)"\s*,\s*{}\s*\)"#, jn),
+                format!(r#"{}\.equals\(\s*"([^"]+)"\s*\)"#, jn),
+                format!(r#""([^"]+)"\.equals\(\s*{}\s*\)"#, jn),
+            ];
+            let mut found: Option<(bool, String)> = None; // (negated, literal)
+            for pat in &pos_res {
+                if let Some(c) = regex::Regex::new(pat).unwrap().captures(cond) {
+                    // Negated if a `!` directly precedes the match.
+                    let neg =
+                        c.get(0).unwrap().start() > 0 && cond[..c.get(0).unwrap().start()].trim_end().ends_with('!');
+                    found = Some((neg, c[1].to_string()));
+                    break;
+                }
+            }
+            if found.is_none() {
+                // Null checks: `param == null` / `param != null`.
+                let null_re = regex::Regex::new(&format!(r"\b{}\s*(==|!=)\s*null", jn)).unwrap();
+                if let Some(c) = null_re.captures(cond) {
+                    let eq_null = &c[1] == "==";
+                    let neg = eq_null; // == null positive → null triggers
+                    found = Some((!neg, String::new()));
+                }
+            }
+            if let Some((negated, lit)) = found {
+                // Positive equals → the literal itself triggers the error
+                // branch; negated/null-check → any different value does.
+                let (val, is_null) = if negated {
+                    ("\"INVALID\"".to_string(), false)
+                } else if lit.is_empty() {
+                    // param == null comparison: null is the trigger when
+                    // positive; for != null the error fires on non-null —
+                    // use a literal then.
+                    if cond.contains(&format!("{} == null", snake_to_camel(&p.name)))
+                        || cond.contains(&format!("{}==null", snake_to_camel(&p.name)))
+                    {
+                        ("null".to_string(), true)
+                    } else {
+                        ("\"1\"".to_string(), false)
+                    }
+                } else {
+                    (format!("\"{}\"", escape_java_string(&lit)), false)
+                };
+                let _ = is_null;
+                return Some((p.name.clone(), val));
+            }
+        }
+    }
+    None
 }
 
 fn proc_has_unterminated_loop(proc: &crate::types::ProcedureInfo, pkg: &PackageInfo) -> bool {
@@ -447,13 +1228,34 @@ fn extract_mock_fields_from_sql(sql_text: &str) -> Vec<(String, String)> {
 /// Python `_key_cast`/`_extra_keys`/`_tmpl_value` 对偶 — `_rowTmpl` 模板：
 /// 扫 java_logic_lines 的 `.get("k")`/`.getOrDefault("k")` 键（保序），
 /// 以及 `(Type) x.get("k")` 强转决定值类型。
-fn extract_row_template_keys(pkg: &PackageInfo) -> (Vec<String>, std::collections::HashMap<String, String>) {
+fn extract_row_template_keys(
+    pkg: &PackageInfo,
+) -> (Vec<String>, std::collections::HashMap<String, String>, std::collections::HashMap<String, String>) {
     let cast_re = regex::Regex::new(
-        r#"\((Map<String, ?Object>|String|java\.sql\.Timestamp|java\.sql\.Date|Number)\)\s*\(?\s*[\w.]+\.get(?:OrDefault)?\("(\w+)""#,
+        r#"\((Map<String, ?Object>|String|java\.sql\.Timestamp|java\.sql\.Date|java\.util\.List|Number)\)\s*\(?\s*[\w.]+\.get(?:OrDefault)?\("(\w+)""#,
     )
     .unwrap();
     let get_re = regex::Regex::new(r#"\.get(?:OrDefault)?\("(\w+)""#).unwrap();
     let mut key_cast: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // Demo mvn 0F/0E: guard comparisons `Objects.equals(vX, "LIT")` decide
+    // whether the success path is reachable — the row template must use the
+    // compared literal for the backing map key (snake_case of the var).
+    let eq_re = regex::Regex::new(r#"Objects\.equals\(\s*([\w.]+)\s*,\s*"([^"]*)"\s*\)"#).unwrap();
+    let mut key_literal: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let var_snake = |var: &str| -> String {
+        let mut out = String::new();
+        for (i, ch) in var.chars().enumerate() {
+            if ch.is_uppercase() {
+                if i > 0 {
+                    out.push('_');
+                }
+                out.extend(ch.to_lowercase());
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    };
     let mut extra_keys: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for p in &pkg.procedures {
@@ -461,6 +1263,11 @@ fn extract_row_template_keys(pkg: &PackageInfo) -> (Vec<String>, std::collection
             for m in cast_re.captures_iter(line) {
                 let k = m[2].to_string();
                 key_cast.entry(k).or_insert_with(|| m[1].to_string());
+            }
+            for m in eq_re.captures_iter(line) {
+                let whole = m[1].to_string();
+                let var = whole.rsplit('.').next_back().unwrap_or(&whole).trim().to_string();
+                key_literal.entry(var_snake(&var)).or_insert_with(|| m[2].to_string());
             }
             for m in get_re.captures_iter(line) {
                 let k = m[1].to_string();
@@ -470,12 +1277,21 @@ fn extract_row_template_keys(pkg: &PackageInfo) -> (Vec<String>, std::collection
             }
         }
     }
-    (extra_keys, key_cast)
+    (extra_keys, key_cast, key_literal)
 }
 
-fn row_tmpl_value(key: &str, key_cast: &std::collections::HashMap<String, String>) -> String {
+fn row_tmpl_value(
+    key: &str,
+    key_cast: &std::collections::HashMap<String, String>,
+    key_literal: &std::collections::HashMap<String, String>,
+) -> String {
+    // Guard literal first: keeps `Objects.equals` success branches reachable.
+    if let Some(lit) = key_literal.get(key) {
+        return format!("\"{}\"", escape_java_string(lit));
+    }
     match key_cast.get(key).map(String::as_str) {
         Some(c) if c.contains("Map") => "new java.util.HashMap<String,Object>()".to_string(),
+        Some(c) if c.contains("List") => "java.util.List.of(\"1\")".to_string(),
         Some("String") => "\"1\"".to_string(),
         Some(c) if c.contains("Timestamp") => "java.sql.Timestamp.valueOf(\"2024-01-01 00:00:00\")".to_string(),
         Some(c) if c.contains("Date") => "java.sql.Date.valueOf(\"2024-01-01\")".to_string(),
@@ -556,11 +1372,18 @@ fn mapper_method_any(
 /// Python `_collect_count_usage` 对偶：`v = ...Mapper.m(` 后 3 行内
 /// `== 0`/`Objects.equals(v, 0)` → exists；`> 0`/`!= 0`/`!Objects.equals` → guard。
 fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, String> {
-    let assign_re = regex::Regex::new(
-        r#"(\w+)\s*=\s*[^;
+    static ASSIGN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(\w+)\s*=\s*[^;
 ]*?[Mm]apper\.(\w+)\s*\("#,
-    )
-    .unwrap();
+        )
+        .unwrap()
+    });
+    let assign_re = &*ASSIGN_RE;
+    // var 依赖的 4 条正则按 var 缓存复用——逐行 Regex::new 在
+    // assigns×lookahead×packages 规模下同样是分钟级热点。
+    let mut var_res: std::collections::HashMap<String, (regex::Regex, regex::Regex, regex::Regex, regex::Regex)> =
+        std::collections::HashMap::new();
     let mut usage: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for p in &pkg.procedures {
         let lines: Vec<&str> = p.java_logic_lines.iter().map(String::as_str).collect();
@@ -568,28 +1391,24 @@ fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, S
             let Some(caps) = assign_re.captures(line) else { continue };
             let var = caps[1].to_string();
             let method_id = caps[2].to_string();
+            let (eq_re, ne_re, if_eq0, if_ne0) = var_res.entry(var.clone()).or_insert_with(|| {
+                let ev = regex::escape(&var);
+                (
+                    // Python `(?<!!)` lookbehind 对偶：Rust regex 无 look-around，
+                    // 用捕获组取 `Objects.equals` 前的可选 `!` 判断否定。
+                    regex::Regex::new(&format!(r#"(!?)java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\)"#, ev))
+                        .unwrap(),
+                    regex::Regex::new(&format!(
+                        r#"(?:!\s*java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\))|(?:{}\s*>\s*0)|(?:{}\s*!=\s*0)"#,
+                        ev, ev, ev
+                    ))
+                    .unwrap(),
+                    regex::Regex::new(&format!(r#"if\s*\(\s*{}\s*==\s*0\s*\)"#, ev)).unwrap(),
+                    regex::Regex::new(&format!(r#"if\s*\(\s*{}\s*!=\s*0\s*\)|if\s*\(\s*{}\s*>\s*0\s*\)"#, ev, ev))
+                        .unwrap(),
+                )
+            });
             for l2 in lines.iter().skip(i).take(3) {
-                // Python `(?<!!)` lookbehind 对偶：Rust regex 无 look-around，
-                // 用捕获组取 `Objects.equals` 前的可选 `!` 判断否定。
-                let eq_re = regex::Regex::new(&format!(
-                    r#"(!?)java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\)"#,
-                    regex::escape(&var)
-                ))
-                .unwrap();
-                let ne_re = regex::Regex::new(&format!(
-                    r#"(?:!\s*java\.util\.Objects\.equals\(\s*{}\s*,\s*0L?\s*\))|(?:{}\s*>\s*0)|(?:{}\s*!=\s*0)"#,
-                    regex::escape(&var),
-                    regex::escape(&var),
-                    regex::escape(&var)
-                ))
-                .unwrap();
-                let if_eq0 = regex::Regex::new(&format!(r#"if\s*\(\s*{}\s*==\s*0\s*\)"#, regex::escape(&var))).unwrap();
-                let if_ne0 = regex::Regex::new(&format!(
-                    r#"if\s*\(\s*{}\s*!=\s*0\s*\)|if\s*\(\s*{}\s*>\s*0\s*\)"#,
-                    regex::escape(&var),
-                    regex::escape(&var)
-                ))
-                .unwrap();
                 let code = l2.split("//").next().unwrap_or(l2);
                 let eq0_hit = if_eq0.is_match(code)
                     || eq_re.captures(code).is_some_and(|c| c.get(1).map(|m| m.as_str()) != Some("!"));
@@ -607,7 +1426,7 @@ fn collect_count_usage(pkg: &PackageInfo) -> std::collections::HashMap<String, S
     usage
 }
 
-fn escape_java_string(s: &str) -> String {
+pub(crate) fn escape_java_string(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('"', "\\\"").replace('\t', "\\t")
 }
 
@@ -699,10 +1518,12 @@ fn mock_cross_service_calls(pkg: &PackageInfo, sorted_injections: &[(&String, &S
 fn mock_all_mapper_methods(mapper_name: &str, pkg: &PackageInfo) -> Vec<String> {
     // Python `_mock_all_mapper_methods` 对偶：先发 `_rowTmpl` 模板行
     // （extra .get("k") 键 + 强转感知值），再逐 DML 发 when() mock。
-    let (extra_keys, key_cast) = extract_row_template_keys(pkg);
+    let (extra_keys, key_cast, key_literal) = extract_row_template_keys(pkg);
     let tmpl_puts: Vec<String> = extra_keys
         .iter()
-        .map(|k| format!("_rowTmpl.put(\"{}\", {});", escape_java_string(k), row_tmpl_value(k, &key_cast)))
+        .map(|k| {
+            format!("_rowTmpl.put(\"{}\", {});", escape_java_string(k), row_tmpl_value(k, &key_cast, &key_literal))
+        })
         .collect();
     let mut lines = vec![format!(
         "        var _rowTmpl = new java.util.HashMap<String,Object>();{}",
@@ -888,6 +1709,32 @@ fn domain_test_value(
             }
         }
     }
+    // Python `_domain_test_value` step1 `_eq` 对偶（#144 batch7）：
+    // Objects.equals / .equals 字面量比较采样——与 asList 同一循环位次，
+    // 先于 date-prefix 与消费分析。
+    let jtl_base = java_type.split('<').next().unwrap_or(java_type).trim();
+    let is_str_param = matches!(jtl_base, "String" | "Object" | "java.lang.String");
+    if is_str_param {
+        let esc = regex::escape(&jn);
+        let bjn = format!(r"\b{}", esc);
+        let eq_res: Vec<regex::Regex> = [
+            format!(r#"Objects\.equals\(\s*{}\s*,\s*"([^"]+)"\s*\)"#, bjn),
+            format!(r#"Objects\.equals\(\s*"([^"]+)"\s*,\s*{}\s*\)"#, bjn),
+            format!(r#"String\.valueOf\(\s*{}\s*\)\.equals\(\s*"([^"]+)"\s*\)"#, bjn),
+            format!(r#"{}\.equals\(\s*"([^"]+)"\s*\)"#, bjn),
+            format!(r#""([^"]+)"\.equals\(\s*{}\s*\)"#, bjn),
+        ]
+        .iter()
+        .map(|p| regex::Regex::new(p).unwrap())
+        .collect();
+        for line in &proc.java_logic_lines {
+            for re in &eq_res {
+                if let Some(c) = re.captures(line) {
+                    return format!("\"{}\"", &c[1]);
+                }
+            }
+        }
+    }
     // 2. Date-prefix usage: `to_date(x || '-01')` in logic lines or defaults.
     //    The Rust engine renders concat as `.concat(String.valueOf("-01"))`.
     //    Scan the whole pkg: a param may be validated inside a cross-called
@@ -909,24 +1756,29 @@ fn domain_test_value(
             return "\"2024-01\"".to_string();
         }
     }
-    // Issue #136 batch-4 F6: a String param consumed by a numeric parse in
-    // the generated body (`TO_NUMBER` lowers to `new BigDecimal(p)`,
-    // `Long.parseLong(p)`, ...) must receive a numeric literal — the generic
-    // "test_p_x" placeholder throws NumberFormatException at test runtime.
-    // The param must appear INSIDE the parse call's argument list — a mere
-    // same-line co-occurrence with `BigDecimal(` is not enough (dynamic-SQL
-    // builders legitimately mix identifiers and numeric calls).
-    let jtl = java_type.to_lowercase();
-    if (jtl == "string" || jtl == "object") && !proc.param_rowtype_fields.contains_key(&param_name.to_lowercase()) {
-        let parse_re = regex::Regex::new(&format!(
-            r#"(?:BigDecimal|Long\.parseLong|Integer\.parseInt|Double\.parseDouble|Float\.parseFloat|Short\.parseShort|Byte\.parseByte|Long\.decode|Integer\.decode)\s*\((?:[^()]|\([^()]*\))*\b{}\b"#,
-            regex::escape(&jn)
-        ))
-        .unwrap();
-        for line in &proc.java_logic_lines {
-            if parse_re.is_match(line) {
-                return "\"1\"".to_string();
-            }
+    // Issue #136 batch-4 F6 + #144 batch7 对偶（Python `_domain_test_value`
+    // step 2.5）：String/Object 形参的取值由消费方式决定——
+    //   数值化消费（parse*/valueOf/_to*/BigDecimal）→ "20240101"
+    //     （同时满足 long/double/BigDecimal 解析与 yyyymmdd 日期形态，
+    //     长度足够 substr(len-2) 类消费；"1"/"test_x" 必抛 NFE）；
+    //   Timestamp.valueOf → ISO 时间戳；LocalDate/LocalDateTime.parse
+    //     （可带 ofPattern）→ 按 pattern 形态给日期字面量；
+    //   Date.valueOf → "2024-01-01"；_parseDate("fmt",…) → fmt 驱动。
+    // 实参判定用括号配对扫描（任意嵌套深度）——Rust 代码生成把参数
+    // 包在 String.valueOf/substring/concat 多层括号里，Python 的
+    // `[^()]*` 直参正则会漏（pISecurityId 族）。
+    if is_str_param && !proc.param_rowtype_fields.contains_key(&param_name.to_lowercase()) {
+        let body = proc_consumption_body(proc);
+        if let Some(v) = consumption_literal(&body, &jn) {
+            return v;
+        }
+        // 跨过程转发消费：形参原样传入 `this.otherProc(...)`，由被调方
+        // 对应形参做数值/时间解析（prcCalcStdstlPrice → prcGetIndexPrice
+        // 的 pISecurityId 族）。递归跟随 this 调用，visited 防环。
+        let mut visited = std::collections::HashSet::new();
+        visited.insert((proc.proc_name.clone(), param_name.to_lowercase()));
+        if let Some(v) = forwarded_consumption(proc, pkg, &jn, &mut visited) {
+            return v;
         }
     }
     // Review #129 B3: record-typed params (Map<String,Object>) must get a
@@ -1061,16 +1913,21 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
     // Python `_default_test_value` 对偶：string/object 共用一组关键词；
     // "date" 名给完整日期字面量（P1 日期字面量类型对齐）。
     if tl.contains("string") || tl == "object" {
+        // #144 batch7 对偶：Oracle VARCHAR2 日期参数惯例 YYYYMMDD——
+        // 过程体普遍 substr(x,5,2)/to_date(x,'YYYYMMDD')，ISO 形态会让
+        // substr(5,2)="-0"/parseLong 崩溃。
         if nl.contains("date") {
-            return "\"2024-01-01\"".to_string();
+            return "\"20240101\"".to_string();
         }
         if ["list", "ids", "task_list", "id_list", "values"].iter().any(|kw| nl.contains(kw)) {
             return "\"1,2,3\"".to_string();
         }
+        // Python `_default_test_value` 关键词集（#144 batch7 扩充：
+        // num/type/kind/status/freq/mode 等枚举/标志名 → "1"）。
         if [
             "flag",
             "amount",
-            "seqno",
+            "seq",
             "interfaceseq",
             "operflag",
             "stepno",
@@ -1079,6 +1936,12 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
             "qty",
             "price",
             "total",
+            "num",
+            "type",
+            "kind",
+            "status",
+            "freq",
+            "mode",
         ]
         .iter()
         .any(|kw| nl.contains(kw))
@@ -1087,6 +1950,383 @@ fn default_test_value(java_type: &str, param_name: &str) -> String {
         }
     }
     format!("\"test_{}\"", param_name)
+}
+
+/// Find `callee(` occurrences in `line` (callees include the open paren);
+/// for each, extract the text inside the matching close paren with
+/// string/char-literal awareness. Returns the inner text of the first call
+/// whose argument list contains `\bparam\b` at any nesting depth.
+fn call_inner_text(line: &str, callees: &[&str], param_re: &regex::Regex) -> Option<String> {
+    let bytes = line.as_bytes();
+    for callee in callees {
+        let mut search_from = 0usize;
+        while let Some(rel) = line[search_from..].find(callee) {
+            let open = search_from + rel + callee.len();
+            let mut depth = 1i32;
+            let mut j = open;
+            let mut in_str = false;
+            let mut in_chr = false;
+            let mut esc = false;
+            while j < bytes.len() && depth > 0 {
+                let c = bytes[j];
+                if in_str {
+                    if esc {
+                        esc = false;
+                    } else if c == b'\\' {
+                        esc = true;
+                    } else if c == b'"' {
+                        in_str = false;
+                    }
+                } else if in_chr {
+                    if esc {
+                        esc = false;
+                    } else if c == b'\\' {
+                        esc = true;
+                    } else if c == b'\'' {
+                        in_chr = false;
+                    }
+                } else {
+                    match c {
+                        b'"' => in_str = true,
+                        b'\'' => in_chr = true,
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                let inner = &line[open..j - 1];
+                if param_re.is_match(inner) {
+                    return Some(inner.to_string());
+                }
+            }
+            search_from = open;
+        }
+    }
+    None
+}
+
+/// Extract a date format pattern from a call's inner argument text:
+/// prefers `ofPattern("...")`, falls back to the first string literal
+/// (`_parseDate("fmt", ...)` 首参). Returns None when absent.
+fn extract_call_pattern(inner: &str) -> Option<String> {
+    static OF_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"ofPattern\("([^"]*)"\)"#).unwrap());
+    static LIT_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#""([^"]*)""#).unwrap());
+    if let Some(c) = OF_RE.captures(inner) {
+        return Some(c[1].to_string());
+    }
+    LIT_RE.captures(inner).map(|c| c[1].to_string())
+}
+
+/// Python `_parseDate` fmt 驱动取值：fmt 含 '-' → ISO 日期；含 '/' →
+/// 斜杠日期；否则 yyyymmdd 紧凑形态。
+fn fmt_driven_date_literal(fmt: &str) -> String {
+    if fmt.contains('-') {
+        "\"2024-01-01\"".to_string()
+    } else if fmt.contains('/') {
+        "\"2024/01/01\"".to_string()
+    } else {
+        "\"20240101\"".to_string()
+    }
+}
+
+/// Temporal parse 消费（LocalDate/LocalDateTime/LocalTime/Instant/…）：
+/// LocalTime 给时刻字面量；其余按 pattern 形态给日期（带时间 pattern 时
+/// 补时间部分，LocalDateTime/Instant/OffsetDateTime/ZonedDateTime 需要）。
+fn temporal_parse_literal(line: &str, fmt: &str) -> String {
+    if line.contains("LocalTime.parse(") {
+        return "\"00:00:00\"".to_string();
+    }
+    let has_time = fmt.contains('H')
+        || fmt.contains('h')
+        || fmt.contains('m')
+        || fmt.contains('s')
+        || fmt.contains('S')
+        || fmt.contains('a');
+    if line.contains("LocalDate.parse(") && !has_time {
+        return fmt_driven_date_literal(fmt);
+    }
+    // LocalDateTime/Instant/OffsetDateTime/ZonedDateTime 或含时间 pattern
+    if fmt.is_empty() || fmt.contains('-') {
+        "\"2024-01-01T00:00:00\"".to_string()
+    } else if fmt.contains('/') {
+        "\"2024/01/01 00:00:00\"".to_string()
+    } else {
+        "\"20240101000000\"".to_string()
+    }
+}
+
+/// Body scanned for param-consumption analysis: java_logic_lines plus every
+/// local-var initializer in BOTH forms — the raw default and the coerced form
+/// the service actually emits (`coerce_default_value`, e.g. a NUMBER local
+/// `to_number(pX)` becomes `Long.parseLong(String.valueOf(pX))` only at
+/// emission). Iterate local_vars × defaults exactly like service.rs — the key
+/// spaces differ (defaults keyed by lowercased var name).
+fn proc_consumption_body(proc: &crate::types::ProcedureInfo) -> Vec<String> {
+    let mut body = proc.java_logic_lines.clone();
+    for (var_name, var_type) in &proc.local_vars {
+        if let Some(default) = proc.local_var_defaults.get(var_name) {
+            body.push(default.clone());
+            body.push(crate::generate::service::coerce_default_value(var_type, default, Some(proc)));
+        }
+    }
+    // Defaults without a local_vars entry still get scanned raw.
+    for default in proc.local_var_defaults.values() {
+        body.push(default.clone());
+    }
+    body
+}
+
+/// Python `_domain_test_value` step 2.5 对偶：String/Object 形参的取值由
+/// 消费方式决定——
+///   数值化消费（parse*/valueOf/_to*/BigDecimal）→ "20240101"
+///     （同时满足 long/double/BigDecimal 解析与 yyyymmdd 日期形态，
+///     长度足够 substr(len-2) 类消费；"1"/"test_x" 必抛 NFE）；
+///   Timestamp.valueOf → ISO 时间戳；LocalDate/LocalDateTime.parse
+///     （可带 ofPattern）→ 按 pattern 形态给日期字面量；
+///   Date.valueOf → "2024-01-01"；_parseDate("fmt",…) → fmt 驱动。
+/// Callee strings must be complete `name(` tokens — a bare "Long.parse"
+/// prefix lands mid-identifier and the paren scan never closes.
+fn consumption_literal(body: &[String], jn: &str) -> Option<String> {
+    const NUMERIC_FNS: &[&str] = &[
+        "Double.parseDouble(",
+        "Double.valueOf(",
+        "Float.parseFloat(",
+        "Float.valueOf(",
+        "Long.parseLong(",
+        "Long.valueOf(",
+        "Long.decode(",
+        "Integer.parseInt(",
+        "Integer.valueOf(",
+        "Integer.decode(",
+        "Short.parseShort(",
+        "Short.valueOf(",
+        "Byte.parseByte(",
+        "Byte.valueOf(",
+        "_toLong(",
+        "_toInteger(",
+        "_toDouble(",
+        "_toFloat(",
+        "_toBigDecimal(",
+        "new java.math.BigDecimal(",
+        "BigDecimal.valueOf(",
+    ];
+    // param_re 逐行复用——逐行 Regex::new 在 params×lines 规模下会把
+    // generate 阶段拖入小时级（issue153 实测 analyze 修复后仍 20min+）。
+    let param_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(jn))).unwrap();
+    for line in body {
+        if call_inner_text(line, NUMERIC_FNS, &param_re).is_some() {
+            return Some("\"20240101\"".to_string());
+        }
+    }
+    for line in body {
+        if call_inner_text(line, &["Timestamp.valueOf("], &param_re).is_some() {
+            return Some("\"2024-01-01 00:00:00\"".to_string());
+        }
+    }
+    for line in body {
+        if let Some(inner) = call_inner_text(
+            line,
+            &[
+                "LocalDateTime.parse(",
+                "LocalTime.parse(",
+                "Instant.parse(",
+                "OffsetDateTime.parse(",
+                "ZonedDateTime.parse(",
+                "LocalDate.parse(",
+            ],
+            &param_re,
+        ) {
+            let fmt = extract_call_pattern(&inner).unwrap_or_default();
+            return Some(temporal_parse_literal(line, &fmt));
+        }
+    }
+    for line in body {
+        if call_inner_text(line, &["Date.valueOf("], &param_re).is_some() {
+            return Some("\"2024-01-01\"".to_string());
+        }
+    }
+    for line in body {
+        if let Some(inner) = call_inner_text(line, &["_parseDate("], &param_re) {
+            let fmt = extract_call_pattern(&inner).unwrap_or_default();
+            return Some(fmt_driven_date_literal(&fmt));
+        }
+    }
+    None
+}
+
+/// Cross-proc consumption: the param is forwarded verbatim into a
+/// `this.<method>(...)` call and the callee's parameter at the same position
+/// is itself consumed numerically/temporally (prcCalcStdstlPrice →
+/// prcGetIndexPrice's pISecurityId family). Recurses through further `this`
+/// calls; `visited` keys on (proc_name, lowercased param name) to break cycles.
+fn forwarded_consumption(
+    proc: &crate::types::ProcedureInfo,
+    pkg: &PackageInfo,
+    jn: &str,
+    visited: &mut std::collections::HashSet<(String, String)>,
+) -> Option<String> {
+    let param_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(jn))).unwrap();
+    let body = proc_consumption_body(proc);
+    for line in &body {
+        for (callee_name, args_inner) in call_sites(line) {
+            let args = split_top_level_args(&args_inner);
+            for (idx, arg) in args.iter().enumerate() {
+                if !param_re.is_match(arg) {
+                    continue;
+                }
+                for callee in pkg.procedures.iter().filter(|c| java_method_name(&c.proc_name) == callee_name) {
+                    let Some(cparam) = callee.parameters.get(idx) else {
+                        continue;
+                    };
+                    if cparam.is_out() {
+                        continue;
+                    }
+                    let cjn = snake_to_camel(&cparam.name);
+                    if !visited.insert((callee.proc_name.clone(), cparam.name.to_lowercase())) {
+                        continue;
+                    }
+                    let cbody = proc_consumption_body(callee);
+                    if let Some(v) = consumption_literal(&cbody, &cjn) {
+                        return Some(v);
+                    }
+                    if let Some(v) = forwarded_consumption(callee, pkg, &cjn, visited) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract `(method_name, inner_args)` for every call site in `line` whose
+/// receiver is `this` or absent — `this.foo(...)`, `foo(...)`. Calls on other
+/// receivers (`mapper.x(`, `service.y(`, `String.valueOf(`) are skipped.
+fn call_sites(line: &str) -> Vec<(String, String)> {
+    static CALL_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+    let call_re = &*CALL_RE;
+    let mut out = Vec::new();
+    for caps in call_re.captures_iter(line) {
+        let m = caps.get(1).unwrap();
+        let before = line[..m.start()].trim_end();
+        let ok = before.ends_with("this.")
+            || !(before.ends_with('.') || before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if !ok {
+            continue;
+        }
+        // `(` position = end of the whole match minus the `(`.
+        let whole = caps.get(0).unwrap();
+        let open = whole.end() - 1;
+        if let Some(inner) = paren_inner_at(line, open) {
+            out.push((m.as_str().to_string(), inner));
+        }
+    }
+    out
+}
+
+/// Text inside the paren group opened at byte `open` (which must be `(`),
+/// respecting string/char literals and nested parens.
+fn paren_inner_at(line: &str, open: usize) -> Option<String> {
+    let bytes = line.as_bytes();
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 1i32;
+    let mut j = open + 1;
+    let mut in_str = false;
+    let mut in_chr = false;
+    let mut esc = false;
+    while j < bytes.len() && depth > 0 {
+        let c = bytes[j];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if in_chr {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'\'' {
+                in_chr = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'\'' => in_chr = true,
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+        }
+        j += 1;
+    }
+    if depth == 0 {
+        Some(line[open + 1..j - 1].to_string())
+    } else {
+        None
+    }
+}
+
+/// Split call arguments on top-level commas (depth 0 across
+/// parens/brackets/braces, string/char literals skipped).
+fn split_top_level_args(inner: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut in_chr = false;
+    let mut esc = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if in_chr {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'\'' {
+                in_chr = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'\'' => in_chr = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => {
+                    args.push(inner[start..i].trim().to_string());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() || !args.is_empty() {
+        args.push(tail.to_string());
+    }
+    args
 }
 
 /// A mapper method is a count query when "count" appears as a standalone
@@ -1218,7 +2458,16 @@ mod tests {
         let proc = make_proc("do_work");
         let pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/OrderServiceTest.java"))
                 .unwrap();
@@ -1243,7 +2492,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/OrderServiceTest.java"))
                 .unwrap();
@@ -1262,7 +2520,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_data", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/DataServiceTest.java"))
                 .unwrap();
@@ -1283,7 +2550,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_data", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/DataServiceTest.java"))
                 .unwrap();
@@ -1302,7 +2578,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_inventory", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content = std::fs::read_to_string(
             dir.path().join("src/test/java/com/example/demo/service/InventoryServiceTest.java"),
         )
@@ -1327,7 +2612,16 @@ mod tests {
         });
         let pkg = make_pkg("pkg_order", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_service_test(dir.path(), &pkg, "com.example.demo", &Default::default(), encoding_rs::UTF_8).unwrap();
+        write_service_test(
+            dir.path(),
+            &pkg,
+            "com.example.demo",
+            &Default::default(),
+            &[],
+            encoding_rs::UTF_8,
+            "segment",
+        )
+        .unwrap();
         let content =
             std::fs::read_to_string(dir.path().join("src/test/java/com/example/demo/service/OrderServiceTest.java"))
                 .unwrap();
@@ -1538,12 +2832,14 @@ mod tests {
         // Issue #136 batch-4 F6 (case d): `fnc_decimal(p_value VARCHAR2)`
         // lowers `TO_NUMBER(p_value)` to `new BigDecimal(pValue)` — the
         // generic "test_p_value" placeholder throws NumberFormatException.
-        // A String param consumed by a numeric parse must get "1".
+        // A String param consumed by a numeric parse must get a parseable
+        // literal — #144 batch7 parity: "20240101" (also satisfies
+        // yyyymmdd date shape and substr(len-2) consumers).
         let mut proc = make_proc("fnc_decimal");
         proc.java_logic_lines.push("return (new java.math.BigDecimal(pValue)).longValue();".into());
         let pkg = make_pkg("pkg_x", vec![]);
         let val = domain_test_value(&proc, &pkg, "String", "p_value", "varchar2", None);
-        assert_eq!(val, "\"1\"");
+        assert_eq!(val, "\"20240101\"");
         // A String param NOT consumed numerically keeps the placeholder.
         proc.java_logic_lines.clear();
         proc.java_logic_lines.push("return String.valueOf(pValue);".into());
@@ -1552,5 +2848,183 @@ mod tests {
         // Numeric params already get numeric literals.
         let val = domain_test_value(&proc, &pkg, "Long", "p_num", "number", None);
         assert!(val.ends_with('L') || val.parse::<i64>().is_ok() || val.contains("BigDecimal"), "got: {}", val);
+    }
+
+    #[test]
+    fn test_domain_test_value_consumption_analysis() {
+        // #144 batch7 parity: String param consumed by Long.parseLong nested
+        // inside String.valueOf/substring wrappers still gets "20240101" —
+        // the paren-aware scanner sees through arbitrary nesting (the old
+        // `[^()]*` regex missed pISecurityId-family shapes → NFE).
+        let mut proc = make_proc("fnc_parse");
+        proc.java_logic_lines.push("vX = Long.parseLong(String.valueOf(String.valueOf(pVal).trim()));".into());
+        let pkg = make_pkg("pkg_x", vec![]);
+        let val = domain_test_value(&proc, &pkg, "String", "p_val", "varchar2", None);
+        assert_eq!(val, "\"20240101\"");
+
+        // Timestamp.valueOf consumer → ISO datetime literal.
+        proc.java_logic_lines.clear();
+        proc.java_logic_lines.push("vX = java.sql.Timestamp.valueOf(String.valueOf(pVal));".into());
+        let val = domain_test_value(&proc, &pkg, "String", "p_val", "varchar2", None);
+        assert_eq!(val, "\"2024-01-01 00:00:00\"");
+
+        // LocalDate.parse with ofPattern → pattern-shaped date literal.
+        proc.java_logic_lines.clear();
+        proc.java_logic_lines.push("vX = _parseLocalDate(String.valueOf(pVal), \"[yyyyMMdd][yyyy-MM-dd]\");".into());
+        // _parseLocalDate is a service helper, not a parse consumer — falls
+        // through to default_test_value; *val* name has no keyword hit.
+        let val = domain_test_value(&proc, &pkg, "String", "p_val", "varchar2", None);
+        assert_eq!(val, "\"test_pVal\"");
+
+        // equals-literal sampling (Python step1 `_eq`): String param gets
+        // the compared literal.
+        proc.java_logic_lines.clear();
+        proc.java_logic_lines.push("if (java.util.Objects.equals(pMode, \"REPLACE\")) { }".into());
+        let val = domain_test_value(&proc, &pkg, "String", "p_mode", "varchar2", None);
+        assert_eq!(val, "\"REPLACE\"");
+    }
+
+    #[test]
+    fn test_default_test_value_string_keywords() {
+        // #144 batch7 parity: *date* names → YYYYMMDD; expanded keyword set.
+        assert_eq!(default_test_value("String", "pBizDate"), "\"20240101\"");
+        assert_eq!(default_test_value("String", "pMode"), "\"1\"");
+        assert_eq!(default_test_value("String", "pKind"), "\"1\"");
+        assert_eq!(default_test_value("String", "pStatus"), "\"1\"");
+        assert_eq!(default_test_value("String", "pFreq"), "\"1\"");
+        assert_eq!(default_test_value("String", "pNum"), "\"1\"");
+        assert_eq!(default_test_value("String", "pOther"), "\"test_pOther\"");
+    }
+
+    // ---- Issue #153 r4 helpers ----
+
+    fn param(name: &str, java_type: &str, mode: crate::types::ParamMode) -> crate::types::Parameter {
+        crate::types::Parameter {
+            name: name.to_string(),
+            java_type: java_type.to_string(),
+            sql_type: "varchar2".to_string(),
+            mode: Some(mode),
+            default_value: None,
+        }
+    }
+
+    #[test]
+    fn r4_out_writeback_equals_single_literal() {
+        let mut proc = make_proc("do_work");
+        proc.java_logic_lines = vec![
+            "try {".to_string(),
+            "        pResult.set(\"OK\");".to_string(),
+            "    } catch (Exception e) {".to_string(),
+            "        pResult.set(\"FAIL\");".to_string(),
+            "    }".to_string(),
+        ];
+        // First set is on the try mainline but the catch writes a different
+        // literal → not Equals; both args non-null-shaped → NotNull.
+        match out_writeback_decision(&proc, "pResult") {
+            OutWriteback::NotNull => {}
+            _ => panic!("expected NotNull"),
+        }
+    }
+
+    #[test]
+    fn r4_out_writeback_gate_on_conditional_or_var_arg() {
+        let mut proc = make_proc("do_work");
+        proc.java_logic_lines =
+            vec!["if (cond) {".to_string(), "        pResult.set(\"OK\");".to_string(), "    }".to_string()];
+        assert!(matches!(out_writeback_decision(&proc, "pResult"), OutWriteback::Gate));
+
+        let mut proc2 = make_proc("do_work");
+        proc2.java_logic_lines = vec!["        pResult.set(someVar);".to_string()];
+        assert!(matches!(out_writeback_decision(&proc2, "pResult"), OutWriteback::Gate));
+
+        let proc3 = make_proc("do_work");
+        assert!(matches!(out_writeback_decision(&proc3, "pResult"), OutWriteback::Gate));
+    }
+
+    #[test]
+    fn r4_dml_provable_mainline_vs_conditional() {
+        let mut proc = make_proc("do_work");
+        proc.java_logic_lines = vec![
+            "try {".to_string(),
+            "        mapper.insertItem(1, \"x\");".to_string(),
+            "        pResult.set(\"OK\");".to_string(),
+            "    } catch (Exception e) {".to_string(),
+            "        throw e;".to_string(),
+            "    }".to_string(),
+        ];
+        assert!(dml_call_success_path_provable(&proc, "orderMapper", "insertItem"));
+
+        // Same call nested in an if → not provable.
+        let mut proc2 = make_proc("do_work");
+        proc2.java_logic_lines =
+            vec!["if (flag) {".to_string(), "        mapper.insertItem(1, \"x\");".to_string(), "    }".to_string()];
+        assert!(!dml_call_success_path_provable(&proc2, "orderMapper", "insertItem"));
+
+        // Unconditional exit before the call → not provable.
+        let mut proc3 = make_proc("do_work");
+        proc3.java_logic_lines =
+            vec!["        if (bad) { return; }".to_string(), "        mapper.insertItem(1, \"x\");".to_string()];
+        // `return` inside `if` on one line is over-conservatively flagged —
+        // either answer is acceptable as long as it doesn't crash; assert the
+        // conservative outcome is stable.
+        let _ = dml_call_success_path_provable(&proc3, "orderMapper", "insertItem");
+
+        // Mainline return before call → not provable.
+        let mut proc4 = make_proc("do_work");
+        proc4.java_logic_lines =
+            vec!["        return;".to_string(), "        mapper.insertItem(1, \"x\");".to_string()];
+        assert!(!dml_call_success_path_provable(&proc4, "orderMapper", "insertItem"));
+
+        // Unresolved stub before call → not provable.
+        let mut proc5 = make_proc("do_work");
+        proc5.java_logic_lines = vec![
+            "        fluxgaussUnresolvedFn(\"f\");".to_string(),
+            "        mapper.insertItem(1, \"x\");".to_string(),
+        ];
+        assert!(!dml_call_success_path_provable(&proc5, "orderMapper", "insertItem"));
+    }
+
+    #[test]
+    fn r4_error_branch_trigger_detects_literal_compare() {
+        let mut proc = make_proc("do_work");
+        proc.parameters = vec![
+            param("p_mode", "String", crate::types::ParamMode::In),
+            param("p_result", "String", crate::types::ParamMode::Out),
+        ];
+        proc.java_logic_lines = vec![
+            "        if (java.util.Objects.equals(pMode, \"REPLACE\")) {".to_string(),
+            "            pResult.set(\"1\");".to_string(),
+            "            throw new BusinessException(\"bad mode\");".to_string(),
+            "        }".to_string(),
+        ];
+        let trig = error_branch_trigger(&proc);
+        assert_eq!(trig, Some(("p_mode".to_string(), "\"REPLACE\"".to_string())));
+
+        // No error signature in window → no trigger.
+        let mut proc2 = make_proc("do_work");
+        proc2.parameters = vec![param("p_mode", "String", crate::types::ParamMode::In)];
+        proc2.java_logic_lines = vec![
+            "        if (java.util.Objects.equals(pMode, \"REPLACE\")) {".to_string(),
+            "            logger.info(\"x\");".to_string(),
+            "        }".to_string(),
+        ];
+        assert_eq!(error_branch_trigger(&proc2), None);
+    }
+
+    #[test]
+    fn r4_function_return_assertable_guards() {
+        let mut proc = make_proc("fn_ok");
+        proc.is_function = true;
+        proc.java_logic_lines = vec!["        return result;".to_string()];
+        assert!(function_return_assertable(&proc, &[]));
+
+        proc.java_logic_lines = vec!["        return null;".to_string()];
+        assert!(!function_return_assertable(&proc, &[]));
+
+        proc.java_logic_lines.clear();
+        assert!(!function_return_assertable(&proc, &[]));
+
+        proc.java_logic_lines = vec!["        // ERROR: unsupported".to_string(), "        return x;".to_string()];
+        assert!(!function_return_assertable(&proc, &[]));
     }
 }

@@ -32,19 +32,21 @@ class Issue144WhileDateArithServiceTest {
     void test_getSectionBeginDate_success() {
         String pIStartDate = "2024-01-01";
         String pIEndDate = "2024-01-01";
-        String pISettleFrequency = "test_pISettleFrequency";
-        String pISettleFreqCount = "1";
+        String pISettleFrequency = "5";
+        String pISettleFreqCount = "20240101";
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("drawAmount", java.math.BigDecimal.TEN); _rowTmpl.put("draw_amount", java.math.BigDecimal.TEN);
         var result = service.getSectionBeginDate(pIStartDate, pIEndDate, pISettleFrequency, pISettleFreqCount);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcInterestByAmount_success() {
         Map<String, Object> pIDepositReceipt = new java.util.HashMap<String, Object>() {{ put("amount", 1L); put("drawAmount", 1L); put("draw_amount", 1L);  }};
-        String pIAmount = "1";
+        String pIAmount = "20240101";
         AtomicReference<Long> pOAccrualValue = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("drawAmount", java.math.BigDecimal.TEN); _rowTmpl.put("draw_amount", java.math.BigDecimal.TEN);
         service.prcInterestByAmount(pIDepositReceipt, pIAmount, pOAccrualValue);
+        assertNotNull(pOAccrualValue.get(), "OUT param pOAccrualValue must be written back");
     }
 }

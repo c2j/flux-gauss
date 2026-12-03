@@ -30,5 +30,6 @@ class BigfundServiceTest {
         String pIY = "test_pIY";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncB(pIY);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

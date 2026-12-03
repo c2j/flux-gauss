@@ -33,6 +33,8 @@ class InoutCalleeServiceTest {
         AtomicReference<Long> pONum = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcSet(pIId, pOMsg, pONum);
+        assertNotNull(pOMsg.get(), "OUT param pOMsg must be written back");
+        org.junit.jupiter.api.Assumptions.assumeTrue(pONum.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pONum");
     }
 
     @Test

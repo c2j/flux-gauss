@@ -30,5 +30,6 @@ class Issue100ReturnNextServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1); when(issue100ReturnNextMapper.selectFIssue100CollectRows()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         var result = service.fIssue100CollectRows();
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

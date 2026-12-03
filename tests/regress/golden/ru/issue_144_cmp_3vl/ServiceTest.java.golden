@@ -32,6 +32,8 @@ class Cmp3vlServiceTest {
         AtomicReference<Boolean> pOut = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncEqOut(pX, pOut);
+        assertNotNull(result, "function/cursor return must be produced");
+        org.junit.jupiter.api.Assumptions.assumeTrue(pOut.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pOut");
     }
 
     @Test
@@ -40,6 +42,7 @@ class Cmp3vlServiceTest {
         Long pX = 100L;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncNeIff(pX);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -48,6 +51,7 @@ class Cmp3vlServiceTest {
         String pS = "test_pS";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncStrDbl(pS);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -56,6 +60,7 @@ class Cmp3vlServiceTest {
         Double pD = 1.0d;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncDblNull(pD);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -63,6 +68,7 @@ class Cmp3vlServiceTest {
     void test_fncLit_success() {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncLit();
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -72,15 +78,17 @@ class Cmp3vlServiceTest {
         Double pB = 1.0d;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncDd(pA, pB);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncSd_success() {
-        String pS = "1";
+        String pS = "20240101";
         Double pD = 1.0d;
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncSd(pS, pD);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -90,5 +98,6 @@ class Cmp3vlServiceTest {
         String pT = "test_pT";
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncEqStr(pS, pT);
+        assertNotNull(result, "function/cursor return must be produced");
     }
 }

@@ -39,6 +39,18 @@ pub struct PipelineResult {
     pub stub_reasons: HashMap<(String, usize), Vec<String>>,
     pub test_file_count: usize,
     pub itest_file_count: usize,
+    /// Issue #148: integration tests that got no effective assertion
+    pub it_assertion_gaps: Vec<crate::generate::itest::ItestAssertionGap>,
+    /// Issue #153 r3-C: `${}` table-name/fragment placeholders audited by
+    /// the bound-vs-stub policy (bound kept / unbound stubbed).
+    pub dyn_table_items: Vec<crate::generate::mapper::DynTablePlaceholder>,
+    /// Issue #153 r7-1: mapper-SQL → DB function dependencies
+    /// (deployable → itest-schema.sql/db/functions.sql; else FUNCTION_DEPLOYMENT_GAP).
+    pub sql_fn_deps: Vec<crate::sql_fn_dep::SqlFnDependency>,
+    /// Issue #151: selected routines calling unresolvable callees even
+    /// after the dependency_graph file-level fallback. Non-empty → the
+    /// conversion must fail rather than emit non-compiling Java.
+    pub filter_missing_callees: Vec<crate::proc_filter::MissingCallee>,
     pub total_dml: usize,
     pub total_cross_calls: usize,
     /// Packages dropped entirely by procedure_filter (#120)
@@ -317,6 +329,7 @@ pub fn run_pipeline(
     // Snapshot pre-run package set for stale-output cleanup (#120)
     let old_pkg_names = incremental.manifest_packages();
     let mut filter_unmatched: Vec<String> = Vec::new();
+    let mut filter_missing_callees: Vec<crate::proc_filter::MissingCallee> = Vec::new();
 
     let mut parsed = phase1_parse(sql_files, config, incremental);
 
@@ -325,8 +338,14 @@ pub fn run_pipeline(
         if !filter_cfg.is_empty() {
             let entries = crate::proc_filter::parse_filter_entries(filter_cfg);
             if !entries.is_empty() {
-                let stats = crate::proc_filter::apply_procedure_filter(&mut parsed, &entries);
+                // Issue #151: pass the dependency_graph closure files so an
+                // incomplete AST closure can fall back to file-level closure.
+                let dg_files: Vec<PathBuf> =
+                    if crate::depgraph::is_enabled(config) { sql_files.to_vec() } else { Vec::new() };
+                let dg_ref = if dg_files.is_empty() { None } else { Some(dg_files.as_slice()) };
+                let stats = crate::proc_filter::apply_procedure_filter_with_fallback(&mut parsed, &entries, dg_ref);
                 filter_unmatched = stats.unmatched.clone();
+                filter_missing_callees = stats.missing_callees.clone();
                 if !stats.unmatched.is_empty() {
                     tracing::warn!("procedure_filter unmatched entries: {:?}", stats.unmatched);
                 }
@@ -353,7 +372,44 @@ pub fn run_pipeline(
     };
 
     let mut analyzed = phase2_analyze(parsed, &mut ctx, &schema_files, debug);
-    let (generated, test_count, itest_count, errors) =
+
+    // ── Issue #151: post-analyze closure validation ──
+    // Analyze-time service-call resolution (incl. dynamic-SQL reconstruction)
+    // can emit `{Pkg}Service.method(...)` calls to routines the AST-edge
+    // closure excluded — uncompilable Java. Fall back to the file-level
+    // closure (all resolved source files) and re-run parse+analyze; the
+    // remaining genuinely-missing callees are reported (#151).
+    let missing_calls = detect_missing_service_calls(&analyzed);
+    if !missing_calls.is_empty() {
+        println!(
+            "  procedure_filter: analyze 发现 {} 处跨包调用目标不在闭包内（#151）— 回退 dependency_graph 文件级闭包重转",
+            missing_calls.len()
+        );
+        for m in missing_calls.iter().take(10) {
+            println!("    - {} :: {} → {}.{}", m.0, m.1, m.2, m.3);
+        }
+        let mut re_parsed = phase1_parse(sql_files, config, incremental);
+        let mut re_ctx = crate::context::AnalysisContext::new();
+        re_ctx.composite_type_shims = ctx.composite_type_shims.clone();
+        if let Some(filter_cfg) = &config.procedure_filter {
+            let entries = crate::proc_filter::parse_filter_entries(filter_cfg);
+            if !entries.is_empty() {
+                let file_seeds: Vec<PathBuf> = sql_files.to_vec();
+                crate::proc_filter::apply_procedure_filter_with_fallback(&mut re_parsed, &entries, Some(&file_seeds));
+            }
+        }
+        let re_analyzed = phase2_analyze(re_parsed, &mut re_ctx, &schema_files, debug);
+        let still_missing = detect_missing_service_calls(&re_analyzed);
+        if !still_missing.is_empty() {
+            println!(
+                "  ⚠ procedure_filter: 文件级回退后仍有 {} 处缺失 callee（定义包不在 sources，生成 TOBEFIX stub）",
+                still_missing.len()
+            );
+        }
+        ctx = re_ctx;
+        analyzed = re_analyzed;
+    }
+    let (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items, sql_fn_deps) =
         phase3_generate(&mut analyzed, config, incremental, &schema_files, debug);
 
     // Remove generated files for packages that left the source set — including
@@ -385,6 +441,10 @@ pub fn run_pipeline(
         stub_reasons: ctx.stub_reasons.clone(),
         test_file_count: test_count,
         itest_file_count: itest_count,
+        it_assertion_gaps: itest_assertion_gaps,
+        dyn_table_items,
+        sql_fn_deps,
+        filter_missing_callees,
         total_dml,
         total_cross_calls,
         filter_dropped_packages,
@@ -871,6 +931,7 @@ fn phase2_analyze(
                 caller_file: pkg.source_file.clone(),
                 args: sql,
                 hint: "%TYPE anchor unresolved — no DDL in sources and no column-name match; field stays Object".into(),
+                caller_line: 0,
             });
         }
         for (name, ct) in &pkg.custom_types {
@@ -1057,13 +1118,57 @@ fn mark_externally_shared_vars(packages: &mut [crate::types::PackageInfo]) {
     }
 }
 
+/// Issue #151: find `{Pkg}Service.method(...)` calls whose target routine is
+/// not among the analyzed packages (excluded by the filter closure) — the
+/// generated Java would not compile. Returns (caller_pkg, caller_proc,
+/// target_pkg, method).
+fn detect_missing_service_calls(analyzed: &AnalyzedPackages) -> Vec<(String, String, String, String)> {
+    let mut out = Vec::new();
+    for pkg in &analyzed.packages {
+        for proc in &pkg.procedures {
+            for call in &proc.service_calls {
+                if call.package_name.is_empty() {
+                    continue;
+                }
+                let Some(target) = analyzed
+                    .packages
+                    .iter()
+                    .find(|p| p.package_name.to_lowercase() == call.package_name.to_lowercase())
+                else {
+                    continue; // target package not in sources at all → TOBEFIX stub
+                };
+                let exists = target.procedures.iter().any(|p| {
+                    p.proc_name == call.method_name || crate::naming::java_method_name(&p.proc_name) == call.method_name
+                });
+                if !exists {
+                    out.push((
+                        pkg.package_name.clone(),
+                        proc.proc_name.clone(),
+                        call.package_name.clone(),
+                        call.method_name.clone(),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn phase3_generate(
     analyzed: &mut AnalyzedPackages,
     config: &AppConfig,
     _incremental: &IncrementalState,
     sql_files: &[PathBuf],
     debug: bool,
-) -> (Vec<String>, usize, usize, Vec<ConversionError>) {
+) -> (
+    Vec<String>,
+    usize,
+    usize,
+    Vec<ConversionError>,
+    Vec<crate::generate::itest::ItestAssertionGap>,
+    Vec<crate::generate::mapper::DynTablePlaceholder>,
+    Vec<crate::sql_fn_dep::SqlFnDependency>,
+) {
     let base_package = config.base_package_or_default();
     let output_dir_str = config.output_dir_or_default();
     let output_dir = std::path::Path::new(&output_dir_str);
@@ -1071,6 +1176,8 @@ fn phase3_generate(
     let mut errors = Vec::new();
     let mut test_count = 0usize;
     let mut itest_count = 0usize;
+    let mut itest_assertion_gaps: Vec<crate::generate::itest::ItestAssertionGap> = Vec::new();
+    let mut dyn_table_items: Vec<crate::generate::mapper::DynTablePlaceholder> = Vec::new();
 
     let encoding_name = config.encoding_or_default();
     let encoding = encoding_rs::Encoding::for_label(encoding_name.as_bytes()).unwrap_or(encoding_rs::UTF_8);
@@ -1084,6 +1191,16 @@ fn phase3_generate(
 
     let itest_mode =
         config.integration_test.as_ref().and_then(|it| it.mode.as_deref()).unwrap_or("testcontainers").to_string();
+
+    // Issue #153 r7-1: mapper-SQL → DB function dependencies. Resolved once
+    // against function definitions in `sources` (+ filter-dropped packages);
+    // deployable DDL is emitted into itest-schema.sql / db/functions.sql and
+    // non-deployable callees disable the owning ITs (FUNCTION_DEPLOYMENT_GAP).
+    let sql_fn_deps = if config.integration_test.as_ref().and_then(|it| it.enabled).unwrap_or(false) {
+        crate::sql_fn_dep::analyze(&analyzed.packages, &analyzed.filter_dropped)
+    } else {
+        crate::sql_fn_dep::SqlFnDeps::default()
+    };
 
     let schema_map = if config.integration_test.as_ref().and_then(|it| it.enabled).unwrap_or(false) {
         Some(crate::generate::itest::build_full_schema_map(&analyzed.packages, sql_files))
@@ -1106,6 +1223,7 @@ fn phase3_generate(
             schema_map_ref,
             &itest_mode,
             encoding,
+            &sql_fn_deps,
         ) {
             errors.push(ConversionError::Io {
                 path: output_dir.to_string_lossy().into_owned(),
@@ -1116,20 +1234,32 @@ fn phase3_generate(
 
     let total = analyzed.packages.len();
     let all_packages: Vec<_> = analyzed.packages.clone();
+    // Issue #145 B3: 预计算全量包级注入图与 SCC，构造器循环依赖边标 @Lazy。
+    let all_injections: std::collections::HashMap<String, std::collections::HashMap<String, String>> = analyzed
+        .packages
+        .iter()
+        .map(|p| (p.package_name.clone(), crate::generate::service::collect_service_injections(p)))
+        .collect();
+    let lazy_injections = crate::generate::service::cyclic_lazy_injections(&analyzed.packages, &all_injections);
     for (idx, pkg) in analyzed.packages.iter_mut().enumerate() {
         let n = idx + 1;
         crate::progress::progress_bar("Generate", n, total, &pkg.package_name);
 
-        let service_injections = crate::generate::service::collect_service_injections(pkg);
+        let empty_inj = std::collections::HashMap::new();
+        let service_injections = all_injections.get(&pkg.package_name).unwrap_or(&empty_inj);
+        let empty_lazy = std::collections::HashSet::new();
+        let lazy_vars = lazy_injections.get(&pkg.package_name).unwrap_or(&empty_lazy);
 
         // Service class first — it populates extra_mapper_methods for nextval/currval stubs
         match crate::generate::service::write_service_class(
             output_dir,
             pkg,
             &base_package,
-            &service_injections,
+            service_injections,
+            lazy_vars,
             encoding,
             debug,
+            &config.transaction_mode_or_default(),
         ) {
             Ok(name) => generated.push(format!("{}.java", name)),
             Err(e) => {
@@ -1150,7 +1280,10 @@ fn phase3_generate(
         }
 
         let mapper_stmts = match crate::generate::mapper::write_mapper_xml(output_dir, pkg, &base_package, encoding) {
-            Ok((_, stmts)) => stmts,
+            Ok((_, stmts, dyn_items)) => {
+                dyn_table_items.extend(dyn_items);
+                stmts
+            }
             Err(e) => {
                 errors.push(ConversionError::Io {
                     path: pkg.package_name.clone(),
@@ -1164,9 +1297,15 @@ fn phase3_generate(
         // time instead of as runtime BindingExceptions.
         analyzed.warnings.extend(crate::generate::mapper::mapper_param_mismatches(pkg, &mapper_stmts));
 
-        if let Err(e) =
-            crate::generate::test::write_service_test(output_dir, pkg, &base_package, &service_injections, encoding)
-        {
+        if let Err(e) = crate::generate::test::write_service_test(
+            output_dir,
+            pkg,
+            &base_package,
+            service_injections,
+            &all_packages,
+            encoding,
+            &config.transaction_mode_or_default(),
+        ) {
             errors.push(ConversionError::Io {
                 path: pkg.package_name.clone(),
                 message: format!("write_service_test: {}", e),
@@ -1176,28 +1315,32 @@ fn phase3_generate(
         }
 
         if let Some(sm) = schema_map.as_ref() {
-            if let Err(e) = crate::generate::itest::write_itest_class(
+            match crate::generate::itest::write_itest_class(
                 output_dir,
                 pkg,
                 &base_package,
-                &service_injections,
+                service_injections,
                 &all_packages,
                 sm,
                 encoding,
+                &itest_mode,
+                &sql_fn_deps,
             ) {
-                errors.push(ConversionError::Io {
+                Err(e) => errors.push(ConversionError::Io {
                     path: pkg.package_name.clone(),
                     message: format!("write_itest_class: {}", e),
-                });
-            } else {
-                itest_count += 1;
+                }),
+                Ok((_, mut gaps)) => {
+                    itest_count += 1;
+                    itest_assertion_gaps.append(&mut gaps);
+                }
             }
         }
     }
 
     crate::progress::progress_done("Generate", analyzed.packages.len());
 
-    (generated, test_count, itest_count, errors)
+    (generated, test_count, itest_count, errors, itest_assertion_gaps, dyn_table_items, sql_fn_deps.deps)
 }
 
 #[cfg(test)]

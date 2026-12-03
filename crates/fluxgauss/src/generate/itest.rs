@@ -7,6 +7,31 @@ use crate::generate::writer::CodeWriter;
 use crate::naming::{java_method_name, package_to_classname, snake_to_camel};
 use crate::types::{DmlType, PackageInfo, Parameter, ProcedureInfo};
 
+/// Issue #148: one integration test that could not get any effective
+/// assertion (no OUT param, no DML write target, no concrete function
+/// return). Surfaced in the conversion report as `IT ASSERTION MISSING`.
+#[derive(Debug, Clone)]
+pub struct ItestAssertionGap {
+    pub package: String,
+    pub proc_name: String,
+    pub source_file: String,
+    pub line: u32,
+    /// Issue #153: what exactly is not asserted — "no effective assertion
+    /// — IT @Disabled" for fail-closed cases, or the gated OUT param name
+    /// for assumeTrue-gated write-back checks.
+    pub detail: String,
+    /// Issue #153: severity bucket — "it_assertion_missing" (default),
+    /// "fixture_schema_drift" for remote-mode tests whose fixture SQL runs
+    /// under a runtime abort guard (drift is only detectable at runtime),
+    /// or "not_migrated" (r6-1) for procs whose body is a no-op / carries
+    /// an explicit non-migration marker.
+    pub category: &'static str,
+    /// Issue #153 r6-1: unmigrated callee target when known (commented
+    /// `// CALL pkg.proc`, `fluxgaussUnresolvedFn("pkg.fn")`); "-" otherwise.
+    pub callee: String,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn write_itest_class(
     base_path: &Path,
     pkg: &PackageInfo,
@@ -15,7 +40,9 @@ pub fn write_itest_class(
     all_packages: &[PackageInfo],
     precomputed_schema_map: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     encoding: &'static Encoding,
-) -> std::io::Result<String> {
+    itest_mode: &str,
+    sql_fn_deps: &crate::sql_fn_dep::SqlFnDeps,
+) -> std::io::Result<(String, Vec<ItestAssertionGap>)> {
     let mut sorted_injections: Vec<(&String, &String)> = service_injections.iter().collect();
     sorted_injections.sort_by_key(|(k, _)| k.as_str());
     let itest_dir = base_path.join(format!("src/test/java/{}/itest", base_package.replace('.', "/")));
@@ -73,13 +100,14 @@ pub fn write_itest_class(
 
     let mut test_methods: Vec<String> = Vec::new();
     let mut seen_method_names: HashMap<String, usize> = HashMap::new();
+    let mut assertion_gaps: Vec<ItestAssertionGap> = Vec::new();
 
     for proc in &pkg.procedures {
         let method_name = java_method_name(&proc.proc_name);
         let in_params: Vec<&Parameter> = proc.parameters.iter().filter(|p| !p.is_out()).collect();
         let out_params: Vec<&Parameter> = proc.parameters.iter().filter(|p| p.is_out()).collect();
 
-        let numeric_string_params = extract_numeric_string_params(proc);
+        let numeric_string_params = extract_numeric_string_params(proc, schema_map);
         let dollar_params = collect_dollar_interpolation_params(proc);
 
         let mut param_values: Vec<String> = Vec::new();
@@ -104,15 +132,22 @@ pub fn write_itest_class(
             } else {
                 default_test_value(&p.java_type, &snake_to_camel(&p.name))
             };
-            if p.java_type == "String"
-                && (numeric_string_params.contains(&p.name.to_lowercase())
-                    || numeric_string_params.contains(&snake_to_camel(&p.name).to_lowercase()))
-            {
-                val = "\"1\"".to_string();
+            if p.java_type == "String" {
+                let nk = p.name.to_lowercase();
+                let ck = snake_to_camel(&p.name).to_lowercase();
+                if let Some(lit) = numeric_string_params.get(&nk).or_else(|| numeric_string_params.get(&ck)) {
+                    val = format!("\"{}\"", lit);
+                }
             }
             let param_key = p.name.to_lowercase();
             let camel_key = snake_to_camel(&p.name).to_lowercase();
-            if p.java_type == "String" {
+            // Issue #153 r6: a ${}-interpolation fixture must not override a
+            // numeric-parse requirement — digits are valid in both contexts,
+            // "t_xxx" is not.
+            if p.java_type == "String"
+                && !numeric_string_params.contains_key(&param_key)
+                && !numeric_string_params.contains_key(&camel_key)
+            {
                 if let Some(dv) = dollar_params.get(&param_key).or_else(|| dollar_params.get(&camel_key)) {
                     val = dv.clone();
                 }
@@ -133,13 +168,43 @@ pub fn write_itest_class(
             out_args.push(snake_to_camel(&p.name));
         }
 
+        // Issue #145 B1: 同名 overload 会让实参同时命中多个签名产生歧义；
+        // 仅在本包存在同名重载时按本 proc 服务签名类型显式强转。
+        let method_overloaded =
+            pkg.procedures.iter().filter(|q| java_method_name(&q.proc_name) == method_name).count() > 1;
         // Build argument list in original parameter declaration order (mixed IN/OUT)
-        let all_args: Vec<String> =
-            proc.parameters.iter().filter(|p| !p.is_refcursor()).map(|p| snake_to_camel(&p.name)).collect();
+        let all_args: Vec<String> = proc
+            .parameters
+            .iter()
+            .filter(|p| !p.is_refcursor())
+            .map(|p| {
+                let name = snake_to_camel(&p.name);
+                if method_overloaded {
+                    let ty = if p.is_out() {
+                        format!("AtomicReference<{}>", p.java_type)
+                    } else {
+                        crate::generate::service::in_param_signature_type(p, proc).to_string()
+                    };
+                    format!("({}) {}", ty, name)
+                } else {
+                    name
+                }
+            })
+            .collect();
         let args_str = all_args.join(", ");
 
         let test_data = infer_test_data(proc, pkg, schema_map, all_packages);
-        let sql_script = write_fixtures(base_path, proc, pkg, &test_data, encoding).unwrap_or_default();
+        let (sql_script, fixture_statements) =
+            write_fixtures(base_path, proc, pkg, &test_data, encoding).unwrap_or_default();
+        // Issue #153: remote mode connects to a live schema that may have
+        // drifted from the source DDL — fixture INSERTs and proc-side SQL
+        // can fail on missing columns/types. Fail closed at runtime:
+        // fixture statements run under a try/catch that aborts the test as
+        // a skipped assumption (FIXTURE_SCHEMA_DRIFT), and the whole body
+        // runs under a guard that only lets DataAccessException skip —
+        // every other exception FAILS (assertion Errors still fail).
+        // Non-remote modes keep @Sql.
+        let is_remote_itest = itest_mode.trim().eq_ignore_ascii_case("remote");
 
         let base_test_name = format!("test_{}_integration", method_name);
         let count = seen_method_names.entry(base_test_name.clone()).or_insert(0);
@@ -199,26 +264,161 @@ pub fn write_itest_class(
         });
 
         let mut lines: Vec<String> = Vec::new();
-        if is_stubbed {
-            lines.push("    @org.junit.jupiter.api.Disabled(\"Converter stub — complex PL/pgSQL pattern requires manual implementation\")".to_string());
+        // Issue #148/#153: effective assertions — guaranteed OUT params,
+        // function return, side-effect row counts via JdbcTemplate. An OUT
+        // param only counts when its write-back is provable on every normal
+        // path (`out_param_writeback_guaranteed`); conditional writes are
+        // assumeTrue-gated and reported as IT ASSERTION MISSING instead of
+        // failing on `OUT param ... must be produced`.
+        let is_target = proc.selection == "target";
+        let success_out = if is_target {
+            out_params.iter().find(|p| {
+                !p.is_refcursor()
+                    && p.java_type == "String"
+                    && regex::Regex::new(r"(?i)(ret|result|succ|status|code|flag|state)")
+                        .ok()
+                        .map(|re| re.is_match(&p.name))
+                        .unwrap_or(false)
+            })
+        } else {
+            None
+        };
+        // Issue #153 r6-1: NOT MIGRATED detection — commented-out calls,
+        // unresolved stubs, or a body with no executable business effect
+        // must never produce an enabled IT with trivially passing asserts.
+        let not_migrated = proc_noop_or_commented(proc);
+        let suppress_asserts = not_migrated.is_some();
+        let not_migrated_reason = not_migrated.as_ref().map(|(r, _)| r.clone());
+        let not_migrated_callee = not_migrated.as_ref().map(|(_, c)| c.clone()).unwrap_or_else(|| "-".to_string());
+        // Issue #153 r7-1: mapper SQL calls a SQL function that cannot be
+        // deployed to the target DB (Oracle-dialect DDL / package member /
+        // missing source) — the IT would ERROR with "function does not
+        // exist" on a fresh database. Fail closed: @Disabled + report gap.
+        let fn_gaps = crate::sql_fn_dep::proc_sql_fn_gaps(proc, sql_fn_deps);
+        let fn_gap_reason: Option<String> =
+            if fn_gaps.is_empty() { None } else { Some(format!("FUNCTION_DEPLOYMENT_GAP — {}", fn_gaps.join(", "))) };
+        // Issue #153 r6-1: row-count assertions only for deterministic
+        // deltas (provable single-row INSERT … VALUES); >=/<= and
+        // data-dependent counts are not-asserted instead of vacuously
+        // passing on a no-write run.
+        let row_counts = assertable_row_counts(proc);
+        // Issue #153 r6: a deterministic row delta is only meaningful on the
+        // proc's success path — fixture args can legitimately drive the proc
+        // onto its error branch (caught DML failure → rollback → error OUT),
+        // where the delta is *supposed* to be 0. Gate the count asserts on
+        // the conventional success-flag OUT ("0" = success) when one exists;
+        // procs without a recognizable flag keep the unconditional assert.
+        let row_delta_gate = if !suppress_asserts && !row_counts.is_empty() {
+            out_params
+                .iter()
+                .find(|p| {
+                    !p.is_refcursor()
+                        && p.java_type == "String"
+                        && regex::Regex::new(r"(?i)(ret|result|succ|status|code|flag|state)")
+                            .ok()
+                            .map(|re| re.is_match(&p.name))
+                            .unwrap_or(false)
+                })
+                .map(|p| snake_to_camel(&p.name))
+        } else {
+            None
+        };
+        let fn_return_assert = proc.is_function
+            && !is_stubbed
+            && proc.return_type.as_ref().is_some_and(|t| t != "Object")
+            && !proc.java_logic_lines.iter().any(|l| l.trim() == "return null;");
+        // Issue #153: per-OUT-param write-back guarantee, parallel to
+        // `out_params`. Only guaranteed OUTs count as effective assertions.
+        let out_guaranteed: Vec<bool> = out_params
+            .iter()
+            .map(|p| !p.is_refcursor() && out_param_writeback_guaranteed(proc, &snake_to_camel(&p.name)))
+            .collect();
+        // Issue #158: a guaranteed write may still legitimately store null
+        // (NULL passthrough) — only non-nullable guaranteed OUTs get a hard
+        // assertNotNull; nullable ones are assumeTrue-gated like
+        // non-guaranteed writes.
+        let out_may_null: Vec<bool> = out_params
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| out_guaranteed[pi] && out_param_may_write_null(proc, &snake_to_camel(&p.name)))
+            .collect();
+        let out_assertable: Vec<bool> =
+            out_guaranteed.iter().zip(out_may_null.iter()).map(|(g, n)| *g && !*n).collect();
+        let has_guaranteed_out = out_assertable.iter().any(|g| *g);
+        let has_effective_assert = has_guaranteed_out || !row_counts.is_empty() || fn_return_assert;
+        // Issue #153: a proc whose body (or same/cross-package callee,
+        // depth-limited) emits the `fluxgaussUnresolvedFn` throw stub can
+        // only fail at runtime — the stub is designed to throw
+        // UnsupportedOperationException. Fail closed: @Disabled + report
+        // gap instead of a deterministic ERROR.
+        let reaches_unresolved_stub = !is_stubbed
+            && !has_while_loop
+            && !has_dynamic_sql
+            && proc_reaches_unresolved_stub(proc, pkg, all_packages, service_injections, 0, &mut HashSet::new());
+        let disabled_reason: Option<String> = if let Some(r) = &not_migrated_reason {
+            Some(format!("NOT MIGRATED — {}", r))
+        } else if let Some(g) = &fn_gap_reason {
+            Some(g.clone())
+        } else if is_stubbed {
+            Some("Converter stub — complex PL/pgSQL pattern requires manual implementation".to_string())
         } else if has_while_loop {
-            lines.push(
-                "    @org.junit.jupiter.api.Disabled(\"auto-generated itest cannot terminate while loop\")".to_string(),
-            );
+            Some("auto-generated itest cannot terminate while loop".to_string())
         } else if has_dynamic_sql {
-            lines.push("    @org.junit.jupiter.api.Disabled(\"auto-generated itest cannot exercise runtime-constructed dynamic SQL\")".to_string());
+            Some("auto-generated itest cannot exercise runtime-constructed dynamic SQL".to_string())
+        } else if reaches_unresolved_stub {
+            Some(
+                "procedure reaches unresolved PL/pgSQL function stub (fluxgaussUnresolvedFn throws) — IT blocked until callee resolved (#153)"
+                    .to_string(),
+            )
+        } else if !has_effective_assert {
+            // Issue #153 fail-closed: an IT with no effective assertion must
+            // not silently pass — disable it explicitly and mark the report.
+            Some("auto-generated itest has no effective assertion — IT ASSERTION MISSING (#153)".to_string())
+        } else {
+            None
+        };
+        if let Some(reason) = &disabled_reason {
+            lines.push(format!("    @org.junit.jupiter.api.Disabled(\"{}\")", reason));
         }
-        if !sql_script.is_empty() {
+        if !sql_script.is_empty() && !is_remote_itest {
             lines.push(format!("    @org.springframework.test.context.jdbc.Sql(scripts = \"{}\")", sql_script));
         }
         lines.push("    @Test".to_string());
         lines.push(format!("    @Timeout(value = {}, unit = TimeUnit.SECONDS)", timeout_seconds));
         lines.push(format!("    void {}() {{", test_name));
+        if is_remote_itest && !fixture_statements.is_empty() {
+            lines.push("        try {".to_string());
+            for stmt in &fixture_statements {
+                lines.push(format!(
+                    "            jdbcTemplate.execute(\"{}\");",
+                    crate::generate::test::escape_java_string(stmt)
+                ));
+            }
+            lines.push("        } catch (org.springframework.dao.DataAccessException __fixtureEx) {".to_string());
+            lines.push(
+                "            org.junit.jupiter.api.Assumptions.assumeTrue(false, \"FIXTURE_SCHEMA_DRIFT — fixture SQL failed on remote schema (table/column drift): \" + __fixtureEx.getMessage());"
+                    .to_string(),
+            );
+            lines.push("        }".to_string());
+        }
         for pv in &param_values {
             lines.push(format!("        {}", pv));
         }
         for od in &out_decls {
             lines.push(format!("        {}", od));
+        }
+        // Issue #148/#153 r6-1: side-effect row counts — deterministic
+        // deltas only (`assertable_row_counts`): COUNT(*) before/after the
+        // call with an exact `= before + n` assertion. NOT MIGRATED procs
+        // emit no asserts at all.
+        if !suppress_asserts {
+            for (wi, (wtbl, _delta)) in row_counts.iter().enumerate() {
+                lines.push(format!(
+                    "        long __cntBefore{wi} = jdbcTemplate.queryForObject(\"SELECT COUNT(*) FROM \\\"{tbl}\\\"\", Long.class);",
+                    wi = wi,
+                    tbl = wtbl
+                ));
+            }
         }
         if proc.is_function {
             let is_recursive = proc.java_logic_lines.iter().any(|l| l.contains(&format!("this.{}(", method_name)));
@@ -238,14 +438,181 @@ pub fn write_itest_class(
                         "        // Scalar function: null is valid when no fixture row matches the WHERE clause"
                             .to_string(),
                     );
+                    // Issue #148: concrete-return scalar function gets a
+                    // real assertion on the return value.
+                    if fn_return_assert && !suppress_asserts {
+                        lines.push("        org.junit.jupiter.api.Assumptions.assumeTrue(result != null, \"no fixture row matched; scalar return legitimately null\");".to_string());
+                        lines.push(
+                            "        assertNotNull(result, \"scalar function return must be produced\");".to_string(),
+                        );
+                    }
                 }
             }
-            lines.push("        // TODO: Add domain-specific assertions".to_string());
         } else {
             lines.push(format!("        {}.{}({});", svc_var, method_name, args_str));
-            lines.push("        // TODO: Add domain-specific assertions".to_string());
+        }
+        if let Some(flag) = &row_delta_gate {
+            lines.push(format!(
+                "        org.junit.jupiter.api.Assumptions.assumeTrue({f}.get() != null && \"0\".equals({f}.get()), \"proc reported non-success ({f}) — deterministic row delta not asserted on error path\");",
+                f = flag
+            ));
+        }
+        if !suppress_asserts {
+            for (wi, (wtbl, delta)) in row_counts.iter().enumerate() {
+                lines.push(format!(
+                    "        Long __cntAfter{wi} = jdbcTemplate.queryForObject(\"SELECT COUNT(*) FROM \\\"{tbl}\\\"\", Long.class);",
+                    wi = wi,
+                    tbl = wtbl
+                ));
+                lines.push(format!(
+                    "        assertNotNull(__cntAfter{wi}, \"side-effect count on {tbl}\");",
+                    wi = wi,
+                    tbl = wtbl
+                ));
+                lines.push(format!(
+                    "        assertEquals(__cntBefore{wi} + {delta}, __cntAfter{wi}.longValue(), \"deterministic row delta on {wtbl}\");",
+                    wi = wi,
+                    delta = delta,
+                    wtbl = wtbl
+                ));
+            }
+        }
+        // Issue #148/#153: OUT param assertions — a guaranteed-write OUT
+        // (top-level `<name>.set(...)` before any return/throw) gets a hard
+        // assertNotNull; a non-guaranteed one is assumeTrue-gated so the
+        // tested path decides, and is counted as IT ASSERTION MISSING in
+        // the report. Success-flag OUT on a filter target additionally
+        // asserts the conventional success value "0" (only evaluated when
+        // the param was actually produced). NOT MIGRATED procs emit no
+        // asserts — a no-op body must not pass on `pOSucceed.set("0")`.
+        for (pi, p) in out_params.iter().enumerate() {
+            if suppress_asserts || p.is_refcursor() {
+                continue;
+            }
+            let camel = snake_to_camel(&p.name);
+            if out_assertable[pi] {
+                lines
+                    .push(format!("        assertNotNull({}.get(), \"OUT param {} must be produced\");", camel, camel));
+            } else {
+                lines.push(format!(
+                    "        org.junit.jupiter.api.Assumptions.assumeTrue({}.get() != null, \"OUT param {} not produced on tested path — IT ASSERTION MISSING\");",
+                    camel, camel
+                ));
+            }
+            if let Some(sp) = success_out {
+                if sp.name == p.name {
+                    lines.push(format!(
+                        "        assertEquals(\"0\", {}.get(), \"success flag {} should be '0' on target entry\");",
+                        camel, camel
+                    ));
+                }
+            }
+        }
+        // Issue #153: the `// TODO: Add domain-specific assertions` marker
+        // is reserved for non-target entries — the 16 procedure_filter
+        // seeds (selection == "target") must never carry it.
+        if suppress_asserts {
+            if let Some(r) = &not_migrated_reason {
+                lines.push(format!("        // NOT MIGRATED — {}", r));
+            }
+        } else if !has_effective_assert {
+            if is_target {
+                lines.push(
+                    "        // IT ASSERTION MISSING — target entry has no effective assertion (disabled)".to_string(),
+                );
+            } else {
+                lines.push("        // TODO: Add domain-specific assertions".to_string());
+            }
         }
         lines.push("    }".to_string());
+        if is_remote_itest {
+            // Issue #153 fail-closed: remote ITs run against a live schema
+            // that may drift from the source DDL — runtime exceptions
+            // (fixture drift, fixture-data executability #101/#104) abort
+            // the test as a skipped assumption instead of an ERROR.
+            // AssertionError still fails; TestAbortedException propagates.
+            wrap_itest_runtime_guard(&mut lines);
+            if !fixture_statements.is_empty() && disabled_reason.is_none() {
+                assertion_gaps.push(ItestAssertionGap {
+                    package: pkg.package_name.clone(),
+                    proc_name: proc.proc_name.clone(),
+                    source_file: proc.source_file.clone(),
+                    line: proc.source_start_line,
+                    detail: "fixture SQL executes under FIXTURE_SCHEMA_DRIFT abort guard — remote schema drift surfaces as runtime skip"
+                        .to_string(),
+                    category: "fixture_schema_drift",
+                    callee: "-".to_string(),
+                });
+            }
+        }
+        if let Some(r) = &not_migrated_reason {
+            assertion_gaps.push(ItestAssertionGap {
+                package: pkg.package_name.clone(),
+                proc_name: proc.proc_name.clone(),
+                source_file: proc.source_file.clone(),
+                line: proc.source_start_line,
+                detail: format!("NOT MIGRATED — {}", r),
+                category: "not_migrated",
+                callee: not_migrated_callee.clone(),
+            });
+        } else if reaches_unresolved_stub {
+            assertion_gaps.push(ItestAssertionGap {
+                package: pkg.package_name.clone(),
+                proc_name: proc.proc_name.clone(),
+                source_file: proc.source_file.clone(),
+                line: proc.source_start_line,
+                detail: "reaches unresolved PL/pgSQL function stub — IT @Disabled until callee resolved (#153)"
+                    .to_string(),
+                category: "it_assertion_missing",
+                callee: "-".to_string(),
+            });
+        } else if !has_effective_assert {
+            // Keep the gated-OUT param names in the detail — they are the
+            // concrete reason no hard assert exists.
+            let gated: Vec<String> = out_params
+                .iter()
+                .enumerate()
+                .filter(|(pi, p)| !p.is_refcursor() && !out_assertable[*pi])
+                .map(|(_, p)| snake_to_camel(&p.name))
+                .collect();
+            let detail = if gated.is_empty() {
+                "no effective assertion — IT @Disabled (fail-closed)".to_string()
+            } else {
+                format!(
+                    "no effective assertion — IT @Disabled (fail-closed); assumeTrue-gated OUT params: {}",
+                    gated.join(", ")
+                )
+            };
+            assertion_gaps.push(ItestAssertionGap {
+                package: pkg.package_name.clone(),
+                proc_name: proc.proc_name.clone(),
+                source_file: proc.source_file.clone(),
+                line: proc.source_start_line,
+                detail,
+                category: "it_assertion_missing",
+                callee: "-".to_string(),
+            });
+        } else {
+            // Gated OUT params on an otherwise-asserted test still count as
+            // not-asserted in the graded report.
+            for (pi, p) in out_params.iter().enumerate() {
+                if p.is_refcursor() || out_assertable[pi] {
+                    continue;
+                }
+                assertion_gaps.push(ItestAssertionGap {
+                    package: pkg.package_name.clone(),
+                    proc_name: proc.proc_name.clone(),
+                    source_file: proc.source_file.clone(),
+                    line: proc.source_start_line,
+                    detail: format!(
+                        "OUT param {} write-back not guaranteed on tested path — assert gated by assumeTrue",
+                        snake_to_camel(&p.name)
+                    ),
+                    category: "it_assertion_missing",
+                    callee: "-".to_string(),
+                });
+            }
+        }
         test_methods.push(lines.join("\n"));
     }
 
@@ -308,7 +675,881 @@ pub fn write_itest_class(
     std::fs::create_dir_all(&itest_dir)?;
     let file_path = itest_dir.join(format!("{}.java", itest_class_name));
     w.write_to_file(&file_path, encoding)?;
-    Ok(itest_class_name)
+    Ok((itest_class_name, assertion_gaps))
+}
+
+#[cfg(test)]
+mod tests_148 {
+    use super::*;
+    use crate::types::{DmlStatement, DmlType, ParamMode};
+
+    #[test]
+    fn itest_generates_out_and_rowcount_assertions_148() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut proc = ProcedureInfo::new("pkg_t.do_work".into(), "pkg_t".into(), "do_work".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(Parameter {
+            name: "p_flag".into(),
+            java_type: "String".into(),
+            sql_type: "varchar".into(),
+            mode: Some(ParamMode::Out),
+            default_value: None,
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "insertLog".into(),
+            sql_text: "INSERT INTO t_audit_log (id, msg) VALUES (1, 'x')".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        // Issue #153: the OUT assertNotNull is only emitted when the write-
+        // back is provable — a top-level `pFlag.set(...)` with no
+        // return/throw ahead of it. r6-1: the row-count assert is only
+        // emitted for a deterministic delta — a single-row VALUES insert
+        // whose mapper call is provable on the success path.
+        proc.java_logic_lines.push("mapper.insertLog();".into());
+        proc.java_logic_lines.push("pFlag.set(\"0\");".into());
+        let mut pkg = PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![proc],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        };
+        let injections = std::collections::HashMap::new();
+        let schema_map = std::collections::HashMap::new();
+        let (class, gaps) = write_itest_class(
+            tmp.path(),
+            &pkg,
+            "com.example.demo",
+            &injections,
+            std::slice::from_ref(&pkg),
+            &schema_map,
+            encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
+        assert_eq!(class, "TServiceIntegrationTest");
+        let content = std::fs::read_to_string(
+            tmp.path().join("src/test/java/com/example/demo/itest/TServiceIntegrationTest.java"),
+        )
+        .unwrap();
+        // OUT param assertion
+        assert!(content.contains("assertNotNull(pFlag.get()"), "OUT param must be asserted:\n{}", content);
+        // side-effect row count assertion
+        assert!(
+            content.contains("queryForObject(\"SELECT COUNT(*) FROM \\\"t_audit_log\\\"\""),
+            "write-table row count must be asserted:\n{}",
+            content
+        );
+        assert!(content.contains("assertNotNull(__cntAfter0,"), "{}", content);
+        assert!(
+            content.contains("assertEquals(__cntBefore0 + 1, __cntAfter0.longValue()"),
+            "deterministic +1 row delta must be asserted exactly:\n{}",
+            content
+        );
+        assert!(!content.contains(">= __cntBefore0"), "no vacuous >= assert:\n{}", content);
+        // the proc got effective assertions → NOT in the gap list
+        assert!(gaps.is_empty(), "{:?}", gaps);
+        let _ = &mut pkg;
+    }
+
+    #[test]
+    fn itest_reports_assertion_gap_148() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut proc = ProcedureInfo::new("pkg_t.no_dml".into(), "pkg_t".into(), "no_dml".into());
+        proc.source_file = "pkg_t.sql".into();
+        let pkg = PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![proc],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        };
+        let injections = std::collections::HashMap::new();
+        let schema_map = std::collections::HashMap::new();
+        let (_, gaps) = write_itest_class(
+            tmp.path(),
+            &pkg,
+            "com.example.demo",
+            &injections,
+            std::slice::from_ref(&pkg),
+            &schema_map,
+            encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
+        // no OUT param, no DML, not a function → IT ASSERTION MISSING
+        assert_eq!(gaps.len(), 1, "{:?}", gaps);
+        assert_eq!(gaps[0].proc_name, "no_dml");
+    }
+
+    #[test]
+    fn abstract_itest_has_jdbc_template_148() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_abstract_integration_test(tmp.path(), "com.example.demo", encoding_rs::UTF_8).unwrap();
+        let content = std::fs::read_to_string(
+            tmp.path().join("src/test/java/com/example/demo/itest/AbstractIntegrationTest.java"),
+        )
+        .unwrap();
+        assert!(content.contains("protected JdbcTemplate jdbcTemplate;"), "{}", content);
+        assert!(content.contains("import org.springframework.jdbc.core.JdbcTemplate;"));
+    }
+
+    fn pkg_with_proc(proc: ProcedureInfo) -> PackageInfo {
+        PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![proc],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        }
+    }
+
+    fn out_param(name: &str) -> Parameter {
+        Parameter {
+            name: name.into(),
+            java_type: "String".into(),
+            sql_type: "varchar".into(),
+            mode: Some(ParamMode::Out),
+            default_value: None,
+        }
+    }
+
+    fn gen_itest(pkg: &PackageInfo) -> (String, Vec<ItestAssertionGap>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let injections = std::collections::HashMap::new();
+        let schema_map = std::collections::HashMap::new();
+        let (class, gaps) = write_itest_class(
+            tmp.path(),
+            pkg,
+            "com.example.demo",
+            &injections,
+            std::slice::from_ref(pkg),
+            &schema_map,
+            encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(tmp.path().join(format!("src/test/java/com/example/demo/itest/{}.java", class)))
+                .unwrap();
+        (content, gaps)
+    }
+
+    /// Issue #153: an OUT param written only inside a conditional block is
+    /// NOT guaranteed — the IT must gate with assumeTrue and the gap must
+    /// be reported, never a hard `must be produced` assert.
+    #[test]
+    fn itest_gates_conditional_out_writeback_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.cond_out".into(), "pkg_t".into(), "cond_out".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("if (pIDate != null) {".into());
+        proc.java_logic_lines.push("    pSucceed.set(\"0\");".into());
+        proc.java_logic_lines.push("}".into());
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "ins".into(),
+            sql_text: "INSERT INTO t_log (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        let pkg = pkg_with_proc(proc);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(
+            content.contains("assumeTrue(pSucceed.get() != null"),
+            "conditional OUT write-back must be assumeTrue-gated:\n{}",
+            content
+        );
+        assert!(
+            !content.contains("OUT param pSucceed must be produced"),
+            "non-guaranteed OUT must not get a hard assert:\n{}",
+            content
+        );
+        assert_eq!(gaps.len(), 1, "{:?}", gaps);
+        assert!(gaps[0].detail.contains("pSucceed"), "{:?}", gaps);
+    }
+
+    /// Issue #153: a top-level `<name>.set(...)` before any return/throw
+    /// IS guaranteed — hard assertNotNull stays.
+    #[test]
+    fn itest_guaranteed_out_writeback_asserts_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.guaranteed".into(), "pkg_t".into(), "guaranteed".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("pSucceed.set(\"0\");".into());
+        proc.java_logic_lines.push("mapper.insertLog();".into());
+        let pkg = pkg_with_proc(proc);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(content.contains("assertNotNull(pSucceed.get()"), "{}", content);
+        assert!(gaps.is_empty(), "{:?}", gaps);
+    }
+
+    /// Issue #153: an early `return` before the write means some path
+    /// exits without producing the OUT — gated, not asserted.
+    #[test]
+    fn itest_early_return_breaks_out_guarantee_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.early_ret".into(), "pkg_t".into(), "early_ret".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("if (bad) { return; }".into());
+        proc.java_logic_lines.push("pSucceed.set(\"0\");".into());
+        // r6-1: a body with no mapper/service/DML effect is NOT MIGRATED —
+        // give it one so the early-return gating path stays under test.
+        proc.java_logic_lines.push("mapper.doWork();".into());
+        let pkg = pkg_with_proc(proc);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(content.contains("assumeTrue(pSucceed.get() != null"), "{}", content);
+        assert_eq!(gaps.len(), 1, "{:?}", gaps);
+    }
+
+    /// Issue #153 item4/5: a target entry with no effective assertion is
+    /// @Disabled, carries NO `// TODO:` marker, and is reported; a
+    /// non-target entry keeps the TODO marker (still disabled + reported).
+    #[test]
+    fn itest_target_no_assert_is_disabled_without_todo_153() {
+        let mut target = ProcedureInfo::new("pkg_t.tgt".into(), "pkg_t".into(), "tgt".into());
+        target.source_file = "pkg_t.sql".into();
+        target.selection = "target".into();
+        let mut other = ProcedureInfo::new("pkg_t.other".into(), "pkg_t".into(), "other".into());
+        other.source_file = "pkg_t.sql".into();
+        other.selection = "closure".into();
+        // r6-1: an empty body is NOT MIGRATED — give the non-target a real
+        // effect call so it stays in the "no effective assertion" bucket
+        // that keeps the TODO marker.
+        other.java_logic_lines.push("mapper.doWork();".into());
+        let pkg = PackageInfo {
+            package_name: "pkg_t".into(),
+            procedures: vec![target, other],
+            table_refs: Default::default(),
+            package_vars: Default::default(),
+            externally_shared_vars: Default::default(),
+            source_file: "pkg_t.sql".into(),
+            source_files: vec!["pkg_t.sql".into()],
+            comments: Vec::new(),
+            java_package: String::new(),
+            custom_types: Default::default(),
+            extra_mapper_methods: Vec::new(),
+            excluded_procedures: Vec::new(),
+        };
+        let (content, gaps) = gen_itest(&pkg);
+        // target method: disabled, no TODO marker
+        let re = regex::Regex::new(
+            r#"(?s)@org\.junit\.jupiter\.api\.Disabled\("[^"]*"\)\s*\n\s*@Test\s*\n\s*@Timeout\(value = \d+, unit = TimeUnit\.SECONDS\)\s*\n\s*void test_tgt_integration\(\) \{(.*?)\n    \}"#,
+        )
+        .unwrap();
+        let cap = re.captures(&content).unwrap_or_else(|| panic!("target test must be @Disabled:\n{}", content));
+        assert!(!cap[1].contains("TODO: Add domain-specific assertions"), "target must not carry TODO:\n{}", &cap[1]);
+        // non-target keeps the TODO marker
+        assert!(content.contains("TODO: Add domain-specific assertions"), "non-target keeps TODO:\n{}", content);
+        assert_eq!(gaps.len(), 2, "{:?}", gaps);
+    }
+    fn remote_fixture_pkg(
+    ) -> (PackageInfo, std::collections::HashMap<String, std::collections::HashMap<String, String>>) {
+        let mut proc = ProcedureInfo::new("pkg_t.sel".into(), "pkg_t".into(), "sel".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Select,
+            method_id: "s".into(),
+            sql_text: "select id from t_log where id = 1".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i".into(),
+            sql_text: "INSERT INTO t_audit (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        let mut cols = HashMap::new();
+        cols.insert("id".to_string(), "int".to_string());
+        let mut schema_map = HashMap::new();
+        schema_map.insert("t_log".to_string(), cols);
+        (pkg_with_proc(proc), schema_map)
+    }
+
+    fn gen_itest_mode(
+        pkg: &PackageInfo,
+        schema_map: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+        mode: &str,
+    ) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let injections = std::collections::HashMap::new();
+        let (class, _gaps) = write_itest_class(
+            tmp.path(),
+            pkg,
+            "com.example.demo",
+            &injections,
+            std::slice::from_ref(pkg),
+            schema_map,
+            encoding_rs::UTF_8,
+            mode,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
+        std::fs::read_to_string(tmp.path().join(format!("src/test/java/com/example/demo/itest/{}.java", class)))
+            .unwrap()
+    }
+
+    /// Issue #153 r6-2: remote mode — fixture SQL executes inline under a
+    /// FIXTURE_SCHEMA_DRIFT abort guard and the body under a FAIL-CLOSED
+    /// runtime guard: only DataAccessException aborts as a skip; every
+    /// other exception propagates and fails. Non-remote modes keep @Sql
+    /// fixtures and have no guard.
+    #[test]
+    fn itest_remote_mode_fixture_and_runtime_guards_153() {
+        let (pkg, schema_map) = remote_fixture_pkg();
+        let content = gen_itest_mode(&pkg, &schema_map, "remote");
+        assert!(content.contains("jdbcTemplate.execute(\"INSERT INTO"), "inline fixture: {}", content);
+        assert!(content.contains("FIXTURE_SCHEMA_DRIFT"), "drift guard: {}", content);
+        // Fail-closed guard shape: DataAccessException-only skip, no
+        // catch-all `Exception` -> assumeTrue(false) escape.
+        assert!(
+            content.contains("catch (org.springframework.dao.DataAccessException __itDbEx)"),
+            "fail-closed DataAccessException catch: {}",
+            content
+        );
+        assert!(
+            content.contains("FIXTURE_SCHEMA_DRIFT — remote IT aborted on schema-drift DataAccessException"),
+            "drift skip reason: {}",
+            content
+        );
+        assert!(!content.contains("catch (Exception __itRuntimeEx)"), "no fail-open catch-all: {}", content);
+        assert!(
+            content.contains("catch (org.opentest4j.TestAbortedException __itAborted)"),
+            "assumption rethrow preserved: {}",
+            content
+        );
+        assert!(
+            !content.contains("@org.springframework.test.context.jdbc.Sql(scripts = \"classpath:itest-fixtures"),
+            "remote mode must not use @Sql fixtures:\n{}",
+            content
+        );
+    }
+
+    /// Issue #153 r6-2 fault-injection regression: the guard wrapper must
+    /// ONLY catch DataAccessException — simulate the guard decision by
+    /// checking the emitted catch chain order and absence of a generic
+    /// `catch (Exception ...)`. A regression to fail-open (catch-all)
+    /// reintroduces this catch shape.
+    #[test]
+    fn itest_runtime_guard_is_fail_closed_153() {
+        let mut lines =
+            vec!["    void test_x() {".to_string(), "        service.doThing();".to_string(), "    }".to_string()];
+        wrap_itest_runtime_guard(&mut lines);
+        let body = lines.join("\n");
+        assert!(body.contains("catch (org.opentest4j.TestAbortedException"), "{}", body);
+        assert!(body.contains("catch (org.springframework.dao.DataAccessException"), "{}", body);
+        // Generic catch-all must NOT exist — anything other than
+        // DataAccessException/TestAbortedException propagates and fails.
+        assert!(!body.contains("catch (Exception"), "fail-open regression: {}", body);
+        assert!(!body.contains("catch (Throwable"), "fail-open regression: {}", body);
+        // The only skip escape is the DataAccessException branch.
+        let skips = body.matches("assumeTrue(false").count();
+        assert_eq!(skips, 1, "exactly one skip escape (DataAccessException): {}", body);
+    }
+
+    #[test]
+    fn itest_non_remote_keeps_sql_fixtures_153() {
+        let (pkg, schema_map) = remote_fixture_pkg();
+        let content = gen_itest_mode(&pkg, &schema_map, "testcontainers");
+        assert!(
+            content.contains("@org.springframework.test.context.jdbc.Sql(scripts = \"classpath:itest-fixtures"),
+            "non-remote keeps @Sql fixtures:\n{}",
+            content
+        );
+        assert!(!content.contains("__itDbEx"), "non-remote has no runtime guard:\n{}", content);
+    }
+
+    /// Issue #153: a proc whose own body emits the unresolved-fn throw
+    /// stub is @Disabled and reported — the stub throws by design.
+    #[test]
+    fn itest_disables_proc_reaching_unresolved_stub_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.bad".into(), "pkg_t".into(), "bad".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i".into(),
+            sql_text: "INSERT INTO t_audit (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc.java_logic_lines.push("        Object v = fluxgaussUnresolvedFn(\"map_object\", \"bad\", 11);".into());
+        let (content, gaps) = gen_itest(&pkg_with_proc(proc));
+        assert!(content.contains("unresolved PL/pgSQL function stub"), "{}", content);
+        assert!(gaps.iter().any(|g| g.detail.contains("unresolved PL/pgSQL function stub")), "{:?}", gaps);
+    }
+
+    /// Issue #153: the stub reachability check is transitive — a caller
+    /// of a stubbed same-package callee is disabled too.
+    #[test]
+    fn itest_disables_caller_of_stubbed_callee_153() {
+        let mut caller = ProcedureInfo::new("pkg_t.proc_a".into(), "pkg_t".into(), "proc_a".into());
+        caller.source_file = "pkg_t.sql".into();
+        caller.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i".into(),
+            sql_text: "INSERT INTO t_audit (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        caller.java_logic_lines.push("        this.procB();".into());
+        let mut callee = ProcedureInfo::new("pkg_t.proc_b".into(), "pkg_t".into(), "proc_b".into());
+        callee.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i".into(),
+            sql_text: "INSERT INTO t_audit (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        callee.java_logic_lines.push("        Object v = fluxgaussUnresolvedFn(\"map_object\", \"proc_b\", 3);".into());
+        let mut pkg = pkg_with_proc(caller);
+        pkg.procedures.push(callee);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(content.contains("test_procA_integration"), "caller IT must exist:\n{}", content);
+        let caller_block = content.split("void test_procA_integration").nth(1).unwrap_or("");
+        assert!(
+            caller_block.contains("unresolved PL/pgSQL function stub"),
+            "caller of stubbed callee must be @Disabled:\n{}",
+            content
+        );
+        assert!(gaps.iter().any(|g| g.proc_name == "proc_a"), "{:?}", gaps);
+    }
+
+    /// Issue #153: String params bound to numeric columns (INSERT column
+    /// position / UPDATE SET) or consumed by Java parse calls get numeric
+    /// literals, not 't_x' placeholders.
+    #[test]
+    fn itest_numeric_string_param_bindings_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.num".into(), "pkg_t".into(), "num".into());
+        proc.source_file = "pkg_t.sql".into();
+        for name in ["p_i_amt", "p_i_sec"] {
+            proc.parameters.push(Parameter {
+                name: name.into(),
+                java_type: "String".into(),
+                sql_type: "varchar".into(),
+                mode: None,
+                default_value: None,
+            });
+        }
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Select,
+            method_id: "s".into(),
+            sql_text: "SELECT * FROM t_num WHERE amt = #{pIAmt}".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i".into(),
+            sql_text: "INSERT INTO t_num (amt, sec) VALUES (#{pIAmt}, #{pISec})".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc.java_logic_lines.push("        Long vX = Long.parseLong(String.valueOf(pISec));".into());
+        let mut cols = HashMap::new();
+        cols.insert("amt".to_string(), "numeric(10,2)".to_string());
+        cols.insert("sec".to_string(), "varchar(20)".to_string());
+        let mut schema_map = HashMap::new();
+        schema_map.insert("t_num".to_string(), cols);
+        let content = gen_itest_mode(&pkg_with_proc(proc), &schema_map, "testcontainers");
+        assert!(content.contains("pIAmt = \"1\""), "column-bound numeric param: {}", content);
+        assert!(content.contains("pISec = \"1001\""), "java-parse numeric param: {}", content);
+    }
+
+    /// Issue #153 r6-1: a proc whose only "work" is `pOSucceed.set("0")`
+    /// plus a commented-out call must be NOT MIGRATED — @Disabled with a
+    /// NOT MIGRATED reason, NO assertEquals("0", ...) false positive, and
+    /// a `not_migrated` gap entry.
+    #[test]
+    fn itest_noop_proc_is_not_migrated_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.noop".into(), "pkg_t".into(), "noop".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("// CALL pkg_other.missing_proc(#{p_id});".into());
+        proc.java_logic_lines.push("pSucceed.set(\"0\");".into());
+        let pkg = pkg_with_proc(proc);
+        let (content, gaps) = gen_itest(&pkg);
+        assert!(content.contains("NOT MIGRATED"), "disabled reason: {}", content);
+        assert!(content.contains("@org.junit.jupiter.api.Disabled"), "must be @Disabled:\n{}", content);
+        // The trivial success-flag assert must NOT be emitted.
+        assert!(
+            !content.contains("assertEquals(\"0\", pSucceed.get()"),
+            "no-op must not ship a trivially-true assertEquals:\n{}",
+            content
+        );
+        assert!(!content.contains("assertNotNull(pSucceed.get()"), "no OUT assert on NOT MIGRATED:\n{}", content);
+        assert_eq!(gaps.len(), 1, "{:?}", gaps);
+        assert_eq!(gaps[0].category, "not_migrated", "{:?}", gaps);
+        assert!(gaps[0].detail.contains("NOT MIGRATED"), "{:?}", gaps);
+    }
+
+    /// Issue #153 r6-1: a proc with real business effect but a commented
+    /// call site is still NOT MIGRATED (the commented call is an explicit
+    /// non-migration marker, not just absence of effect).
+    #[test]
+    fn itest_commented_call_marks_not_migrated_153() {
+        let mut proc = ProcedureInfo::new("pkg_t.partial".into(), "pkg_t".into(), "partial".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.java_logic_lines.push("mapper.doWork();".into());
+        proc.java_logic_lines.push("// CALL pkg_x.unresolved(#{p_a}); // procedure not found".into());
+        assert!(proc_noop_or_commented(&proc).is_some(), "commented call must flag NOT MIGRATED");
+        // And an unresolved-fn stub in a declare-section default also flags.
+        let mut proc2 = ProcedureInfo::new("pkg_t.stub".into(), "pkg_t".into(), "stub".into());
+        proc2.java_logic_lines.push("mapper.doWork();".into());
+        proc2.local_var_defaults.insert("v_r".into(), "Object v_r = fluxgaussUnresolvedFn(\"pkg.f\");".into());
+        assert!(proc_noop_or_commented(&proc2).is_some(), "unresolved stub must flag NOT MIGRATED");
+        // A clean proc with a real call is NOT flagged.
+        let mut proc3 = ProcedureInfo::new("pkg_t.clean".into(), "pkg_t".into(), "clean".into());
+        proc3.java_logic_lines.push("mapper.doWork();".into());
+        assert!(proc_noop_or_commented(&proc3).is_none(), "clean proc must not be flagged");
+    }
+
+    /// Issue #153 r6-1: row-count asserts are deterministic-only —
+    /// single-row VALUES inserts with a provable call get `+1`; deletes,
+    /// updates, multi-row and INSERT…SELECT never produce a delta, and a
+    /// non-provable DML taints its table.
+    #[test]
+    fn assertable_row_counts_deterministic_only_153() {
+        // Provable single-row insert → +1.
+        let mut proc = ProcedureInfo::new("pkg_t.ins".into(), "pkg_t".into(), "ins".into());
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i1".into(),
+            sql_text: "INSERT INTO t_one (id) VALUES (#{p_id})".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc.java_logic_lines.push("mapper.i1(pID);".into());
+        assert_eq!(assertable_row_counts(&proc), vec![("t_one".to_string(), 1i64)]);
+
+        // Same table also hit by a DELETE → data-dependent → tainted out.
+        let mut proc2 = ProcedureInfo::new("pkg_t.mixed".into(), "pkg_t".into(), "mixed".into());
+        proc2.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i1".into(),
+            sql_text: "INSERT INTO t_x (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc2.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Delete,
+            method_id: "d1".into(),
+            sql_text: "DELETE FROM t_x WHERE id = #{p_id}".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc2.java_logic_lines.push("mapper.i1(pID);".into());
+        proc2.java_logic_lines.push("mapper.d1(pID);".into());
+        assert!(
+            assertable_row_counts(&proc2).is_empty(),
+            "mixed DML taints the table: {:?}",
+            assertable_row_counts(&proc2)
+        );
+
+        // Multi-row VALUES → not single-row → no delta.
+        let mut proc3 = ProcedureInfo::new("pkg_t.multi".into(), "pkg_t".into(), "multi".into());
+        proc3.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i2".into(),
+            sql_text: "INSERT INTO t_m (id) VALUES (1), (2)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc3.java_logic_lines.push("mapper.i2();".into());
+        assert!(assertable_row_counts(&proc3).is_empty(), "multi-row insert has no deterministic delta");
+
+        // INSERT…SELECT → not VALUES → no delta.
+        let mut proc4 = ProcedureInfo::new("pkg_t.isel".into(), "pkg_t".into(), "isel".into());
+        proc4.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "i3".into(),
+            sql_text: "INSERT INTO t_s (id) SELECT id FROM t_src".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        proc4.java_logic_lines.push("mapper.i3();".into());
+        assert!(assertable_row_counts(&proc4).is_empty(), "INSERT..SELECT row count is data-dependent");
+    }
+}
+
+/// Issue #153: an OUT param's write-back is "guaranteed" only when the
+/// generated body contains a top-level (brace depth 0) `<name>.set(...)`
+/// write that no `return`/`throw` can bypass. Writes inside IF/loop/try
+/// blocks, writes only through callee OUT carriers, and stub bodies are
+/// NOT guaranteed — the IT must gate on `assumeTrue` instead of asserting
+/// `OUT param ... must be produced` unconditionally (59 false failures on
+/// the 16-seed corpus came from exactly this assumption).
+pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &str) -> bool {
+    if java_name.is_empty() {
+        return false;
+    }
+    let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).expect("set_re");
+    let exit_re = regex::Regex::new(r"\b(?:return|throw)\b").expect("exit_re");
+    let mut depth = 0i32;
+    for line in &proc.java_logic_lines {
+        let t = line.trim();
+        // Comment lines carry no executable structure — a `// x.set(..)`
+        // dump must not count as a write-back, and braces inside comments
+        // must not perturb the depth track.
+        if t.starts_with("//") {
+            continue;
+        }
+        if let Some(m) = set_re.find(t) {
+            // Effective depth at the match position: same-line braces before
+            // `.set(` (e.g. `if (c) { x.set(..) }`) still count as nested.
+            let prefix = &t[..m.start()];
+            let line_depth = depth + prefix.matches('{').count() as i32 - prefix.matches('}').count() as i32;
+            if line_depth <= 0 && !exit_re.is_match(prefix) {
+                return true;
+            }
+        }
+        if exit_re.is_match(t) {
+            // A return/throw anywhere before a top-level write means some
+            // path can exit without producing the OUT value.
+            return false;
+        }
+        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+    false
+}
+
+/// Issue #158: `String.valueOf` → `_strOrNull` NULL passthrough means a
+/// guaranteed OUT write can legitimately store `null` (e.g.
+/// `pX.set(_strOrNull(mapper.call(...)))`). Returns true when ANY
+/// `<name>.set(...)` argument in the proc body is not provably
+/// non-null-shaped — callers must then gate the produced-value check with
+/// `assumeTrue` instead of a hard `assertNotNull`, since null is a
+/// faithful PL/pgSQL result on that path.
+pub(crate) fn out_param_may_write_null(proc: &ProcedureInfo, java_name: &str) -> bool {
+    if java_name.is_empty() {
+        return false;
+    }
+    let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).expect("set_re");
+    for line in &proc.java_logic_lines {
+        let t = line.trim();
+        if t.starts_with("//") {
+            continue;
+        }
+        for m in set_re.find_iter(t) {
+            // Extract the balanced-paren argument following `set(`.
+            let bytes = t.as_bytes();
+            let mut i = m.end();
+            let mut depth = 1i32;
+            let start = i;
+            while i < bytes.len() && depth > 0 {
+                match bytes[i] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            if !java_expr_nonnull_shaped(&t[start..i.saturating_sub(1)]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Conservative non-null shape check for a Java expression: literals,
+/// `String.valueOf(...)` (never returns null), `new ...`, primitive
+/// unboxers, and `.concat(...)` chains rooted in a literal. Everything
+/// else (identifiers, mapper/service calls, `_strOrNull`, ternaries) may
+/// produce null.
+fn java_expr_nonnull_shaped(arg: &str) -> bool {
+    let a = arg.trim();
+    if a.is_empty() {
+        return false;
+    }
+    a.starts_with('"')
+        || a.starts_with('\'')
+        || a.starts_with("String.valueOf(")
+        || a.starts_with("new ")
+        || a == "true"
+        || a == "false"
+        || a.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
+        || [
+            ".longValue()",
+            ".intValue()",
+            ".doubleValue()",
+            ".floatValue()",
+            ".booleanValue()",
+            ".shortValue()",
+            ".byteValue()",
+        ]
+        .iter()
+        .any(|suf| a.ends_with(suf))
+}
+
+/// Issue #153 r6-1: a proc is NOT MIGRATED when its emitted service body
+/// carries an explicit non-migration marker — a commented-out call
+/// (`// CALL …`, `procedure not found`, arity-exceeded call dumps) or an
+/// `fluxgaussUnresolvedFn(` throw stub — or, for procedures, when the body
+/// has no executable business effect at all (only OUT-param `.set(...)`
+/// writes, local declarations/assignments and control flow; no mapper
+/// call, no cross-service call, no `this.` call, no DML). Such methods
+/// must never ship an enabled IT with trivially passing asserts (e.g.
+/// `pOSucceed.set("0")` + a commented call still satisfies
+/// `assertEquals("0", …)`).
+/// Returns `(reason, callee)` — callee is the unmigrated call target
+/// (`pkg.proc` from `// CALL …` or the `fluxgaussUnresolvedFn("…")` arg),
+/// "-" when no specific callee is identifiable.
+pub(crate) fn proc_noop_or_commented(proc: &ProcedureInfo) -> Option<(String, String)> {
+    static CALL_COMMENT_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"//\s*CALL\b|procedure not found").unwrap());
+    static CALL_TARGET_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)CALL\s+([A-Za-z_][\w.]*)").unwrap());
+    static UNRESOLVED_ARG_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"fluxgaussUnresolvedFn\s*\(\s*"([^"]+)""#).unwrap());
+    static EFFECT_CALL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:mapper|this|\w+Mapper|\w+Service)\s*\.\s*[A-Za-z_]\w*\s*\(").unwrap()
+    });
+    let mut saw_effect = !proc.dml_statements.is_empty();
+    let mut fields: Vec<&String> = proc.java_logic_lines.iter().collect();
+    fields.extend(proc.local_var_defaults.values());
+    fields.extend(proc.var_assignments.values());
+    fields.extend(proc.cursor_decls.values());
+    for l in &fields {
+        let t = l.trim();
+        if CALL_COMMENT_RE.is_match(t) {
+            let callee = CALL_TARGET_RE.captures(t).map(|c| c[1].to_string()).unwrap_or_else(|| "-".to_string());
+            return Some((
+                "commented/unresolved call site (`// CALL` / `procedure not found`) — callee not migrated".to_string(),
+                callee,
+            ));
+        }
+        if t.contains("fluxgaussUnresolvedFn(") {
+            let callee = UNRESOLVED_ARG_RE.captures(t).map(|c| c[1].to_string()).unwrap_or_else(|| "-".to_string());
+            return Some(("unresolved PL/pgSQL function stub (`fluxgaussUnresolvedFn`)".to_string(), callee));
+        }
+        if !saw_effect && EFFECT_CALL_RE.is_match(t) {
+            saw_effect = true;
+        }
+    }
+    // Functions return a value — that IS the observable effect, so the
+    // no-business-effect check only applies to procedures.
+    if !proc.is_function && !saw_effect {
+        return Some((
+            "no executable business effect — body reduces to OUT assignments/local vars (no mapper/service/DML call)"
+                .to_string(),
+            "-".to_string(),
+        ));
+    }
+    None
+}
+
+/// Issue #153 r6-1: deterministic row-count deltas only. An INSERT is
+/// count-deterministic iff it is a single-row `INSERT … VALUES (…)`
+/// (no SELECT source, no multi-tuple) whose mapper call is provably on
+/// the success path. DELETE deltas are data-dependent, UPDATE never
+/// changes COUNT(*), and INSERT…SELECT/conditional inserts are
+/// unpredictable — all are excluded so a no-write run cannot pass a
+/// `>=`/`<=`/`=` count assertion.
+pub(crate) fn assertable_row_counts(proc: &ProcedureInfo) -> Vec<(String, i64)> {
+    static INSERT_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)insert\s+into\s+(\w+)").unwrap());
+    static DELETE_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)delete\s+from\s+(\w+)").unwrap());
+    let mut deltas: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut tainted: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for dml in &proc.dml_statements {
+        let lower = dml.sql_text.to_lowercase();
+        let tbl = INSERT_RE
+            .captures(&lower)
+            .map(|c| c[1].to_string())
+            .or_else(|| DELETE_RE.captures(&lower).map(|c| c[1].to_string()))
+            .or_else(|| DML_TABLE_RE.captures(&lower).map(|c| c[1].to_string()));
+        let Some(tbl) = tbl else { continue };
+        if is_system_object(&tbl) {
+            continue;
+        }
+        let provable = matches!(dml.sql_type, crate::types::DmlType::Insert)
+            && !dml.is_forall_batch
+            && single_row_values_insert(&dml.sql_text)
+            && super::test::dml_call_success_path_provable(proc, "", &dml.method_id);
+        if std::env::var("FG_DEBUG_ROWCOUNTS").is_ok() {
+            eprintln!(
+                "ROWCOUNT {}::{} tbl={} type={:?} forall={} single={} provable={}",
+                proc.proc_name,
+                dml.method_id,
+                tbl,
+                dml.sql_type,
+                dml.is_forall_batch,
+                single_row_values_insert(&dml.sql_text),
+                provable
+            );
+        }
+        if provable {
+            *deltas.entry(tbl).or_default() += 1;
+        } else {
+            tainted.insert(tbl);
+        }
+    }
+    deltas.into_iter().filter(|(t, _)| !tainted.contains(t)).take(3).collect()
+}
+
+/// True iff `sql` is `INSERT … VALUES (<single tuple>)` with nothing but
+/// an optional `;` after the closing paren — i.e. exactly one row.
+fn single_row_values_insert(sql: &str) -> bool {
+    let lower = sql.trim().to_lowercase();
+    let Some(vpos) = lower.find("values") else { return false };
+    // `values` must be a keyword boundary, not part of an identifier.
+    let before = lower[..vpos].chars().last();
+    if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    let rest = lower[vpos + "values".len()..].trim_start();
+    if !rest.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut close = None;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(e) = close else { return false };
+    rest[e + 1..].trim().trim_end_matches(';').trim().is_empty()
 }
 
 pub fn write_abstract_integration_test(
@@ -322,6 +1563,8 @@ pub fn write_abstract_integration_test(
     w.line(&format!("package {}.itest;", base_package));
     w.blank();
     w.line("import org.springframework.boot.test.context.SpringBootTest;");
+    w.line("import org.springframework.beans.factory.annotation.Autowired;");
+    w.line("import org.springframework.jdbc.core.JdbcTemplate;");
     w.line("import org.springframework.test.context.ActiveProfiles;");
     w.line("import org.springframework.test.context.jdbc.Sql;");
     w.line("import org.springframework.test.context.jdbc.SqlMergeMode;");
@@ -331,6 +1574,11 @@ pub fn write_abstract_integration_test(
     w.line("@SqlMergeMode(SqlMergeMode.MergeMode.MERGE)");
     w.line("@Sql(scripts = \"classpath:itest-schema.sql\", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)");
     w.line("public abstract class AbstractIntegrationTest {");
+    // Issue #148: side-effect row-count assertions
+    w.push_indent();
+    w.line("@Autowired");
+    w.line("protected JdbcTemplate jdbcTemplate;");
+    w.pop_indent();
     w.line("}");
 
     std::fs::create_dir_all(&itest_dir)?;
@@ -359,6 +1607,8 @@ static CONSTRAINT_SPLIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyL
 });
 static INLINE_COMMENT_RE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\s*/\*.*?\*/").unwrap());
+static XMLTYPE_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bxmltype\b").unwrap());
 
 static ON_CONFLICT_RE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"on\s+conflict\s*\(\s*(\w+)").unwrap());
@@ -377,6 +1627,7 @@ pub fn write_itest_schema_sql(
     precomputed_schema_map: &HashMap<String, HashMap<String, String>>,
     mode: &str,
     encoding: &'static Encoding,
+    sql_fn_deps: &crate::sql_fn_dep::SqlFnDeps,
 ) -> std::io::Result<()> {
     let schema_map = precomputed_schema_map;
 
@@ -448,13 +1699,21 @@ pub fn write_itest_schema_sql(
 
     let mut lines: Vec<String> = Vec::new();
     let is_remote = mode.trim().eq_ignore_ascii_case("remote");
+    // Issue #153: in remote mode the target schema already owns the real
+    // sequences — a bare CREATE SEQUENCE fails on rerun (GaussDB/openGauss
+    // have no CREATE SEQUENCE IF NOT EXISTS and ScriptUtils cannot parse
+    // $$-quoted DO guards), and DROP would destroy live sequence state.
+    // Remote mode therefore emits no sequence DDL: existing sequences keep
+    // their values; a genuinely missing one fails loudly at nextval time.
     if !is_remote {
         for seq in sorted(&sequences_needed) {
             lines.push(format!("DROP SEQUENCE IF EXISTS {} CASCADE;", seq));
         }
-    }
-    for seq in sorted(&sequences_needed) {
-        lines.push(format!("CREATE SEQUENCE IF NOT EXISTS {} START WITH 1 INCREMENT BY 1;", seq));
+        for seq in sorted(&sequences_needed) {
+            // Issue #145 B4 (Python `_write_itest_schema_sql` 对偶): openGauss
+            // 不支持 CREATE SEQUENCE IF NOT EXISTS（语法错误）。
+            lines.push(format!("CREATE SEQUENCE {} START WITH 1 INCREMENT BY 1;", seq));
+        }
     }
     if !sequences_needed.is_empty() {
         lines.push(String::new());
@@ -504,6 +1763,9 @@ pub fn write_itest_schema_sql(
             if effective_type.to_lowercase().starts_with("number") {
                 effective_type = effective_type.replace("number", "numeric").replace("NUMBER", "numeric");
             }
+            // Issue #145 B4 (Python `re.sub(r'\bxmltype\b','xml',...)` 对偶):
+            // Oracle 风格 XMLTYPE 列在 openGauss/PG 侧映射为 xml。
+            effective_type = XMLTYPE_RE.replace_all(&effective_type, "xml").to_string();
             if col_lower == "id" && effective_type.to_uppercase().trim() == "BIGINT" && auto_id_tables.contains(&table)
             {
                 effective_type = "BIGSERIAL".to_string();
@@ -540,14 +1802,30 @@ pub fn write_itest_schema_sql(
     }
 
     if schema_map.contains_key("t_products") {
-        lines.push("INSERT INTO \"t_products\" (id, name, price, stock_qty, active) VALUES (1, 'Test Product', 10.00, 100, true) ON CONFLICT DO NOTHING;".to_string());
+        // openGauss/GaussDB rejects PostgreSQL `ON CONFLICT` — use a portable
+        // NOT EXISTS guard so the per-method @Sql rerun stays idempotent.
+        lines.push("INSERT INTO \"t_products\" (id, name, price, stock_qty, active) SELECT 1, 'Test Product', 10.00, 100, true WHERE NOT EXISTS (SELECT 1 FROM \"t_products\" WHERE id = 1);".to_string());
     }
 
-    let content = lines.join("\n");
+    // Issue #153 r7-1: deployable SQL function dependencies ride along in the
+    // same script (after all tables) and in the standalone db/functions.sql
+    // deployment artifact — identical CREATE FUNCTION content in both.
+    let fn_block = crate::sql_fn_dep::deployable_functions_sql(sql_fn_deps);
+    let content = format!("{}{}", lines.join("\n"), fn_block);
     let res_dir = base_path.join("src/test/resources");
     std::fs::create_dir_all(&res_dir)?;
     let (encoded, _, _) = encoding.encode(&content);
     std::fs::write(res_dir.join("itest-schema.sql"), encoded)?;
+    if !fn_block.is_empty() {
+        let db_dir = base_path.join("db");
+        std::fs::create_dir_all(&db_dir)?;
+        let functions_sql = format!(
+            "-- Deployable SQL function dependencies extracted from mapper SQL.\n-- Identical CREATE FUNCTION statements also appended to src/test/resources/itest-schema.sql.\n{}",
+            fn_block
+        );
+        let (fenc, _, _) = encoding.encode(&functions_sql);
+        std::fs::write(db_dir.join("functions.sql"), fenc)?;
+    }
     Ok(())
 }
 
@@ -1298,15 +2576,126 @@ fn add_transitive_tables(
     }
 }
 
+/// Issue #153: true when executing `proc` can reach a generated
+/// `fluxgaussUnresolvedFn(...)` throw stub — directly in its own
+/// `java_logic_lines`, or through same-package (`this.x(`) /
+/// cross-package (`xService.y(`) calls, depth-limited. ITs for such
+/// procs are @Disabled (fail-closed): the stub throws by design, so
+/// running the test would only produce a deterministic
+/// UnsupportedOperationException error.
+pub(crate) fn proc_reaches_unresolved_stub(
+    proc: &ProcedureInfo,
+    pkg: &PackageInfo,
+    all_packages: &[PackageInfo],
+    service_injections: &std::collections::HashMap<String, String>,
+    depth: usize,
+    visited: &mut HashSet<String>,
+) -> bool {
+    const MAX_DEPTH: usize = 3;
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    if !visited.insert(format!("{}:{}", pkg.package_name, proc.proc_name)) {
+        return false;
+    }
+    // Issue #153 r4: the `fluxgaussUnresolvedFn` stub can also sit in
+    // declare-section initializers (`local_var_defaults`), assignment RHS
+    // (`var_assignments`) and cursor declarations — all rendered into the
+    // service body unconditionally. Same union analyze.rs uses for
+    // cross-service call scanning.
+    let own_has_stub = proc
+        .java_logic_lines
+        .iter()
+        .chain(proc.local_var_defaults.values())
+        .chain(proc.var_assignments.values())
+        .chain(proc.cursor_decls.values())
+        .any(|l| l.contains("fluxgaussUnresolvedFn("));
+    if own_has_stub {
+        return true;
+    }
+    let self_call_re = regex::Regex::new(r"\bthis\.(\w+)\s*\(").unwrap();
+    for line in &proc.java_logic_lines {
+        for cap in self_call_re.captures_iter(line) {
+            let proc_name = crate::naming::java_method_to_snake(&cap[1]);
+            if let Some(tp) = pkg.procedures.iter().find(|tp| tp.proc_name == proc_name) {
+                if proc_reaches_unresolved_stub(tp, pkg, all_packages, service_injections, depth + 1, visited) {
+                    return true;
+                }
+            }
+        }
+        for cap in CROSS_CALL_RE.captures_iter(line) {
+            let svc_var = &cap[1];
+            let proc_name = crate::naming::java_method_to_snake(&cap[2]);
+            // Resolve the injected service var to its package: prefer the
+            // explicit injection map, fall back to the conventional
+            // `<lowerCamel(ClassName)>Service` var name.
+            let resolved_pkg: Option<&PackageInfo> = service_injections
+                .get(svc_var)
+                .and_then(|pn| all_packages.iter().find(|ap| &ap.package_name == pn))
+                .or_else(|| {
+                    all_packages.iter().find(|ap| {
+                        format!("{}Service", lowercase_first(&package_to_classname(&ap.package_name))) == *svc_var
+                    })
+                });
+            if let Some(ap) = resolved_pkg {
+                if let Some(tp) = ap.procedures.iter().find(|tp| tp.proc_name == proc_name) {
+                    if proc_reaches_unresolved_stub(tp, ap, all_packages, service_injections, depth + 1, visited) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Issue #153 r6-2: wrap a generated IT method body (everything after the
+/// `void test_x() {` signature up to the closing brace) in a runtime
+/// guard — FAIL-CLOSED. Only `org.springframework.dao.DataAccessException`
+/// (the graded FIXTURE_SCHEMA_DRIFT family: missing table/column/type on
+/// the remote schema, surfaced by fixture JDBC or mapper SQL) aborts the
+/// test as a skipped assumption. Every other exception — NPE, NumberFormat,
+/// ClassCast, BusinessException, non-DataAccess SQL errors — propagates
+/// and FAILS the test; there is no catch-all `assumeTrue(false)` escape.
+/// `AssertionError` is an `Error`, not an `Exception`, so real assertion
+/// failures still fail; `TestAbortedException` is rethrown unchanged so
+/// assumption gates keep their specific skip reason.
+fn wrap_itest_runtime_guard(lines: &mut Vec<String>) {
+    let sig = match lines.iter().position(|l| l.starts_with("    void ") && l.trim_end().ends_with('{')) {
+        Some(i) => i,
+        None => return,
+    };
+    let close = match lines.iter().rposition(|l| l.trim() == "}") {
+        Some(i) => i,
+        None => return,
+    };
+    lines.insert(sig + 1, "        try {".to_string());
+    for l in lines.iter_mut().take(close + 1).skip(sig + 2) {
+        if !l.trim().is_empty() {
+            *l = format!("    {}", l);
+        }
+    }
+    let close = close + 1;
+    lines.insert(close, "        } catch (org.opentest4j.TestAbortedException __itAborted) {".to_string());
+    lines.insert(close + 1, "            throw __itAborted;".to_string());
+    lines.insert(close + 2, "        } catch (org.springframework.dao.DataAccessException __itDbEx) {".to_string());
+    lines.insert(
+        close + 3,
+        "            org.junit.jupiter.api.Assumptions.assumeTrue(false, \"FIXTURE_SCHEMA_DRIFT — remote IT aborted on schema-drift DataAccessException: \" + __itDbEx.getClass().getSimpleName() + \": \" + __itDbEx.getMessage());"
+            .to_string(),
+    );
+    lines.insert(close + 4, "        }".to_string());
+}
+
 fn write_fixtures(
     base_path: &Path,
     proc: &ProcedureInfo,
     pkg: &PackageInfo,
     test_data: &HashMap<String, HashMap<String, String>>,
     encoding: &'static Encoding,
-) -> std::io::Result<String> {
+) -> std::io::Result<(String, Vec<String>)> {
     if test_data.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     }
     let mut lines: Vec<String> = Vec::new();
     let skip_prefixes = ["constraint", "check", "primary", "foreign", "unique", "index", "like"];
@@ -1350,15 +2739,16 @@ fn write_fixtures(
         ));
     }
     if lines.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     }
+    let statements = lines.clone();
     let content = lines.join("\n");
     let fixtures_dir = base_path.join("src/test/resources/itest-fixtures");
     std::fs::create_dir_all(&fixtures_dir)?;
     let fname = format!("{}_{}.sql", strip_schema_prefix(&pkg.package_name), proc.proc_name);
     let (encoded, _, _) = encoding.encode(&content);
     std::fs::write(fixtures_dir.join(&fname), encoded)?;
-    Ok(format!("classpath:itest-fixtures/{}", fname))
+    Ok((format!("classpath:itest-fixtures/{}", fname), statements))
 }
 
 fn generate_test_value(col_name: &str, sql_type: &str) -> String {
@@ -1462,18 +2852,293 @@ fn extract_table_from_update_delete(sql: &str) -> Option<String> {
     re.captures(sql).map(|caps| caps.get(1).unwrap().as_str().to_lowercase())
 }
 
-fn extract_numeric_string_params(proc: &ProcedureInfo) -> HashSet<String> {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"to_number\s*\(\s*#?\{?(\w+)").unwrap());
-    let mut result = HashSet::new();
+/// Issue #153: params that must receive a numeric-looking literal instead
+/// of the default `'t_<name>'` placeholder. Detected via (a) `to_number(...)`
+/// in DML, (b) binding to a numeric-typed column through INSERT column
+/// position or UPDATE SET, (c) consumption by a Java numeric parse call
+/// (`Long.parseLong`, `Integer.parseInt`, `new BigDecimal`, ...) in the
+/// generated logic. SQL-side uses get `"1"`; Java-parse uses get `"1001"`
+/// because generated code may substring the param before parsing (a
+/// 1-char value would produce an out-of-bounds substring).
+fn extract_numeric_string_params(
+    proc: &ProcedureInfo,
+    schema_map: &HashMap<String, HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut result: HashMap<String, String> = HashMap::new();
+    let valid_names: HashSet<String> = proc
+        .parameters
+        .iter()
+        .filter(|p| !p.is_out())
+        .flat_map(|p| [p.name.to_lowercase(), snake_to_camel(&p.name).to_lowercase()])
+        .collect();
+    if valid_names.is_empty() {
+        return result;
+    }
+    let mark = |result: &mut HashMap<String, String>, name: &str, lit: &str| {
+        let k = name.to_lowercase();
+        if valid_names.contains(&k) {
+            // Longer literals win: "10010101" (substring-safe) > "1001" > "1".
+            match result.get(&k) {
+                Some(prev) if prev.len() >= lit.len() => {}
+                _ => {
+                    result.insert(k, lit.to_string());
+                }
+            }
+        }
+    };
+
+    static TO_NUMBER_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let to_number_re = TO_NUMBER_RE.get_or_init(|| regex::Regex::new(r"to_number\s*\(\s*#?\{?(\w+)").unwrap());
     for dml in &proc.dml_statements {
-        for caps in re.captures_iter(&dml.sql_text) {
+        for caps in to_number_re.captures_iter(&dml.sql_text) {
             if let Some(m) = caps.get(1) {
-                result.insert(m.as_str().to_lowercase());
+                mark(&mut result, m.as_str(), "1");
+            }
+        }
+        collect_numeric_column_bindings(&dml.sql_text, schema_map, &valid_names, &mut |n| mark(&mut result, n, "1"));
+    }
+
+    // (c) Java-side numeric parse consumption: any in-param identifier
+    // appearing on a line that also contains a parse call. Declare-section
+    // lines may keep snake_case names while java_logic_lines use camelCase —
+    // match both forms.
+    let mut form_to_key: HashMap<String, String> = HashMap::new();
+    for p in proc.parameters.iter().filter(|p| !p.is_out() && p.java_type == "String") {
+        let lower = p.name.to_lowercase();
+        form_to_key.insert(snake_to_camel(&p.name), lower.clone());
+        form_to_key.insert(p.name.clone(), lower);
+    }
+    if !form_to_key.is_empty() {
+        static JAVA_NUM_PARSE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let parse_re = JAVA_NUM_PARSE_RE.get_or_init(|| {
+            regex::Regex::new(
+                r"(?i)\b(?:parse(?:Int|Long|Double|Float|Short|Byte)|to_number|toNumber|_toLong|_toInteger|_toDouble|_toBigDecimal|new\s+BigDecimal|new\s+BigInteger)\s*\(",
+            )
+            .unwrap()
+        });
+        let mut forms: Vec<String> = form_to_key.keys().cloned().collect();
+        forms.sort();
+        forms.dedup();
+        let alt = forms.iter().map(|f| regex::escape(f)).collect::<Vec<_>>().join("|");
+        let param_re = regex::Regex::new(&format!(r"\b(?:{})\b", alt)).unwrap();
+        // Declare-section initializers (local_var_defaults/var_assignments/
+        // cursor_decls) render into the method body too — scan them as well.
+        // local_var_defaults stores the PRE-coercion expr; the emitted decl
+        // applies coerce_default_value (e.g. wraps in `_toLong(`), so scan the
+        // coerced form too or substring→numeric defaults are missed.
+        let coerced_defaults: Vec<String> = proc
+            .local_var_defaults
+            .iter()
+            .map(|(k, v)| {
+                let vt = proc.local_vars.get(k).map(String::as_str).unwrap_or("Object");
+                crate::generate::service::coerce_default_value(vt, v, Some(proc))
+            })
+            .collect();
+        let decl_lines: Vec<&String> = proc
+            .local_var_defaults
+            .values()
+            .chain(proc.var_assignments.values())
+            .chain(proc.cursor_decls.values())
+            .collect();
+        for line in proc.java_logic_lines.iter().chain(decl_lines.iter().copied()).chain(coerced_defaults.iter()) {
+            if !parse_re.is_match(line) {
+                continue;
+            }
+            if std::env::var("FG_DEBUG_NUMPARAMS").is_ok() {
+                eprintln!("NUMPARAM-SCAN {} :: {}", proc.proc_name, line.trim());
+            }
+            // Substring-then-parse needs >= 8 chars (yyyyMMdd-shaped slices);
+            // a bare parse only needs a few digits.
+            let lit = if line.contains("substring") || line.contains("substr") { "10010101" } else { "1001" };
+            for caps in param_re.captures_iter(line) {
+                if let Some(m) = caps.get(0) {
+                    if let Some(lower) = form_to_key.get(m.as_str()) {
+                        mark(&mut result, lower, lit);
+                    }
+                }
             }
         }
     }
     result
+}
+
+/// `numeric`/`decimal`/`int`/`float`/... SQL types — token match so
+/// "interval"/"point" don't false-positive on "int".
+fn is_numeric_sql_type(sql_type: &str) -> bool {
+    const NUMERIC_TYPES: [&str; 20] = [
+        "numeric",
+        "decimal",
+        "number",
+        "dec",
+        "int",
+        "int2",
+        "int4",
+        "int8",
+        "integer",
+        "bigint",
+        "smallint",
+        "tinyint",
+        "float",
+        "float4",
+        "float8",
+        "double",
+        "real",
+        "serial",
+        "bigserial",
+        "money",
+    ];
+    sql_type.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| NUMERIC_TYPES.contains(&t))
+}
+
+/// Split a SQL list on top-level commas (paren depth 0, outside quotes).
+fn split_top_level_commas(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut in_quote = false;
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '\'' => in_quote = !in_quote,
+            '(' if !in_quote => depth += 1,
+            ')' if !in_quote => depth -= 1,
+            ',' if !in_quote && depth == 0 => {
+                out.push(s[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(s[start..].trim().to_string());
+    out
+}
+
+/// Extract a bound parameter name from a SQL value/assignment expression:
+/// `#{name}`, `${name}`, or a bare identifier that is a known param.
+fn expr_param_name(expr: &str, valid_names: &HashSet<String>) -> Option<String> {
+    static BIND_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let bind_re = BIND_RE.get_or_init(|| regex::Regex::new(r#"#\{\s*(\w+)|\$\{\s*(\w+)\}"#).unwrap());
+    if let Some(caps) = bind_re.captures(expr) {
+        let name = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
+        return Some(name.to_string());
+    }
+    let t = expr.trim().trim_end_matches(';').trim();
+    if t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && t.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && valid_names.contains(&t.to_lowercase())
+    {
+        return Some(t.to_string());
+    }
+    None
+}
+
+fn schema_col_type<'a>(
+    schema_map: &'a HashMap<String, HashMap<String, String>>,
+    table: &str,
+    col: &str,
+) -> Option<&'a String> {
+    let cols = schema_map.get(&table.to_lowercase())?;
+    cols.get(col)
+        .or_else(|| cols.get(&col.to_lowercase()))
+        .or_else(|| cols.iter().find(|(k, _)| k.eq_ignore_ascii_case(col)).map(|(_, v)| v))
+}
+
+/// Issue #153: mark String params bound to numeric-typed columns —
+/// `INSERT INTO t (c1, c2) VALUES (#{a}, #{b})` positionally, and
+/// `UPDATE t SET c1 = #{a}` by assignment. Prevents `'t_x'` literals
+/// reaching numeric columns (`invalid input syntax for type numeric`).
+fn collect_numeric_column_bindings(
+    sql: &str,
+    schema_map: &HashMap<String, HashMap<String, String>>,
+    valid_names: &HashSet<String>,
+    mark: &mut dyn FnMut(&str),
+) {
+    static INSERT_COLS_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let insert_re = INSERT_COLS_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\binsert\s+into\s+(?:\w+\.)?(\w+)\s*\(([^)]*)\)\s*values\s*\(").unwrap()
+    });
+    if let Some(caps) = insert_re.captures(sql) {
+        let table = caps[1].to_lowercase();
+        let cols: Vec<String> =
+            split_top_level_commas(&caps[2]).iter().map(|c| c.trim_matches('"').trim().to_lowercase()).collect();
+        // Values start right after the regex match; scan to the matching
+        // close paren of the first row group.
+        let vals_start = caps.get(0).unwrap().end();
+        let rest = &sql[vals_start..];
+        let mut depth = 1i32;
+        let mut end = rest.len();
+        let mut in_quote = false;
+        for (i, c) in rest.char_indices() {
+            match c {
+                '\'' => in_quote = !in_quote,
+                '(' if !in_quote => depth += 1,
+                ')' if !in_quote => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let vals = split_top_level_commas(&rest[..end]);
+        for (col, val) in cols.iter().zip(vals.iter()) {
+            if let Some(ty) = schema_col_type(schema_map, &table, col) {
+                if is_numeric_sql_type(ty) {
+                    if let Some(p) = expr_param_name(val, valid_names) {
+                        mark(&p);
+                    }
+                }
+            }
+        }
+    }
+
+    static UPDATE_SET_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let update_re =
+        UPDATE_SET_RE.get_or_init(|| regex::Regex::new(r"(?i)\bupdate\s+(?:\w+\.)?(\w+)\s+set\s+").unwrap());
+    if let Some(caps) = update_re.captures(sql) {
+        let table = caps[1].to_lowercase();
+        let set_start = caps.get(0).unwrap().end();
+        let rest = &sql[set_start..];
+        // SET clause ends at top-level WHERE / end of statement.
+        let mut clause_end = rest.len();
+        let mut depth = 0i32;
+        let mut in_quote = false;
+        let lower_rest = rest.to_lowercase();
+        for (i, c) in rest.char_indices() {
+            match c {
+                '\'' => in_quote = !in_quote,
+                '(' if !in_quote => depth += 1,
+                ')' if !in_quote => depth -= 1,
+                ';' if !in_quote && depth == 0 => {
+                    clause_end = i;
+                    break;
+                }
+                _ if !in_quote
+                    && depth == 0
+                    && lower_rest[i..].starts_with("where")
+                    && (i == 0 || !rest[..i].chars().last().is_some_and(|p| p.is_ascii_alphanumeric() || p == '_')) =>
+                {
+                    clause_end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        for assign in split_top_level_commas(&rest[..clause_end]) {
+            if let Some(eq) = assign.find('=') {
+                let col = assign[..eq].trim().trim_matches('"').to_lowercase();
+                let expr = &assign[eq + 1..];
+                if let Some(ty) = schema_col_type(schema_map, &table, &col) {
+                    if is_numeric_sql_type(ty) {
+                        if let Some(p) = expr_param_name(expr, valid_names) {
+                            mark(&p);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn collect_dollar_interpolation_params(proc: &ProcedureInfo) -> HashMap<String, String> {
@@ -1791,6 +3456,8 @@ mod tests {
             &[],
             &HashMap::new(),
             encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -1833,6 +3500,8 @@ mod tests {
             &[],
             &HashMap::new(),
             encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -1870,6 +3539,8 @@ mod tests {
             &[],
             &HashMap::new(),
             encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -1903,6 +3574,8 @@ mod tests {
             &[],
             &HashMap::new(),
             encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -1941,6 +3614,8 @@ mod tests {
             &[],
             &HashMap::new(),
             encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -1974,6 +3649,8 @@ mod tests {
             &[pkg.clone()],
             &HashMap::new(),
             encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(
@@ -1997,7 +3674,15 @@ mod tests {
         });
         let pkg = make_pkg("pkg_inventory", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
-        write_itest_schema_sql(dir.path(), &[pkg], &HashMap::new(), "testcontainers", encoding_rs::UTF_8).unwrap();
+        write_itest_schema_sql(
+            dir.path(),
+            &[pkg],
+            &HashMap::new(),
+            "testcontainers",
+            encoding_rs::UTF_8,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
         let schema_path = dir.path().join("src/test/resources/itest-schema.sql");
         assert!(schema_path.exists());
         let content = std::fs::read_to_string(&schema_path).unwrap();
@@ -2031,8 +3716,15 @@ mod tests {
         schema_map.insert("public".to_string(), pub_schema);
 
         let dir = tempfile::tempdir().unwrap();
-        write_itest_schema_sql(dir.path(), std::slice::from_ref(&pkg), &schema_map, "remote", encoding_rs::UTF_8)
-            .unwrap();
+        write_itest_schema_sql(
+            dir.path(),
+            std::slice::from_ref(&pkg),
+            &schema_map,
+            "remote",
+            encoding_rs::UTF_8,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
         let content = std::fs::read_to_string(dir.path().join("src/test/resources/itest-schema.sql")).unwrap();
         assert!(content.contains("CREATE TABLE IF NOT EXISTS \"inventory\""));
         assert!(!content.contains("DROP TABLE"));
@@ -2040,7 +3732,15 @@ mod tests {
         assert!(!content.contains("\"public\""));
 
         let dir2 = tempfile::tempdir().unwrap();
-        write_itest_schema_sql(dir2.path(), &[pkg], &schema_map, "testcontainers", encoding_rs::UTF_8).unwrap();
+        write_itest_schema_sql(
+            dir2.path(),
+            &[pkg],
+            &schema_map,
+            "testcontainers",
+            encoding_rs::UTF_8,
+            &crate::sql_fn_dep::SqlFnDeps::default(),
+        )
+        .unwrap();
         let content2 = std::fs::read_to_string(dir2.path().join("src/test/resources/itest-schema.sql")).unwrap();
         assert!(content2.contains("DROP TABLE IF EXISTS \"inventory\" CASCADE"));
         assert!(content2.contains("CREATE TABLE \"inventory\""));
@@ -2219,6 +3919,8 @@ CREATE TABLE BIGFUND.orders (
             &[],
             &HashMap::new(),
             encoding_rs::UTF_8,
+            "testcontainers",
+            &crate::sql_fn_dep::SqlFnDeps::default(),
         )
         .unwrap();
         let content = std::fs::read_to_string(

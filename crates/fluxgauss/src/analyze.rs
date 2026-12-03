@@ -167,6 +167,11 @@ pub fn analyze_procedure(
     ddl_schema: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     debug: bool,
 ) -> Result<(), ConversionError> {
+    // Issue #157: analyze_procedure may run more than once per proc (AST→file
+    // closure fallback re-analyzes the whole corpus) — keep the bare-RAISE
+    // source count idempotent.
+    proc.bare_raise_count = 0;
+    proc.current_catch_var = None;
     resolve_custom_typed_symbols(proc);
     // Review #129 B3: %ROWTYPE params lower to Map<String,Object>; resolve
     // their field types from the DDL cache so generated unit/integration
@@ -301,6 +306,13 @@ pub fn analyze_procedure(
                 crate::statements::goto::analyze_goto_patterns(&body_inner.body, proc, &mut ctx.source_cache);
             proc.goto_analysis = Some(analysis);
         }
+        // Python first-pass 对偶：先注册全部局部 TYPE 声明再处理变量——
+        // 类型声明可能排在使用它的变量之后。
+        for decl in &body_inner.declarations {
+            if let ogsql_parser::ast::plpgsql::PlDeclaration::Type(_) = decl {
+                process_declaration(decl, proc, ddl_schema, Some(ctx));
+            }
+        }
         for decl in &body_inner.declarations {
             process_declaration(decl, proc, ddl_schema, Some(ctx));
         }
@@ -337,6 +349,7 @@ pub fn analyze_procedure(
             proc.dml_statements.clear();
             proc.select_counter = 0;
             proc.for_loop_counter = 0;
+            proc.bare_raise_count = 0;
             let rewrite_result =
                 crate::statements::goto::rewrite_with_pattern(&body_inner.body, &analysis, proc, &mut stmt_ctx);
             proc.goto_analysis = Some(analysis);
@@ -357,6 +370,7 @@ pub fn analyze_procedure(
         // Only ONE final "}" after all handlers — do NOT close per-handler
         // (that orphans subsequent catch clauses; Issue #61 / MergeSales).
         if let Some(exc_block) = &body_inner.exception_block {
+            let saved_catch_var = proc.current_catch_var.take();
             for handler in &exc_block.handlers {
                 let is_others = handler.conditions.is_empty()
                     || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
@@ -373,8 +387,13 @@ pub fn analyze_procedure(
                 }
                 proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
                 proc.java_logic_lines.push("    __SQLCODE__ = -1;".into());
+                // Issue #157: bare `RAISE;` rethrows this handler's exception.
+                proc.current_catch_var = Some(evar.clone());
                 for s in &handler.statements {
                     if crate::statement::process_statement(s, proc, &mut stmt_ctx).is_err() {
+                        break;
+                    }
+                    if crate::statement::is_unreachable_after_terminal(&proc.java_logic_lines) {
                         break;
                     }
                 }
@@ -382,6 +401,7 @@ pub fn analyze_procedure(
                     break;
                 }
             }
+            proc.current_catch_var = saved_catch_var;
             if has_exceptions {
                 proc.java_logic_lines.push("}".into());
             }
@@ -554,7 +574,59 @@ pub fn process_declaration(
                 }
             }
         }
-        PlDeclaration::Type(_type_decl) => {}
+        PlDeclaration::Type(type_decl) => {
+            // Python first-pass 对偶（converter `_analyze_block` Type decl）：
+            // 过程内 `TYPE t IS TABLE OF x / RECORD(...)` 注册进
+            // proc.custom_types，使后续 `v t` 声明解析为 List<elem>/Map
+            // 而非 Object（issue_143_records num_table 族）。
+            use ogsql_parser::ast::plpgsql::PlTypeDecl;
+            match type_decl {
+                PlTypeDecl::TableOf { name, elem_type, .. } | PlTypeDecl::VarrayOf { name, elem_type, .. } => {
+                    let elem_java = crate::extract::custom_type_elem_java(elem_type, &proc.custom_types);
+                    proc.custom_types.insert(
+                        name.clone(),
+                        crate::types::CustomTypeInfo {
+                            fields: Vec::new(),
+                            field_sql_types: Vec::new(),
+                            is_record: false,
+                            elem_java_type: Some(elem_java),
+                        },
+                    );
+                }
+                PlTypeDecl::Record { name, fields } => {
+                    let mut java_fields: Vec<(String, String)> = Vec::new();
+                    let mut field_sql_types: Vec<(String, String)> = Vec::new();
+                    for f in fields {
+                        let sql_t = crate::extract::format_pl_data_type(&f.data_type);
+                        let jt = crate::type_map::sql_type_to_java(&sql_t)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| "Object".into());
+                        java_fields.push((f.name.clone(), jt));
+                        field_sql_types.push((f.name.clone(), sql_t));
+                    }
+                    proc.custom_types.insert(
+                        name.clone(),
+                        crate::types::CustomTypeInfo {
+                            fields: java_fields,
+                            field_sql_types,
+                            is_record: true,
+                            elem_java_type: None,
+                        },
+                    );
+                }
+                PlTypeDecl::RefCursor { name } => {
+                    proc.custom_types.insert(
+                        name.clone(),
+                        crate::types::CustomTypeInfo {
+                            fields: Vec::new(),
+                            field_sql_types: Vec::new(),
+                            is_record: false,
+                            elem_java_type: None,
+                        },
+                    );
+                }
+            }
+        }
         PlDeclaration::NestedProcedure(_) | PlDeclaration::NestedFunction(_) => {}
         PlDeclaration::Pragma { .. } => {}
     }
@@ -588,6 +660,14 @@ pub fn promote_out_local_vars(proc: &mut ProcedureInfo) {
     // coerce_for_type（Python `_wrap_rhs`/`_coerce_type` 对偶）。
     static ASSIGN_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(\s*)([A-Za-z_]\w*)\s*=\s*([^=].*);").unwrap());
+    // 行内 `\bvar\b` 正则按 var 预编译一次复用（逐行 Regex::new 在
+    // vars×lines 规模下会把 analyze 阶段拖入分钟级）。
+    let promoted_res: Vec<(String, String, regex::Regex)> = promoted
+        .iter()
+        .filter_map(|(k, v)| {
+            regex::Regex::new(&format!(r"\b{}\b", regex::escape(k))).ok().map(|re| (k.clone(), v.clone(), re))
+        })
+        .collect();
     // 先不可变地算出全部新行（coerce 需要 &proc，与字段级 mut 借用冲突）。
     let new_lines: Vec<String> = proc
         .java_logic_lines
@@ -611,8 +691,8 @@ pub fn promote_out_local_vars(proc: &mut ProcedureInfo) {
             // 会把裸值赋给 AtomicReference 变量。行内 `VAR = expr;`（非 `==`、
             // 非行首已处理形态）同样改写为 `.set(coerced)`。
             let mut out = line.clone();
-            for (var_java, inner) in &promoted {
-                out = rewrite_midline_assign(&out, var_java, inner, proc);
+            for (var_java, inner, var_re) in &promoted_res {
+                out = rewrite_midline_assign(&out, var_java, inner, proc, var_re);
             }
             out
         })
@@ -666,13 +746,81 @@ fn patch_promoted_var_reads(proc: &mut ProcedureInfo) {
     for (var, inner) in &vars {
         let string_inner = inner.contains("String");
         let bd_rebox = !inner.contains("BigDecimal");
+        // 正则按 var 预编译一次复用——逐行 Regex::new 在 vars×lines 规模下
+        // 会把 analyze 阶段拖入分钟级（issue153 实测 40min+ 未出 analyze）。
+        let pats = PromotedPatterns::new(var, string_inner, bd_rebox);
         for line in proc.java_logic_lines.iter_mut() {
-            *line = patch_promoted_line(line, var, string_inner, bd_rebox);
+            *line = patch_promoted_line(line, var, string_inner, bd_rebox, &pats);
         }
     }
 }
 
-fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool) -> String {
+/// `patch_promoted_line` 的逐 var 预编译正则集（skip 判定 / map-get /
+/// 裸读解包 / BigDecimal 回箱 / String 算术操作数）。
+struct PromotedPatterns {
+    skip: Vec<regex::Regex>,
+    map_get: Option<regex::Regex>,
+    deref: Option<regex::Regex>,
+    bd_chain: Option<regex::Regex>,
+    bd_paren_chain: Option<regex::Regex>,
+    bd_arg: Option<regex::Regex>,
+    str_arith_pre: Option<regex::Regex>,
+    str_arith_post: Option<regex::Regex>,
+}
+
+impl PromotedPatterns {
+    fn new(var: &str, string_inner: bool, bd_rebox: bool) -> Self {
+        let skip = [
+            format!(r"\b{}\s*=", regex::escape(var)),
+            format!(r"\b{}\.set\s*\(", regex::escape(var)),
+            format!(r"\bthis\.\w+\(.*\b{}\b", regex::escape(var)),
+            format!(r"\w+Mapper\.\w+\(.*\b{}\b", regex::escape(var)),
+            format!(r"\w+Service\.\w+\(.*\b{}\b", regex::escape(var)),
+            format!(r"\bsvc\w*\.\w+\(.*\b{}\b", regex::escape(var)),
+        ]
+        .into_iter()
+        .filter_map(|p| regex::Regex::new(&p).ok())
+        .collect();
+        let methods =
+            "add|subtract|multiply|divide|setScale|negate|remainder|compareTo|abs|movePointLeft|movePointRight";
+        let vget = format!("{}.get()", var);
+        Self {
+            skip,
+            map_get: regex::Regex::new(&format!(r"(^|[^.\w]){}\.get\(([^)\s])", regex::escape(var))).ok(),
+            deref: regex::Regex::new(&format!(r"\b{}\b", regex::escape(var))).ok(),
+            bd_chain: bd_rebox
+                .then(|| regex::Regex::new(&format!(r"\b{}\.get\(\)\s*\.({})\(", regex::escape(var), methods)).ok())
+                .flatten(),
+            bd_paren_chain: bd_rebox
+                .then(|| {
+                    regex::Regex::new(&format!(
+                        r"(^|[^\w$)\].])\(\s*{}\.get\(\)\s*\)\s*\.({})\(",
+                        regex::escape(var),
+                        methods
+                    ))
+                    .ok()
+                })
+                .flatten(),
+            bd_arg: bd_rebox
+                .then(|| {
+                    regex::Regex::new(&format!(
+                        r"\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*{}\.get\(\)\s*\)",
+                        regex::escape(var)
+                    ))
+                    .ok()
+                })
+                .flatten(),
+            str_arith_pre: string_inner
+                .then(|| regex::Regex::new(&format!(r"(^|[^\w.)]){}\s*([*/+\-])", regex::escape(&vget))).ok())
+                .flatten(),
+            str_arith_post: string_inner
+                .then(|| regex::Regex::new(&format!(r"([*/+\-])\s*{}", regex::escape(&vget))).ok())
+                .flatten(),
+        }
+    }
+}
+
+fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool, pats: &PromotedPatterns) -> String {
     let vget = format!("{}.get()", var);
     let mut s = line.to_string();
 
@@ -688,51 +836,35 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
     }
 
     // 2. patterns_to_skip：赋值左值 / 本变量 .set( / 含本变量的调用行。
-    let skip_patterns = [
-        format!(r"\b{}\s*=", regex::escape(var)),
-        format!(r"\b{}\.set\s*\(", regex::escape(var)),
-        format!(r"\bthis\.\w+\(.*\b{}\b", regex::escape(var)),
-        format!(r"\w+Mapper\.\w+\(.*\b{}\b", regex::escape(var)),
-        format!(r"\w+Service\.\w+\(.*\b{}\b", regex::escape(var)),
-        format!(r"\bsvc\w*\.\w+\(.*\b{}\b", regex::escape(var)),
-    ];
-    let mut skipped = false;
-    for pat in &skip_patterns {
-        if let Ok(re) = regex::Regex::new(pat) {
-            if re.is_match(&s) {
-                skipped = true;
-                break;
-            }
-        }
-    }
-    if skipped {
+    if pats.skip.iter().any(|re| re.is_match(&s)) {
         return s;
     }
 
     // 3. `var.get(key)` → `var.get().get(key)`（AR 上的 Map 式索引读）。
-    if let Ok(re) = regex::Regex::new(&format!(r"(^|[^.\w]){}\.get\(([^)\s])", regex::escape(var))) {
+    if let Some(re) = &pats.map_get {
         s = re.replace_all(&s, format!("$1{}.get().get($2", var)).to_string();
     }
 
     // 4. 通用裸读 → `.get()`（负向 lookahead：`=`、`.set`、`.get`、`(` 结尾除外；
     //    `(?<!\.)` 用前置字符检查代替）。
-    s = deref_bare_promoted(&s, var);
+    s = deref_bare_promoted(&s, var, pats.deref.as_ref());
 
     // 5. BigDecimal 方法链回箱：内层非 BigDecimal 时 `var.get().add(...)`
     //    / `(var.get()).add(...)` / `.add(var.get())` 实参统一经 String 回箱。
     if bd_rebox {
-        let methods =
-            "add|subtract|multiply|divide|setScale|negate|remainder|compareTo|abs|movePointLeft|movePointRight";
-        if let Ok(re) = regex::Regex::new(&format!(r"\b{}\.get\(\)\s*\.({})\(", regex::escape(var), methods)) {
+        if let Some(re) = &pats.bd_chain {
             s = re.replace_all(&s, format!("new java.math.BigDecimal(String.valueOf({})).${{1}}(", vget)).to_string();
         }
-        if let Ok(re) = regex::Regex::new(&format!(r"\(\s*{}\.get\(\)\s*\)\s*\.({})\(", regex::escape(var), methods)) {
-            s = re.replace_all(&s, format!("new java.math.BigDecimal(String.valueOf({})).${{1}}(", vget)).to_string();
+        // `(var.get()).method(` 形态必须是真正的括号接收者——前置字符不能是
+        // 标识符/`)`/`]`/`.`。否则 `.multiply(var.get()).subtract(` 中
+        // multiply 的实参括号会被误当成分组括号，把 `(` / `)` 吃掉产生
+        // `.multiplynew BigDecimal(...)` 这类编译错误（issue #145 语料实测）。
+        if let Some(re) = &pats.bd_paren_chain {
+            s = re
+                .replace_all(&s, format!("${{1}}new java.math.BigDecimal(String.valueOf({})).${{2}}(", vget))
+                .to_string();
         }
-        if let Ok(re) = regex::Regex::new(&format!(
-            r"\.(add|subtract|multiply|divide|remainder|compareTo)\(\s*{}\.get\(\)\s*\)",
-            regex::escape(var)
-        )) {
+        if let Some(re) = &pats.bd_arg {
             s = re.replace_all(&s, format!(".${{1}}(new java.math.BigDecimal(String.valueOf({})))", vget)).to_string();
         }
     }
@@ -751,10 +883,10 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
         s = s.replace(&format!("((Number) {})", vget), &format!("Double.parseDouble(String.valueOf({}))", vget));
         // 算术操作数位 `var.get() * x` / `x + var.get()`。
         let pexpr = format!("Double.parseDouble(String.valueOf({}))", vget);
-        if let Ok(re) = regex::Regex::new(&format!(r"(^|[^\w.)]){}\s*([*/+\-])", regex::escape(&vget))) {
+        if let Some(re) = &pats.str_arith_pre {
             s = re.replace_all(&s, format!("$1{} $2", pexpr)).to_string();
         }
-        if let Ok(re) = regex::Regex::new(&format!(r"([*/+\-])\s*{}", regex::escape(&vget))) {
+        if let Some(re) = &pats.str_arith_post {
             s = re.replace_all(&s, format!("$1 {}", pexpr)).to_string();
         }
     }
@@ -764,10 +896,10 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
 /// 通用裸读改写：`\bvar\b` 后不是 `=`/`.set`/`.get`/`(` 且前字符非 `.` 时
 /// 替换为 `var.get()`（Python `(?<!\.)\bvar\b(?!\s*=)(?!\s*\.set)
 /// (?!\s*\.get\b)(?!\s*\()` 对偶，手工实现负向 lookaround）。
-fn deref_bare_promoted(s: &str, var: &str) -> String {
-    let var_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(var))) {
-        Ok(re) => re,
-        Err(_) => return s.to_string(),
+fn deref_bare_promoted(s: &str, var: &str, var_re: Option<&regex::Regex>) -> String {
+    let var_re = match var_re {
+        Some(re) => re,
+        None => return s.to_string(),
     };
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + 8);
@@ -829,11 +961,13 @@ fn coerce_carrier_rhs(expr: &str, inner: &str, proc: &ProcedureInfo) -> String {
 
 /// 行内 `VAR = expr;` → `VAR.set(coerced);`。跳过 `==`/`=>`、`.set(`/`.get(`
 /// 邻接与 `for (` 初始化位（载体变量不会作循环计数器，遇到即放弃该行）。
-fn rewrite_midline_assign(line: &str, var_java: &str, inner: &str, proc: &ProcedureInfo) -> String {
-    let var_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(var_java))) {
-        Ok(re) => re,
-        Err(_) => return line.to_string(),
-    };
+fn rewrite_midline_assign(
+    line: &str,
+    var_java: &str,
+    inner: &str,
+    proc: &ProcedureInfo,
+    var_re: &regex::Regex,
+) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len() + 8);
     let mut last = 0usize;
@@ -966,6 +1100,7 @@ pub fn collect_tobefix_warnings(pkg: &PackageInfo, ctx: &mut AnalysisContext) {
                     caller_file: proc.source_file.clone(),
                     args: cap[2].to_string(),
                     hint: "TOBEFIX: 函数/名称未解析（定义包不在 sources 或跨包同名冲突），需人工确认".into(),
+                    caller_line: 0,
                 });
             }
         }
@@ -1199,17 +1334,32 @@ pub fn fix_call_arg_carriers(proc: &mut ProcedureInfo, summaries: &HashMap<Strin
         let mut pre_lines: Vec<String> = Vec::new();
         let mut post_lines: Vec<String> = Vec::new();
         for (_, _, tmp, arg_text, callee_inner, ci_inner) in &fixes {
-            let inner_expr = crate::expr::coerce_arg_to_type(&format!("{}.get()", arg_text), callee_inner, proc);
+            let raw_inner = format!("{}.get()", arg_text);
+            let mut inner_expr = crate::expr::coerce_arg_to_type(&raw_inner, callee_inner, proc);
+            // Issue #153 r6: an OUT carrier arg is null on entry — a throwing
+            // numeric parse (`Long.parseLong("null")`) must degrade to null
+            // instead of NFE before the callee even runs.
+            if inner_expr.contains("parseLong(")
+                || inner_expr.contains("parseInt(")
+                || inner_expr.contains("parseDouble(")
+                || inner_expr.contains("parseFloat(")
+                || inner_expr.contains("new java.math.BigDecimal(")
+                || inner_expr.contains("new java.math.BigInteger(")
+            {
+                inner_expr = format!("({} != null ? {} : null)", raw_inner, inner_expr);
+            }
             pre_lines.push(format!(
                 "{}java.util.concurrent.atomic.AtomicReference<{}> {} = new java.util.concurrent.atomic.AtomicReference<>({});",
                 indent, callee_inner, tmp, inner_expr
             ));
-            post_lines.push(format!(
-                "{}{}.set({});",
-                indent,
-                arg_text,
-                crate::expr::coerce_arg_to_type(&format!("{}.get()", tmp), ci_inner, proc)
-            ));
+            let post_inner = crate::expr::coerce_arg_to_type(&format!("{}.get()", tmp), ci_inner, proc);
+            // NULL writeback fidelity: never materialize the literal "null".
+            let post_expr = if post_inner.contains("String.valueOf(") {
+                format!("({}.get() != null ? {} : null)", tmp, post_inner)
+            } else {
+                post_inner
+            };
+            post_lines.push(format!("{}{}.set({});", indent, arg_text, post_expr));
         }
         // Apply all arg-span replacements (temp carriers + .get() strips) in
         // descending position order so original coordinates stay valid.
@@ -1325,5 +1475,30 @@ mod tests {
             "PENDING_OUT_PROMOTIONS must be empty between procedure analyses \
              (thread_local side-channel leak)"
         );
+    }
+
+    #[test]
+    fn test_patch_promoted_line_bare_var_get_reboxed_as_call_arg() {
+        // issue #145 语料实测：`.multiply(var.get()).subtract(` 中 multiply 的
+        // 实参括号曾被 `(var.get()).method(` 规则误吃，产出 `.multiplynew ...`。
+        // 实参位应由第三条规则回箱为 `new BigDecimal(String.valueOf(var.get()))`。
+        let line = r#"vYj = BD.multiply(vReturnRateOrg.get()).subtract(BD.multiply(vReturnRate.get()));"#;
+        let pats = PromotedPatterns::new("vReturnRateOrg", false, true);
+        let out = patch_promoted_line(line, "vReturnRateOrg", false, true, &pats);
+        assert!(
+            out.contains(".multiply(new java.math.BigDecimal(String.valueOf(vReturnRateOrg.get())))"),
+            "got: {out}"
+        );
+        assert!(out.contains(".subtract("), "subtract must survive: {out}");
+        assert!(!out.contains("multiplynew"), "paren-eating regression: {out}");
+    }
+
+    #[test]
+    fn test_patch_promoted_line_parenthesized_receiver_still_reboxes() {
+        // 真正的括号接收者 `(var.get()).multiply(`（前置为运算符/起始）仍应回箱。
+        let line = "x = (vReturnRateOrg.get()).multiply(y);";
+        let pats = PromotedPatterns::new("vReturnRateOrg", false, true);
+        let out = patch_promoted_line(line, "vReturnRateOrg", false, true, &pats);
+        assert!(out.contains("new java.math.BigDecimal(String.valueOf(vReturnRateOrg.get())).multiply("), "got: {out}");
     }
 }

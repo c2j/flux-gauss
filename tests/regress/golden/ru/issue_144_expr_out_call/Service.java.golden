@@ -21,13 +21,13 @@ public class ExprHelperService {
 
     // Source: pkg_expr_helper.bump (FUNCTION) — {FIXTURES_ROOT}/issue_144_expr_out_call.sql:16-20
     public Long bump(AtomicReference<Long> pX) {
-        pX.set(Long.parseLong(String.valueOf(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1)));
+        pX.set(_toLong(java.util.Optional.ofNullable((Number) (pX.get())).map(Number::longValue).orElse(0L) + 1));
         return ((Number) pX.get()).longValue();
     }
 
     // Source: pkg_expr_helper.wrap (FUNCTION) — {FIXTURES_ROOT}/issue_144_expr_out_call.sql:22-26
     public Long wrap(long pA, AtomicReference<Long> pB) {
-        pB.set(Long.parseLong(String.valueOf(pA * 2)));
+        pB.set(_toLong(pA * 2));
         return ((Number) pB.get()).longValue();
     }
 
@@ -48,5 +48,15 @@ public class ExprHelperService {
         AtomicReference<Long> vOut = new AtomicReference<>(1L);
         vOut.set(((Number)(Long.valueOf(0))).longValue());
         return this.bump(vOut) + pN;
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

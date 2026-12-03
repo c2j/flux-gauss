@@ -54,7 +54,7 @@ public class BoxedService {
         if (Double.parseDouble(pS) == vD) {
             vFlag = Long.valueOf(8);
         }
-        vN2 = Long.parseLong(String.valueOf(pS));
+        vN2 = _toLong(pS);
         vA = 0L;
         if (java.util.Objects.equals(vA, 1L)) {
             vFlag = Long.valueOf(6);
@@ -62,5 +62,15 @@ public class BoxedService {
         if (!java.util.Objects.equals(vA, 1L)) {
             vFlag = Long.valueOf(7);
         }
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
     }
 }

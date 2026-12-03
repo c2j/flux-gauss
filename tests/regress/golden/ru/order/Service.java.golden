@@ -25,7 +25,7 @@ public class OrderService {
     public void createOrder(long pUserId, long pProductId, int pQty) {
         // CALL pkg_inventory.reserve_stock(pProductId, pQty)
         orderMapper.insertTOrders(pUserId,  pProductId,  pQty);
-        // PERFORM(unresolved): /* TOBEFIX: unresolved fn log_operation("ORDER", "CREATE", 0) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:create_order */ null;
+        /* TOBEFIX: unresolved fn log_operation("ORDER", "CREATE", 0) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:create_order */ fluxgaussUnresolvedFn("log_operation", "create_order", 1);
     }
 
     // Source: pkg_order.cancel_order (PROCEDURE) — {FIXTURES_ROOT}/pkg_order.sql:14-29
@@ -40,8 +40,8 @@ public class OrderService {
         }
         // CALL pkg_inventory.release_stock(vProductId, vQty)
         orderMapper.updateTOrders(pOrderId);
-        // PERFORM(unresolved): /* TOBEFIX: unresolved fn log_operation("ORDER", "CANCEL", pOrderId) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:cancel_order */ null;
-        // PERFORM(unresolved): /* TOBEFIX: unresolved fn send_notification("SMS", "Order cancelled") - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:cancel_order */ null;
+        /* TOBEFIX: unresolved fn log_operation("ORDER", "CANCEL", pOrderId) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:cancel_order */ fluxgaussUnresolvedFn("log_operation", "cancel_order", 14);
+        /* TOBEFIX: unresolved fn send_notification("SMS", "Order cancelled") - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:cancel_order */ fluxgaussUnresolvedFn("send_notification", "cancel_order", 14);
     }
 
     // Source: pkg_order.get_order_detail (PROCEDURE) — {FIXTURES_ROOT}/pkg_order.sql:31-40
@@ -52,15 +52,19 @@ public class OrderService {
     // Source: pkg_order.batch_create_orders (PROCEDURE) — {FIXTURES_ROOT}/pkg_order.sql:42-51
     public void batchCreateOrders(long pUserId, String pItems) {
         this.createOrder(Long.valueOf(pUserId), Long.valueOf(1), 1);
-        // PERFORM(unresolved): /* TOBEFIX: unresolved fn log_operation("ORDER", "BATCH_CREATE", pUserId) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:batch_create_orders */ null;
-        // PERFORM(unresolved): /* TOBEFIX: unresolved fn send_notification("EMAIL", "Batch order created") - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:batch_create_orders */ null;
+        /* TOBEFIX: unresolved fn log_operation("ORDER", "BATCH_CREATE", pUserId) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:batch_create_orders */ fluxgaussUnresolvedFn("log_operation", "batch_create_orders", 42);
+        /* TOBEFIX: unresolved fn send_notification("EMAIL", "Batch order created") - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:batch_create_orders */ fluxgaussUnresolvedFn("send_notification", "batch_create_orders", 42);
     }
 
     // Source: pkg_order.complete_order (PROCEDURE) — {FIXTURES_ROOT}/pkg_order.sql:53-61
     @Transactional
     public void completeOrder(long pOrderId) {
         orderMapper.updateTOrders_1(pOrderId);
-        // PERFORM(unresolved): /* TOBEFIX: unresolved fn log_operation("ORDER", "COMPLETE", pOrderId) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:complete_order */ null;
-        // PERFORM(unresolved): /* TOBEFIX: unresolved fn send_notification("EMAIL", "Order completed") - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:complete_order */ null;
+        /* TOBEFIX: unresolved fn log_operation("ORDER", "COMPLETE", pOrderId) - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:complete_order */ fluxgaussUnresolvedFn("log_operation", "complete_order", 53);
+        /* TOBEFIX: unresolved fn send_notification("EMAIL", "Order completed") - pkg=pkg_common, caller={FIXTURES_ROOT}/pkg_order.sql:complete_order */ fluxgaussUnresolvedFn("send_notification", "complete_order", 53);
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
     }
 }

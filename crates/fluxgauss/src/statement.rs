@@ -401,6 +401,7 @@ fn extract_dml_target_table(stmt: &ogsql_parser::ast::Statement) -> Option<Strin
         Statement::Insert(s) => s.node.table.last().map(ident_string),
         Statement::Update(s) => extract_first_table_name(&s.node.tables),
         Statement::Delete(s) => extract_first_table_name(&s.node.tables),
+        Statement::Merge(s) => extract_first_table_name(std::slice::from_ref(&s.node.target)),
         _ => None,
     }
 }
@@ -435,6 +436,11 @@ fn detect_dml_type(sql: &str) -> Option<DmlType> {
         Some(DmlType::Update)
     } else if upper.starts_with("DELETE") {
         Some(DmlType::Delete)
+    } else if ["TRUNCATE", "ALTER", "DROP", "CREATE", "MERGE"].iter().any(|v| upper.starts_with(v)) {
+        // Issue #145 B5b/B5c (Python `_detect_sql_type` 对偶): 非查询写动词
+        // 归 Update 走 <update> 标签——此前落入 None→Select 默认分支，
+        // 产出非法的 <select> TRUNCATE，MERGE 则被整句注释掉。
+        Some(DmlType::Update)
     } else {
         None
     }
@@ -1367,6 +1373,7 @@ fn process_execute_stmt(
                 caller_file: proc.source_file.clone(),
                 args: String::new(),
                 hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+                caller_line: 0,
             });
             return;
         }
@@ -1821,7 +1828,18 @@ fn process_sql_statement(
                                             | "BigDecimal"
                                     )
                                 {
-                                    format!("{{ Object _strResult = mapper.{}({}); if (_strResult != null) {{ /* concatenated string assigned to {} var */ }} }}", method_id, args, declared_type)
+                                    // Issue #156: the mapper scalar arrives as a
+                                    // string/number Object; route it through the
+                                    // null-preserving _toX helpers instead of
+                                    // silently dropping the assignment.
+                                    let helper = match declared_type.as_str() {
+                                        "Long" | "long" => "_toLong",
+                                        "Integer" | "int" => "_toInteger",
+                                        "Double" | "double" => "_toDouble",
+                                        "Float" | "float" => "_toFloat",
+                                        _ => "_toBigDecimal",
+                                    };
+                                    format!("{{ Object _strResult = mapper.{}({}); if (_strResult != null) {{ {} = {}(_strResult); }} }}", method_id, args, var_java, helper)
                                 } else if declared_type == "Long" || declared_type == "long" {
                                     format!("{{ Object _val = mapper.{}({}); if (_val != null) {} = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }}", method_id, args, var_java)
                                 } else if declared_type == "Integer" || declared_type == "int" {
@@ -1975,6 +1993,21 @@ fn process_sql_statement(
             });
             push_logic_line(proc, format!("mapper.{}({});", method_id, args));
         }
+        Statement::Merge(_merge_stmt) => {
+            // Issue #145 B5b: MERGE 是真实 DML，不能落入 `// SQL:` 注释分支。
+            // 按 update 语义发射（openGauss 支持 MERGE INTO），目标表用于方法名消歧。
+            let semantic_key = extract_dml_target_table(statement);
+            let method_id = dml_method_name("update", &proc.proc_name, ctx, semantic_key.as_deref());
+            let args = build_mapper_call_args(proc);
+            proc.dml_statements.push(DmlStatement {
+                sql_type: DmlType::Update,
+                method_id: method_id.clone(),
+                sql_text: sql_text.to_string(),
+                result_type: None,
+                ..Default::default()
+            });
+            push_logic_line(proc, format!("mapper.{}({});", method_id, args));
+        }
         _ => {
             push_logic_line(proc, format!("// SQL: {}", sql_text.replace('\n', " ")));
         }
@@ -2027,6 +2060,31 @@ fn infer_arg_type(arg: &str, proc: &ProcedureInfo) -> &'static str {
         }
     }
     "Object"
+}
+
+/// Python `_find_target_proc._compat_score` 对偶：按 (实参类型 → 形参类型)
+/// 兼容度给候选重载打分，供同 arity/可容纳 arity 场景择优。
+fn overload_compat_score(params: &[crate::types::Parameter], arg_types: &[String]) -> i32 {
+    const NUMERIC: &[&str] =
+        &["Long", "long", "Integer", "int", "Double", "double", "Float", "float", "BigDecimal", "java.math.BigDecimal"];
+    let mut s = 0;
+    for (i, a) in arg_types.iter().enumerate() {
+        let Some(param) = params.get(i) else { break };
+        let pt = param.java_type.as_str();
+        let a = a.as_str();
+        if a.is_empty() || a == "Object" || pt == "Object" || pt == "void" || pt.contains("Map<") {
+            s += 1;
+        } else if a == pt {
+            s += 2;
+        } else if NUMERIC.contains(&a) && NUMERIC.contains(&pt) {
+            s += 1;
+        } else if pt == "String" && !a.contains("AtomicReference") && a != "Map<String, Object>" {
+            s += 1;
+        } else if a.starts_with("AtomicReference") && pt.starts_with("AtomicReference") {
+            s += 1;
+        }
+    }
+    s
 }
 
 /// Issue #124: statement-position lowering of PL/SQL collection methods.
@@ -2125,6 +2183,7 @@ fn process_procedure_call(
             caller_file: proc.source_file.clone(),
             args: String::new(),
             hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+            caller_line: 0,
         });
         return;
     };
@@ -2232,18 +2291,54 @@ fn process_procedure_call(
         // the widest). `find_procedure` alone returns the first declaration,
         // which can have fewer params than the call provides and silently
         // skips per-arg OUT/IN-OUT unwrapping for the tail arguments.
+        // Python `_find_target_proc` 对偶：实参类型 → 形参类型兼容度评分优先
+        // （verify16 inst_log：8 实参调用在 9 参 VARCHAR_TABLE 与 10 参
+        // VARCHAR2+DEFAULT 重载间，裸 arity 挑选会命中 Map 形参重载，
+        // String 实参无法转换）。
         let target_proc = target_summary.and_then(|s| {
             let mut matches: Vec<&crate::types::ProcedureSummary> =
                 s.procedures.iter().filter(|p| p.proc_name.eq_ignore_ascii_case(func)).collect();
             matches.sort_by_key(|p| p.parameters.len());
-            matches
+            let arg_types: Vec<String> = raw_args
                 .iter()
-                .find(|p| p.parameters.len() == raw_args.len())
-                .or_else(|| {
-                    matches.iter().filter(|p| p.parameters.len() >= raw_args.len()).min_by_key(|p| p.parameters.len())
+                .map(|a| match infer_arg_type(a, proc) {
+                    "unknown" => "Object".to_string(),
+                    other => other.to_string(),
                 })
-                .or_else(|| matches.last())
-                .copied()
+                .collect();
+            let score = |p: &crate::types::ProcedureSummary| overload_compat_score(&p.parameters, &arg_types);
+            let by_score_then_len = |a: &&crate::types::ProcedureSummary, b: &&crate::types::ProcedureSummary| {
+                score(*b).cmp(&score(*a)).then(a.parameters.len().cmp(&b.parameters.len()))
+            };
+            if !arg_types.is_empty() {
+                let mut fits: Vec<&crate::types::ProcedureSummary> =
+                    matches.iter().filter(|p| p.parameters.len() >= raw_args.len()).copied().collect();
+                if !fits.is_empty() {
+                    fits.sort_by(by_score_then_len);
+                    if score(fits[0]) > 0 {
+                        return Some(fits[0]);
+                    }
+                }
+            }
+            let mut exact: Vec<&crate::types::ProcedureSummary> =
+                matches.iter().filter(|p| p.parameters.len() == raw_args.len()).copied().collect();
+            if !exact.is_empty() {
+                if exact.len() > 1 && !arg_types.is_empty() {
+                    exact.sort_by(|a, b| score(*b).cmp(&score(*a)));
+                }
+                return Some(exact[0]);
+            }
+            let mut fits: Vec<&crate::types::ProcedureSummary> =
+                matches.iter().filter(|p| p.parameters.len() >= raw_args.len()).copied().collect();
+            if fits.is_empty() {
+                return matches.last().copied();
+            }
+            if arg_types.is_empty() {
+                fits.sort_by_key(|p| p.parameters.len());
+            } else {
+                fits.sort_by(by_score_then_len);
+            }
+            Some(fits[0])
         });
 
         // Issue #136 batch-4: more call-site args than the widest candidate
@@ -2270,6 +2365,7 @@ fn process_procedure_call(
                     caller_file: proc.source_file.clone(),
                     args: args_dbg,
                     hint: "call arity exceeds all candidate signatures".to_string(),
+                    caller_line: 0,
                 });
                 return;
             }
@@ -2341,7 +2437,7 @@ fn process_procedure_call(
                             {
                                 arg = format!("String.valueOf({})", arg);
                             } else if target_is_long && arg_type_inferred == "String" && !is_nullish_java_expr(&arg) {
-                                arg = format!("Long.parseLong(String.valueOf({}))", arg);
+                                arg = format!("_toLong({})", arg);
                             } else if target_is_long && arg_type_inferred == "BigDecimal" {
                                 arg = format!("({}).longValue()", arg);
                             } else if target_type == "Long"
@@ -2351,7 +2447,7 @@ fn process_procedure_call(
                                 // widen+box to Long in one step — box explicitly.
                                 arg = format!("Long.valueOf({})", arg);
                             } else if target_is_long && arg_type_inferred == "Object" && !arg_has_get {
-                                arg = format!("Long.parseLong(String.valueOf({}))", arg);
+                                arg = format!("_toLong({})", arg);
                             } else if target_is_int && arg_has_get {
                                 arg = format!("((Number) {}).intValue()", arg);
                             } else if target_is_long && arg_has_get {
@@ -2369,19 +2465,12 @@ fn process_procedure_call(
                         args.push(arg);
                     }
                     None => {
-                        // Pad a missing trailing param (DEFAULT semantics).
+                        // Pad a missing trailing param (DEFAULT semantics) —
+                        // `default_padding_for_param` renders explicit DEFAULT
+                        // literals (`DEFAULT '2'` → `"2"`) like Python
+                        // `_param_default_java`.
                         let param = &tp.parameters[pos];
-                        if param.is_out() {
-                            // Explicit type arg: diamond inference fails when
-                            // the ARG position gives no target type (#144).
-                            args.push(format!("new AtomicReference<{}>(null)", param.java_type));
-                        } else if param.java_type == "long" {
-                            args.push("0L".into());
-                        } else if param.java_type == "int" {
-                            args.push("0".into());
-                        } else {
-                            args.push("null".into());
-                        }
+                        args.push(crate::expr::default_padding_for_param(param));
                     }
                 }
             }
@@ -2437,6 +2526,7 @@ fn process_procedure_call(
                     caller_file: proc.source_file.clone(),
                     args: args_java.clone(),
                     hint: "procedure not found in package".to_string(),
+                    caller_line: 0,
                 });
             }
         } else {
@@ -2458,6 +2548,7 @@ fn process_procedure_call(
             caller_file: proc.source_file.clone(),
             args: args_fallback.join(", "),
             hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+            caller_line: 0,
         });
     }
 }
@@ -3019,8 +3110,24 @@ pub fn process_statement(
                 // service.rs promotes an "Object" function return to
                 // Map<String, Object> when the body uses map-style access —
                 // mirror that here so `return <Object var>;` gets the cast.
+                // 自定义集合/记录返回类型先按 custom_types 解析（与
+                // service.rs ret_type 对偶），否则 varchar_table 返回被
+                // 误铸为 Map 与 List 返回签名冲突。
+                let custom_rt = proc.return_type.as_ref().and_then(|rt| {
+                    crate::extract::find_custom_type(&proc.custom_types, rt)
+                        .or_else(|| crate::extract::find_custom_type(&proc.custom_types, rt.to_lowercase().as_str()))
+                        .map(|ct| {
+                            if ct.is_record {
+                                "Map<String, Object>".to_string()
+                            } else if let Some(elem) = &ct.elem_java_type {
+                                format!("java.util.List<{}>", elem)
+                            } else {
+                                "java.util.List<Object>".to_string()
+                            }
+                        })
+                });
                 let rt_is_object = proc.return_type.as_deref() == Some("Object");
-                let effective_rt = proc.return_type.clone().or_else(|| {
+                let effective_rt = custom_rt.or_else(|| proc.return_type.clone()).or_else(|| {
                     if proc.is_function {
                         let logic_text = proc.java_logic_lines.join(" ");
                         if logic_text.contains(".put(")
@@ -3093,7 +3200,13 @@ pub fn process_statement(
                         caller_file: proc.source_file.clone(),
                         args: String::new(),
                         hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+                        caller_line: 0,
                     });
+                } else if val.contains("fluxgaussUnresolvedFn(") {
+                    // Issue #153: the unresolved-fn stub must actually run —
+                    // commenting it out would silently drop the call. Emit it
+                    // as a statement so it throws UnsupportedOperationException.
+                    push_logic_line(proc, format!("{};", val));
                 } else if val.contains("TOBEFIX") {
                     // Unresolved call exprs render as `/* TOBEFIX ... */ null` — emitting
                     // that as a statement (`null;`) is not valid Java. Keep the marker as
@@ -3110,6 +3223,7 @@ pub fn process_statement(
                     caller_file: proc.source_file.clone(),
                     args: String::new(),
                     hint: "add the defining SQL file to fluxgauss.yaml sources".to_string(),
+                    caller_line: 0,
                 });
             }
             Ok(())
@@ -3125,6 +3239,22 @@ pub fn process_statement(
                 None => "info",
             };
             let raw_msg = raise_stmt.node.message.as_deref().unwrap_or("");
+            // Issue #157: bare `RAISE;` (no level/message/params) re-throws the
+            // exception being handled — previously degraded to `log.info("")`,
+            // silently swallowing the failure and letting execution continue.
+            let is_bare_reraise =
+                raise_stmt.node.level.is_none() && raise_stmt.node.params.is_empty() && raw_msg.trim().is_empty();
+            if is_bare_reraise {
+                proc.bare_raise_count += 1;
+                match proc.current_catch_var.clone() {
+                    // Wrap the caught exception — `throw __eN` would require a
+                    // `throws Exception` clause (checked exception); BusinessException
+                    // is unchecked and preserves message + cause.
+                    Some(evar) => push_logic_line(proc, format!("throw new BusinessException(__SQLERRM__, {evar});")),
+                    None => push_logic_line(proc, "throw new BusinessException(__SQLERRM__);".into()),
+                }
+                return Ok(());
+            }
             let msg_for_format = raw_msg.replace('%', "%s");
             let msg_for_slf4j = raw_msg.replace('%', "{}");
             let params_java: Vec<String> =
@@ -3279,6 +3409,7 @@ pub fn process_statement(
             if has_exceptions && !ended_with_terminal {
                 if let Some(exc_block) = &block_stmt.node.exception_block {
                     let mut has_business = false;
+                    let saved_catch_var = proc.current_catch_var.take();
                     for handler in &exc_block.handlers {
                         let is_others = handler.conditions.is_empty()
                             || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
@@ -3287,6 +3418,9 @@ pub fn process_statement(
                             // Append body to previous catch (no new header)
                             for s in &handler.statements {
                                 process_statement(s, proc, ctx)?;
+                                if is_unreachable_after_terminal(&proc.java_logic_lines) {
+                                    break;
+                                }
                             }
                             continue;
                         }
@@ -3306,13 +3440,23 @@ pub fn process_statement(
                         }
                         push_logic_line(proc, format!("    __SQLERRM__ = {evar}.getMessage();"));
                         push_logic_line(proc, "    __SQLCODE__ = -1;".into());
+                        // Issue #157: bare `RAISE;` inside this handler rethrows
+                        // `evar`; restore the outer catch var afterwards.
+                        proc.current_catch_var = Some(evar.clone());
                         for s in &handler.statements {
                             process_statement(s, proc, ctx)?;
+                            // A terminal statement (return/throw/break/continue)
+                            // makes the rest of the handler unreachable — javac
+                            // rejects dead code, and PL/pgSQL semantics stop here.
+                            if is_unreachable_after_terminal(&proc.java_logic_lines) {
+                                break;
+                            }
                         }
                         if is_unreachable_after_terminal(&proc.java_logic_lines) {
                             break;
                         }
                     }
+                    proc.current_catch_var = saved_catch_var;
                 }
                 push_logic_line(proc, "}".into());
             }
@@ -3611,8 +3755,20 @@ pub fn process_statement(
         }
         PlStatement::Exit { label, condition } => {
             if ctx.sm_enum_name.is_some() {
-                push_logic_line(proc, "running = false;".into());
-                push_logic_line(proc, "break;".into());
+                // Issue #145 B5a: 状态机内 EXIT WHEN 必须保留条件——此前
+                // 无条件 running=false 使 FETCH 循环首行即终止（label 在
+                // FETCH 之前的重试标签被当成顺序状态播种）。EXIT 只跳出
+                // 最内层循环（FETCH while / for / while），由各 case 末尾
+                // 的 break 结束本趟状态。
+                match condition {
+                    Some(c) => {
+                        let cond = crate::expr::bool_expr_to_java(c, proc);
+                        push_logic_line(proc, format!("if ({}) {{ break; }}", cond));
+                    }
+                    None => {
+                        push_logic_line(proc, "break;".into());
+                    }
+                }
             } else {
                 match (label, condition) {
                     (Some(l), Some(c)) => {
@@ -3849,6 +4005,16 @@ pub fn process_statement(
                             };
                             let var_java = crate::naming::snake_to_camel(&var_name);
                             let (type_str, _) = resolve_var_type(proc, &var_name);
+                            // Issue #145 B5d: %ROWTYPE 记录变量的 INTO 目标是
+                            // 整行记录——游标行本身就是扁平 Map（键为列名），
+                            // `_row.get("r_x")` 永远取不到嵌套键，行恒为 null。
+                            // 记录变量直接整体赋值。
+                            if proc.rowtype_field_types.contains_key(&var_name.to_lowercase())
+                                && (type_str.contains("Map") || type_str == "Object")
+                            {
+                                push_logic_line(proc, format!("    {} = (Map<String, Object>) _row;", var_java));
+                                continue;
+                            }
                             let (cast_expr, is_set_call) = row_extraction_expr("_row", &var_name, type_str);
                             if is_set_call {
                                 push_logic_line(proc, format!("    {}{};", var_java, cast_expr));
@@ -4031,6 +4197,7 @@ pub fn process_statement(
                                 args: rhs.to_string(),
                                 hint: "collection element type is not record/map — field write emitted as comment"
                                     .into(),
+                                caller_line: 0,
                             });
                             push_logic_line(
                                 proc,
