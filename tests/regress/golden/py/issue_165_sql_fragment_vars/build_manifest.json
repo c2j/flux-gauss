@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_165_sql_fragment_vars.sql",
+  "package_name": "issue_165_sql_fragment_vars",
+  "files": {
+    "Service.java": "2591714c9a3e5a08",
+    "Mapper.java": "3772203b9ce93cb9",
+    "Mapper.xml": "739c379c84ce6d9f",
+    "ServiceTest.java": "a1ca91927badea18"
+  }
+}

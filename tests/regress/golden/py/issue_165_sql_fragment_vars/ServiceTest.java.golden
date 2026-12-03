@@ -1,0 +1,138 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue165SqlFragmentVarsMapper;
+import com.example.demo.service.Issue165SqlFragmentVarsService;
+import java.math.BigDecimal;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue165SqlFragmentVarsServiceTest {
+
+    @Mock
+    private Issue165SqlFragmentVarsMapper issue165SqlFragmentVarsMapper;
+
+    @InjectMocks
+    private Issue165SqlFragmentVarsService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_branchVal_success() {
+        String pFlag = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165SqlFragmentVarsMapper.deleteBranchVal()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteTopVal_1()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteFragLit_2()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateBuiltinBind_1(any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateDdlLiteral_2(any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("id", 1); m.put("code", 1); m.putAll(_rowTmpl); when(issue165SqlFragmentVarsMapper.selectCursorParam(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        service.branchVal(pFlag);
+        verify(issue165SqlFragmentVarsMapper, atLeast(0)).deleteBranchVal();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_topVal_success() {
+        String pFlag = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165SqlFragmentVarsMapper.deleteBranchVal()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteTopVal_1()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteFragLit_2()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateBuiltinBind_1(any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateDdlLiteral_2(any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("id", 1); m.put("code", 1); m.putAll(_rowTmpl); when(issue165SqlFragmentVarsMapper.selectCursorParam(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        service.topVal(pFlag);
+        verify(issue165SqlFragmentVarsMapper, atLeast(0)).deleteTopVal_1();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fragLit_success() {
+        String pFlag = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165SqlFragmentVarsMapper.deleteBranchVal()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteTopVal_1()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteFragLit_2()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateBuiltinBind_1(any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateDdlLiteral_2(any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("id", 1); m.put("code", 1); m.putAll(_rowTmpl); when(issue165SqlFragmentVarsMapper.selectCursorParam(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        service.fragLit(pFlag);
+        verify(issue165SqlFragmentVarsMapper, atLeast(0)).deleteFragLit_2();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_mixedBind_success() {
+        String pA = "test_pA";
+        String pB = "test_pB";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165SqlFragmentVarsMapper.deleteBranchVal()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteTopVal_1()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteFragLit_2()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateBuiltinBind_1(any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateDdlLiteral_2(any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("id", 1); m.put("code", 1); m.putAll(_rowTmpl); when(issue165SqlFragmentVarsMapper.selectCursorParam(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        service.mixedBind(pA, pB);
+        verify(issue165SqlFragmentVarsMapper, atLeast(0)).updateMixedBind(any(), any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_builtinBind_success() {
+        java.math.BigDecimal pId = new java.math.BigDecimal("99.99");
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165SqlFragmentVarsMapper.deleteBranchVal()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteTopVal_1()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteFragLit_2()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateBuiltinBind_1(any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateDdlLiteral_2(any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("id", 1); m.put("code", 1); m.putAll(_rowTmpl); when(issue165SqlFragmentVarsMapper.selectCursorParam(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        service.builtinBind(pId);
+        verify(issue165SqlFragmentVarsMapper, atLeast(0)).updateBuiltinBind_1(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_ddlLiteral_success() {
+        String pName = "test_pName";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165SqlFragmentVarsMapper.deleteBranchVal()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteTopVal_1()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteFragLit_2()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateBuiltinBind_1(any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateDdlLiteral_2(any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("id", 1); m.put("code", 1); m.putAll(_rowTmpl); when(issue165SqlFragmentVarsMapper.selectCursorParam(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        service.ddlLiteral(pName);
+        verify(issue165SqlFragmentVarsMapper, atLeast(0)).updateDdlLiteral_2(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_cursorParam_success() {
+        String pFlag = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165SqlFragmentVarsMapper.deleteBranchVal()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteTopVal_1()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.deleteFragLit_2()).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateBuiltinBind_1(any())).thenReturn(1);
+        when(issue165SqlFragmentVarsMapper.updateDdlLiteral_2(any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("id", 1); m.put("code", 1); m.putAll(_rowTmpl); when(issue165SqlFragmentVarsMapper.selectCursorParam(any(), any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        service.cursorParam(pFlag);
+    }
+}

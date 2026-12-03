@@ -1,0 +1,26 @@
+        package com.example.demo.mapper;
+
+        import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+        import org.apache.ibatis.annotations.*;
+
+        @Mapper
+        public interface Issue165SqlFragmentVarsMapper {
+
+                // issue_165_sql_fragment_vars.sql:21 — pkg_issue165frag.branch_val
+        int deleteBranchVal();
+        // issue_165_sql_fragment_vars.sql:33 — pkg_issue165frag.top_val
+        int deleteTopVal_1();
+        // issue_165_sql_fragment_vars.sql:43 — pkg_issue165frag.frag_lit
+        int deleteFragLit_2();
+        // issue_165_sql_fragment_vars.sql:53 — pkg_issue165frag.mixed_bind
+        int updateMixedBind(@Param("pA") String pA, @Param("pB") String pB);
+        // issue_165_sql_fragment_vars.sql:60 — pkg_issue165frag.builtin_bind
+        int updateBuiltinBind_1(@Param("pId") java.math.BigDecimal pId);
+        // issue_165_sql_fragment_vars.sql:67 — pkg_issue165frag.ddl_literal
+        int updateDdlLiteral_2(@Param("pName") String pName);
+        // issue_165_sql_fragment_vars.sql:77 — pkg_issue165frag.cursor_param
+        List<Map<String, Object>> selectCursorParam(@Param("pFlag") String pFlag, @Param("vCode") String vCode);
+        }

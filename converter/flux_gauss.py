@@ -205,8 +205,11 @@ def parse_table_ddl(sql_file: str) -> dict:
 
     schema = {}
 
-    # Strip SQL comments and Oracle hint syntax
-    content_clean = re.sub(r'/\*.*?\*/', '', content, flags=re.DOTALL)
+    # Mask string literals, quoted identifiers and comments so that
+    # '... create table x (' inside a literal cannot false-positive the
+    # CREATE TABLE scan below. Sentinel spans contain no parens/commas,
+    # so the parenthesis-depth tracking stays correct.
+    content_clean, _restore_ddl_lits = _mask_sql_literals(content)
 
     # Find CREATE TABLE statements by tracking parenthesis depth
     for m in re.finditer(r'create\s+table\s+(?:if\s+not\s+exists\s+)?(?:\w+\.)?(\w+)\s*\(', content_clean, re.IGNORECASE):
@@ -266,8 +269,14 @@ def parse_table_ddl(sql_file: str) -> dict:
                 col_type = re.split(r'\s+(NOT\s+NULL|NULL|DEFAULT|PRIMARY|UNIQUE|CHECK|REFERENCES|CONSTRAINT|USING|PCTFREE|INITRANS|MAXTRANS|STORAGE|TABLESPACE|ENABLE|DISABLE|NOCOMPRESS|COMPRESS)', col_type, flags=re.IGNORECASE)[0].strip()
                 # Remove trailing Oracle inline comments
                 col_type = re.sub(r'\s*/\*.*?\*/', '', col_type)
+                if '\x00' in col_name or '\x00' in col_type:
+                    # Masked spans (quoted idents like "xmltype", literals)
+                    # must be restored — a raw sentinel would leak NUL bytes
+                    # into generated DDL and break the JDBC wire protocol.
+                    col_name = _restore_ddl_lits(col_name)
+                    col_type = _restore_ddl_lits(col_type)
                 if col_type:
-                    columns[col_name] = col_type
+                    columns[col_name.strip().lower()] = col_type
 
         if columns:
             schema[table_name] = columns
@@ -2031,6 +2040,7 @@ class ProcedureInfo:
     dynamic_sql_templates: dict = field(default_factory=dict)  # var_name -> (sql_template, param_list)
     sql_concat_chain: dict = field(default_factory=dict)       # var_name -> [(condition_expr, sql_fragment, clause_type)]
     sql_expr_vars: dict = field(default_factory=dict)  # var_name -> AST node for SQL-expression assignments (e.g. to_char(...))
+    sql_expr_vars_str: set = field(default_factory=set)  # var_names whose sql_expr_vars entry came from a string Literal assignment (quote semantics at concat inline)
     inlined_sql_vars: set = field(default_factory=set)  # var_names that were inlined into dynamic SQL templates
     is_autonomous: bool = False
     scheduler_tasks: list = field(default_factory=list)
@@ -7807,6 +7817,9 @@ def _process_if(if_data: dict, proc: ProcedureInfo, all_packages: dict, dml_coun
 
     if not elsifs and not else_stmts:
         _has_sql_concat = False
+        # #165 r8b：预扫描前预登记分支内赋值的 sql_expr_vars，使预扫描片段
+        # 与处理期片段文本一致（条件 <if> 得以保留，值变量引号语义正确）。
+        _preseed_branch_sql_expr_vars(then_stmts, proc)
         for stmt in then_stmts:
             if stmt.get("Assignment"):
                 concat_result = _detect_sql_concat_append(stmt["Assignment"], proc)
@@ -8429,6 +8442,91 @@ def _emit_assignment(proc: ProcedureInfo, target: str, expr: str):
             proc.java_logic_lines.append(f"if ({target} == null) {target} = java.math.BigDecimal.ZERO;")
 
 
+def _is_string_literal_expr(expr) -> bool:
+    """True when the assignment expression is a string Literal node."""
+    return (isinstance(expr, dict) and "Literal" in expr
+            and isinstance(expr["Literal"], dict) and "String" in expr["Literal"])
+
+
+def _register_sql_expr_var(proc: ProcedureInfo, var_name: str, expression, overwrite: bool = False):
+    """登记 sql_expr_vars（concat 内联的 SQL 表达式来源）。
+
+    #165 r8b / PR#170 r4 对齐：`sql_expr_vars_str` 跟踪条目是否源自字符串
+    *字面量*赋值 —— concat 内联时据此决定值位置是否补引号。overwrite=True
+    对应原非 `||` BinaryOp 的无条件覆盖语义；默认保持 first-wins。
+    """
+    if not var_name or var_name not in proc.local_vars:
+        return
+    if not overwrite and var_name in proc.sql_expr_vars:
+        return
+    proc.sql_expr_vars[var_name] = expression
+    if _is_string_literal_expr(expression):
+        proc.sql_expr_vars_str.add(var_name)
+    else:
+        proc.sql_expr_vars_str.discard(var_name)
+
+
+_SQL_FRAGMENT_RE = re.compile(
+    r"^\s*(?:and|or|where|select|insert|update|delete|set|order|group|"
+    r"having|limit|offset|union|minus|intersect|values|into|from|join|"
+    r"inner|left|right|full|cross|on|using|for|fetch)\b"
+    r"|\s=\s|[=(]\s*=|\|\||:=|::|:\s*[a-z_]\w*|\$\{|#\{"
+    r"|\breplace\s*\(|\bin\s*\(|\blike\b|\bbetween\b|\bis\s+(?:not\s+)?null\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_sql_fragment(content: str) -> bool:
+    """字面量**内容**（不含外围引号）是否构成 SQL 片段 —— 以子句关键字开头、
+    含比较/拼接操作符（` = `/`||`/`:=`/`::`）、绑定记号（`:name`/`${}`/`#{}`）
+    或 `REPLACE(`/`IN (`/`LIKE`/`BETWEEN`/`IS NULL` 等构成。普通值
+    （`'X'`、`'A=B'` 无空格等号）返回 False。
+
+    #165 r8b / PR#170 r4 `looks_like_sql_fragment` 对偶。
+    """
+    return bool(_SQL_FRAGMENT_RE.search(content or ""))
+
+
+def _preseed_branch_sql_expr_vars(stmts, proc: ProcedureInfo):
+    """#165 r8b：分支 concat 预扫描前预登记分支内赋值的 sql_expr_vars。
+
+    `_process_if` 的 concat-chain 预扫描发生在 then_stmts 实际处理之前，
+    此时分支内 `v_val := 'Y'` 等赋值尚未进入 sql_expr_vars —— 预扫描产出
+    `#{vVal}` 片段、处理期产出 `'Y'` 内联片段，两者文本不一致导致条件
+    条目被 `_is_valid_condition` 以局部变量引用为由拒绝，仅剩
+    `test="true"` 的无条件残片（PR#170 r4 阻塞1 同族）。预登记使两侧
+    片段文本一致，条件 `<if>` 得以保留。
+    """
+    for stmt in _iter_statements(stmts):
+        if not isinstance(stmt, dict):
+            continue
+        _sd = next(iter(stmt.values()), None)
+        stype = next(iter(stmt.keys()), "")
+        if stype == "Assignment" and isinstance(_sd, dict):
+            _vn = _extract_var_name_from_expr(_sd.get("target", {}))
+            _expr = _sd.get("expression", {})
+            _bop = _expr.get("BinaryOp") if isinstance(_expr, dict) else None
+            _is_nonconcat_binop = isinstance(_bop, dict) and _bop.get("op") != "||"
+            _register_sql_expr_var(proc, _vn, _expr, overwrite=_is_nonconcat_binop)
+        # 递归覆盖嵌套 IF/CASE/Block/循环体（对齐 Rust mark_branch_assigned_vars）
+        for _key in ("then_stmts", "else_stmts", "body", "loop_body", "block", "stmts", "statements"):
+            _child = _sd.get(_key) if isinstance(_sd, dict) else None
+            if isinstance(_child, dict):
+                _preseed_branch_sql_expr_vars(_child.get("body", []) or _child.get("stmts", []) or [], proc)
+            elif isinstance(_child, list):
+                _preseed_branch_sql_expr_vars(_child, proc)
+        if isinstance(_sd, dict):
+            for _elsif in _sd.get("elsifs", []) or []:
+                if isinstance(_elsif, dict):
+                    _preseed_branch_sql_expr_vars(_elsif.get("stmts", []) or [], proc)
+            for _when in _sd.get("whens", []) or []:
+                if isinstance(_when, dict):
+                    _preseed_branch_sql_expr_vars(_when.get("stmts", []) or [], proc)
+            for _br in _sd.get("branches", []) or []:
+                if isinstance(_br, dict):
+                    _preseed_branch_sql_expr_vars(_br.get("body", []) or _br.get("stmts", []) or [], proc)
+
+
 def _detect_sql_concat_append(assign_data: dict, proc: ProcedureInfo):
     target_expr = assign_data.get("target", {})
     expression = assign_data.get("expression", {})
@@ -8700,12 +8798,10 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
                             proc._dynamic_sql_build_stmts = build_map
                 else:
                     var_name = _extract_var_name_from_expr(assign_data.get("target", {}))
-                    if var_name and var_name in proc.local_vars:
-                        proc.sql_expr_vars[var_name] = expression
+                    _register_sql_expr_var(proc, var_name, expression, overwrite=True)
 
     var_name = _extract_var_name_from_expr(assign_data.get("target", {}))
-    if var_name and var_name in proc.local_vars and var_name not in proc.sql_expr_vars:
-        proc.sql_expr_vars[var_name] = expression
+    _register_sql_expr_var(proc, var_name, expression)
 
     # Track package variable writes for de-facto constant detection
     if var_name and var_name in _PACKAGE_VARIABLES:
@@ -9274,12 +9370,15 @@ def _process_for(for_data: dict, proc: ProcedureInfo, all_packages: dict, dml_co
                     dynamic_conditions = _collect_dynamic_conditions(proc, var_name_raw)
                     resolved_sql = _resolve_dynamic_sql_text(proc, var_name_raw)
                 if resolved_sql:
+                    # #165 r8b：USING 绑定先于参数名转换——`:name` 绑定名
+                    # 与形参同名（`:p_a`）时避免被 `\bname\b` 误吞为
+                    # `:#{pA}` 残缺占位符。
+                    resolved_sql = _apply_using_binds(resolved_sql, using_args, proc)[0]
                     sql_text = _convert_params_to_mybatis(resolved_sql, proc.parameters, proc.local_vars)
-                    sql_text = _apply_using_args_to_sql(sql_text, using_arg_names, proc)
                     raw_sql_for_params = resolved_sql
                 else:
+                    sql_text = _apply_using_binds(sql_text, using_args, proc)[0]
                     sql_text = _convert_params_to_mybatis(sql_text, proc.parameters, proc.local_vars)
-                    sql_text = _apply_using_args_to_sql(sql_text, using_arg_names, proc)
                 mapper_method = _dml_method_name("select", proc.proc_name, dml_counter)
                 _add_dml(proc, DmlStatement(
                     sql_type="select",
@@ -9647,6 +9746,227 @@ def _apply_using_args_to_sql(sql_text: str, using_arg_names: list, proc: Procedu
     return sql_text
 
 
+# ── #165 r8b / PR#170 r4：EXECUTE IMMEDIATE USING 绑定（位置 :N + 命名 :name）──
+
+_USING_BUILTIN_SQL = {
+    "systimestamp": "CURRENT_TIMESTAMP",
+    "sysdate": "CURRENT_TIMESTAMP",
+    "current_timestamp": "CURRENT_TIMESTAMP",
+    "localtimestamp": "CURRENT_TIMESTAMP",
+    "current_user": "CURRENT_USER",
+    "user": "CURRENT_USER",
+    "current_date": "CURRENT_DATE",
+    "current_time": "CURRENT_TIME",
+}
+
+
+def _using_arg_var_name(argument) -> str:
+    """USING 实参 → 绑定变量名（仅单段 PlVariable/ColumnRef；
+    `rec.field` 等多段引用返回 "" 走合成绑定，对齐 Rust
+    `extract_var_name_from_expr` 的 `name.len() == 1` 约束）。"""
+    if not isinstance(argument, dict):
+        return ""
+    for key in ("PlVariable", "ColumnRef"):
+        if key in argument:
+            parts = argument[key] if isinstance(argument[key], list) else [argument[key]]
+            if len(parts) == 1 and isinstance(parts[0], str):
+                return parts[0]
+            return ""
+    return ""
+
+
+def _typed_using_placeholder(arg_name: str, proc: ProcedureInfo) -> str:
+    """USING 变量实参 → 类型化 `#{name, jdbcType=…, javaType=…}` 占位符。"""
+    java_name = snake_to_camel(arg_name)
+    jdbc = None
+    java = None
+    for p in proc.parameters:
+        if p.name.lower() == arg_name.lower():
+            jdbc = sql_type_to_jdbc(p.sql_type)
+            java = _carrier_inner_java_type(p.java_type)
+            break
+    if not jdbc and arg_name in proc.local_vars:
+        java = _carrier_inner_java_type(proc.local_vars[arg_name])
+        jdbc = java_type_to_jdbc(java)
+    if jdbc and java:
+        return f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
+    return f'#{{{java_name}}}'
+
+
+def _using_arg_sql_literal(argument) -> str | None:
+    """USING 字面量/内置函数实参 → SQL 字面量文本；否则返回 None。
+    对齐 Rust `expr_to_sql_literal` + Literal 内联（Python 既有口径）。"""
+    if not isinstance(argument, dict):
+        return None
+    lit = argument.get("Literal")
+    if isinstance(lit, dict):
+        if "String" in lit:
+            return "'" + str(lit["String"]).replace("'", "''") + "'"
+        if "Integer" in lit:
+            return str(lit["Integer"])
+        if "Float" in lit:
+            return str(lit["Float"])
+        if "Null" in lit:
+            return "NULL"
+        return None
+    # 内置函数/伪列（SYSDATE、CURRENT_DATE…）→ SQL 字面量
+    for key in ("PlVariable", "ColumnRef"):
+        if key in argument:
+            parts = argument[key] if isinstance(argument[key], list) else [argument[key]]
+            if len(parts) == 1 and isinstance(parts[0], str):
+                return _USING_BUILTIN_SQL.get(parts[0].lower())
+            return None
+    fc = argument.get("FunctionCall")
+    if isinstance(fc, dict) and not fc.get("args"):
+        fname = fc.get("name")
+        if isinstance(fname, list) and fname:
+            fname = fname[-1]
+        if isinstance(fname, str):
+            return _USING_BUILTIN_SQL.get(fname.lower())
+    return None
+
+
+def _synth_using_arg(proc: ProcedureInfo, pos: int, argument) -> str:
+    """复杂 USING 实参（函数调用/算术/集合元素/多段引用等）→ 合成 `argxN`
+    绑定占位符，等价 Java 表达式登记 `_dot_access_exprs`（mapper 实参由
+    占位符名解析）。按 USING 位置 memoize：模板、条件片段、base_sql 复用
+    同一占位符（对齐 Rust `synthesized_args` 预建表）。"""
+    smap = getattr(proc, "_using_synth_pos", None)
+    if smap is None:
+        smap = proc._using_synth_pos = {}
+    if pos in smap:
+        return smap[pos]
+    proc._using_synth_n = getattr(proc, "_using_synth_n", 0) + 1
+    ph = f"argx{proc._using_synth_n}"
+    proc._dot_access_exprs[ph] = _expr_to_java(argument, proc)
+    smap[pos] = ph
+    return ph
+
+
+def _using_arg_replacement(pos: int, using_args: list, proc: ProcedureInfo) -> str | None:
+    """USING 第 `pos`（1 基）实参 → MyBatis 占位符/内联字面量；越界返回 None。"""
+    if pos < 1 or pos > len(using_args):
+        return None
+    arg = using_args[pos - 1]
+    if not isinstance(arg, dict):
+        return None
+    argument = arg.get("argument", {})
+    lit_sql = _using_arg_sql_literal(argument)
+    if lit_sql is not None:
+        return lit_sql
+    arg_name = _using_arg_var_name(argument)
+    if arg_name:
+        return _typed_using_placeholder(arg_name, proc)
+    ph = _synth_using_arg(proc, pos, argument)
+    return f'#{{{ph}}}'
+
+
+def _named_bind_spans(sql: str) -> list:
+    """`:name` 命名绑定的区间列表（跳过 `::` cast、`:=`、数字序号 `:1` 与
+    单词内冒号）。对齐 Rust `named_bind_spans`。"""
+    out = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        if (sql[i] == ":" and i + 1 < n
+                and (sql[i + 1].isalpha() or sql[i + 1] == "_")
+                and not (i > 0 and sql[i - 1] == ":")
+                and not (i > 0 and (sql[i - 1].isalnum() or sql[i - 1] == "_"))):
+            j = i + 1
+            while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                j += 1
+            out.append((i, j))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _find_using_pos_for_bind(bind: str, using_args: list) -> int | None:
+    """`:name` 绑定名 → USING 实参位置（1 基）。
+
+    Pass 1 精确（忽略大小写）/ 去 `_` 相等；Pass 2 `_` 边界后缀
+    （`b` ↔ `p_b`、`seq_no` ↔ `p_seq_no`）。对齐 Rust `find_using_pos_for_bind`。
+    """
+    bind_l = bind.lower()
+    bind_sq = bind_l.replace("_", "")
+
+    def _arg_name(arg) -> str:
+        if not isinstance(arg, dict):
+            return ""
+        return _using_arg_var_name(arg.get("argument", {}))
+
+    for i, arg in enumerate(using_args):
+        name = _arg_name(arg)
+        if not name:
+            continue
+        n_l = name.lower()
+        if n_l == bind_l or n_l.replace("_", "") == bind_sq:
+            return i + 1
+    for i, arg in enumerate(using_args):
+        name = _arg_name(arg)
+        if not name:
+            continue
+        n_l = name.lower()
+        if n_l.endswith("_" + bind_l) or bind_l.endswith("_" + n_l):
+            return i + 1
+    return None
+
+
+def _apply_named_binds(sql: str, start_pos: int, using_args: list, proc: ProcedureInfo):
+    """把 `sql` 中 `:name` 命名绑定替换为对应 USING 实参占位符。
+
+    #165 r8b / PR#170 r4 阻塞3：位置绑定 `:1`/`:2`… 已按序号映射 USING[N-1]；
+    命名绑定 `:name` 必须映射到**名字在 USING 中的实际位置**（`:b` →
+    `USING …, p_b` 的第 2 位），不得从位置 1 顺序重启——否则 `:1` + `:b`
+    混用时 `:b` 错绑第一个实参、末位实参被静默丢弃。
+    名字匹配不到的 `:name` **保留原文**（Python 基线口径：未建模的
+    `REPLACE(v_sql, ':token', …)` 运行时占位符等非绑定冒号名必须原样
+    穿透，如 issue_144_bind_index 的 `:element_name`）。
+    返回 (新 SQL, start_pos)——保留签名以兼容逐片段续传调用点。
+    字符串字面量/注释内的 `:name` 不参与替换（`_mask_sql_literals` 掩码）。
+    """
+    masked, restore = _mask_sql_literals(sql)
+    spans = _named_bind_spans(masked)
+    if not spans:
+        return sql, start_pos
+    out = []
+    last = 0
+    for s, e in spans:
+        out.append(masked[last:s])
+        bind_name = masked[s + 1:e]
+        matched = _find_using_pos_for_bind(bind_name, using_args)
+        rep = _using_arg_replacement(matched, using_args, proc) if matched is not None else None
+        out.append(rep if rep is not None else masked[s:e])
+        last = e
+    out.append(masked[last:])
+    return restore("".join(out)), start_pos
+
+
+def _apply_positional_binds(sql: str, using_args: list, proc: ProcedureInfo):
+    """位置绑定 `:N`/`$N` → USING 第 N 实参占位符（按占位符序号，
+    不按出现顺序）。对齐 Rust `preprocess_cursor_sql`：动态 SQL 拼接
+    残段里的 `'...:1...'` 引号内 token 同样是 EXECUTE 期绑定位，不得
+    掩码跳过；`::` cast、`a[1:2]` 切片、`:=` 赋值等形态由前导字符
+    约束排除。"""
+    if not using_args:
+        return sql
+    for pos in range(1, len(using_args) + 1):
+        rep = _using_arg_replacement(pos, using_args, proc)
+        if rep is None:
+            continue
+        sql = re.sub(rf'(?<![:\w]):\s*{pos}(?!\d)', lambda _m, r=rep: r, sql)
+        sql = re.sub(rf'(?<![\w$])\${pos}(?!\d)', lambda _m, r=rep: r, sql)
+    return sql
+
+
+def _apply_using_binds(sql_text: str, using_args: list, proc: ProcedureInfo):
+    """位置 + 命名绑定统一入口：先 `:N`/`$N` 按序号，再 `:name` 按名字实际
+    位置（fallback 顺序消费）。返回 (新 SQL, 命名绑定下一个顺序位置)。"""
+    sql_text = _apply_positional_binds(sql_text, using_args, proc)
+    return _apply_named_binds(sql_text, 1, using_args, proc)
+
+
 def _process_cursor_open(open_data: dict, proc: ProcedureInfo, all_packages: dict, dml_counter: dict):
     cursor_info = open_data.get("cursor", {})
     cursor_name = _extract_name_from_expr(cursor_info)
@@ -9705,12 +10025,20 @@ def _process_cursor_open(open_data: dict, proc: ProcedureInfo, all_packages: dic
                     dynamic_conditions = _collect_dynamic_conditions(proc, var_name_raw)
                     resolved_sql = _resolve_dynamic_sql_text(proc, var_name_raw)
                 if resolved_sql:
+                    # #165 r8b：USING 绑定先于参数名转换——`:name` 绑定名
+                    # 与形参同名（`:p_a`）时避免被 `\bname\b` 误吞为
+                    # `:#{pA}` 残缺占位符。query_str 形态只有实参名，
+                    # 合成 PlVariable 伪实参走统一绑定（`:N`/`$N`/`:name`）。
+                    _cursor_using = [{"argument": {"PlVariable": [nm]}}
+                                     for nm in using_arg_names]
+                    resolved_sql = _apply_using_binds(resolved_sql, _cursor_using, proc)[0]
                     sql_text = _convert_params_to_mybatis(resolved_sql, proc.parameters, proc.local_vars)
-                    sql_text = _apply_using_args_to_sql(sql_text, using_arg_names, proc)
                     raw_sql_for_params = resolved_sql
                 else:
+                    _cursor_using = [{"argument": {"PlVariable": [nm]}}
+                                     for nm in using_arg_names]
+                    sql_text = _apply_using_binds(sql_text, _cursor_using, proc)[0]
                     sql_text = _convert_params_to_mybatis(sql_text, proc.parameters, proc.local_vars)
-                    sql_text = _apply_using_args_to_sql(sql_text, using_arg_names, proc)
                 mapper_method = _dml_method_name("select", proc.proc_name, dml_counter)
                 _add_dml(proc, DmlStatement(
                     sql_type="select",
@@ -9751,18 +10079,55 @@ def _process_cursor_open(open_data: dict, proc: ProcedureInfo, all_packages: dic
                 c_params = proc.cursor_params.get(cursor_name) or proc.cursor_params.get(cursor_name.lower()) or []
                 open_args_raw = open_data.get("cursor", {})
                 open_args = []
+                open_arg_nodes = []
                 if isinstance(open_args_raw, dict) and "FunctionCall" in open_args_raw:
                     for arg in open_args_raw["FunctionCall"].get("args", []):
                         open_args.append(_extract_name_from_expr(arg))
+                        open_arg_nodes.append(arg)
                 sql_text = _convert_params_to_mybatis(sql_text, proc.parameters, proc.local_vars)
+                _cursor_extra = []
                 for i, cp in enumerate(c_params):
-                    if i < len(open_args):
-                        arg_name = open_args[i]
-                        p_match = next((p for p in proc.parameters if p.name.lower() == arg_name.lower()), None)
-                        if p_match:
-                            jdbc = sql_type_to_jdbc(p_match.sql_type)
-                            repl = f'#{{{p_match.java_name}, jdbcType={jdbc}, javaType={p_match.java_type}}}' if jdbc else f'#{{{p_match.java_name}}}'
-                            sql_text = re.sub(rf'\b{re.escape(cp)}\b', repl, sql_text, flags=re.IGNORECASE)
+                    if i >= len(open_args):
+                        break
+                    arg_name = open_args[i]
+                    arg_node = open_arg_nodes[i] if i < len(open_arg_nodes) else None
+                    if isinstance(arg_node, dict) and set(arg_node.keys()) == {"argument"}:
+                        arg_node = arg_node["argument"]
+                    # 仅单段 PlVariable 实参允许命中形参名；ColumnRef
+                    # （rec.field）取末段会误绑同名形参，走合成绑定。
+                    _is_simple_var = (
+                        isinstance(arg_node, dict)
+                        and "PlVariable" in arg_node
+                        and isinstance(arg_node["PlVariable"], list)
+                        and len(arg_node["PlVariable"]) == 1
+                    )
+                    p_match = (
+                        next((p for p in proc.parameters if p.name.lower() == arg_name.lower()), None)
+                        if _is_simple_var else None
+                    )
+                    _carg_ph = None
+                    if p_match:
+                        jdbc = sql_type_to_jdbc(p_match.sql_type)
+                        repl = f'#{{{p_match.java_name}, jdbcType={jdbc}, javaType={p_match.java_type}}}' if jdbc else f'#{{{p_match.java_name}}}'
+                    elif isinstance(arg_node, dict) and "Literal" in arg_node:
+                        repl = _expr_to_sql_fragment(arg_node, proc)
+                    else:
+                        # #165 r8b：cursor 参数实参非形参（记录字段/局部变量/
+                        # 表达式）→ 合成 cargN 绑定，Java 表达式走
+                        # _dot_access_exprs（mapper 实参由占位符名解析）。
+                        proc._cursor_synth_n = getattr(proc, "_cursor_synth_n", 0) + 1
+                        _carg_ph = f"carg{proc._cursor_synth_n}"
+                        _dot = getattr(proc, "_dot_access_exprs", None)
+                        if _dot is None:
+                            _dot = proc._dot_access_exprs = {}
+                        _dot[_carg_ph] = _expr_to_java(arg_node, proc)
+                        repl = f'#{{{_carg_ph}}}'
+                    sql_text, _n_sub = re.subn(rf'\b{re.escape(cp)}\b', repl, sql_text, flags=re.IGNORECASE)
+                    # cursor 参数名与局部变量同名时 _convert_params_to_mybatis
+                    # 已先行绑定（#{vCode}）——占位符未落 SQL 时不得留下游
+                    # dangling extra_params。
+                    if _carg_ph and _n_sub:
+                        _cursor_extra.append((_carg_ph, "Object"))
                 mapper_method = _dml_method_name("select", proc.proc_name, dml_counter)
                 _add_dml(proc, DmlStatement(
                     sql_type="select",
@@ -9770,6 +10135,7 @@ def _process_cursor_open(open_data: dict, proc: ProcedureInfo, all_packages: dic
                     sql_text=sql_text,
                     result_type="Map<String, Object>",
                     returns_list=True,
+                    extra_params=_cursor_extra,
                 ))
 
                 result_var = f"{snake_to_camel(cursor_name)}Result"
@@ -9780,8 +10146,11 @@ def _process_cursor_open(open_data: dict, proc: ProcedureInfo, all_packages: dic
                 }
                 proc.open_cursors[cursor_name.lower()] = proc.open_cursors[cursor_name]
 
+                _cursor_call_extra = _sql_local_var_names(proc, raw_sql_for_params)
+                _cdot = getattr(proc, "_dot_access_exprs", {}) or {}
+                _cursor_call_extra.extend(_cdot.get(jn, jn) for jn, _ in _cursor_extra)
                 proc.java_logic_lines.append(
-                    f"{result_var} = mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params))});"
+                    f"{result_var} = mapper.{mapper_method}({_build_param_args(proc.parameters, _cursor_call_extra)});"
                 )
                 proc.java_logic_lines.append(f"{index_var} = 0;")
                 proc.java_logic_lines.append(f"if ({result_var} == null) {result_var} = new java.util.ArrayList<>();")
@@ -11952,10 +12321,15 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     proc.java_logic_lines.append(f"// RELEASE SAVEPOINT {sp_name} — not needed in Spring @Transactional context")
                 _record_todo("SAVEPOINT", proc, f"sql={sql_text.strip()}")
                 return
-            raw_sql_for_params = sql_text
-            sql_text = _convert_params_to_mybatis(sql_text, proc.parameters, proc.local_vars)
             # Convert USING args as MyBatis parameters
             using_args = execute_data.get("using_args", [])
+            # #165 r8b / PR#170 r4 阻塞3：位置 `:N`/`$N` 按序号、命名 `:name`
+            # 按名字在 USING 中的实际位置映射；字面量内联（引号转义）、
+            # 复杂实参合成 argxN（dot_access_exprs 携带 Java 表达式）。
+            # 绑定先于参数名转换——`:name` 与形参同名（`:p_a`）时避免被
+            # `\bname\b` 误吞为 `:#{pA}` 残缺占位符。
+            sql_text, _named_next_a = _apply_using_binds(sql_text, using_args, proc)
+            sql_text = _convert_params_to_mybatis(sql_text, proc.parameters, proc.local_vars)
             # First pass: replace $N positional placeholders with USING args
             for i, arg in enumerate(using_args):
                 pos = i + 1
@@ -11997,7 +12371,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             for arg in using_args:
                 if isinstance(arg, dict):
                     argument = arg.get("argument", {})
-                    arg_name = _extract_var_name_from_expr(argument)
+                    arg_name = _using_arg_var_name(argument)
                     if arg_name:
                         java_name = snake_to_camel(arg_name)
                         # Try to find type info from proc params or local vars
@@ -12025,7 +12399,9 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             _using_seen.update(re.findall(r'#\{(\w+)', sql_text))
             for _uarg in using_args:
                 if isinstance(_uarg, dict):
-                    _uarg_name = _extract_var_name_from_expr(_uarg.get("argument", {}))
+                    if _using_arg_sql_literal(_uarg.get("argument", {})) is not None:
+                        continue
+                    _uarg_name = _using_arg_var_name(_uarg.get("argument", {}))
                     if _uarg_name:
                         _uarg_java = snake_to_camel(_uarg_name)
                         if _uarg_java not in _using_seen:
@@ -12036,6 +12412,11 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                     _uarg_type = _p.java_type
                                     break
                             _using_extra.append((_uarg_java, _uarg_type))
+            # argxN 合成绑定（复杂 USING 实参）补 extra_params；
+            # 调用实参经 dot_access_exprs 解析为等价 Java 表达式。
+            _using_extra = _append_dot_access_params(proc, sql_text, _using_extra)
+            _using_dot = getattr(proc, "_dot_access_exprs", {}) or {}
+            _using_call_args = [_using_dot.get(jn, jn) for jn, _ in _using_extra]
             raw_sql_for_params = sql_text
 
             sql_type = _detect_sql_type(sql_text)
@@ -12050,7 +12431,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     var_names = _extract_all_into_variables(into_targets)
                     if len(var_names) > 1:
                         result_type = "Map<String, Object>"
-                        _emit_row_decl(proc, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + [jn for jn, _ in _using_extra])})')
+                        _emit_row_decl(proc, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + _using_call_args)})')
                         into_targets_full = _extract_all_into_targets(into_targets)
                         for field_name, full_parts in into_targets_full:
                             if len(full_parts) >= 2:
@@ -12070,10 +12451,10 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                             full_parts = into_targets_full[0][1]
                             map_var = snake_to_camel(full_parts[0])
                             result_type = "Map<String, Object>"
-                            _emit_row_decl(proc, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + [jn for jn, _ in _using_extra])})')
+                            _emit_row_decl(proc, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + _using_call_args)})')
                             _emit_assignment(proc, f'__MAP_PUT__{map_var}__{first_var}', f'_row.get("{first_var}")')
                         else:
-                            _emit_assignment(proc, var_java, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + [jn for jn, _ in _using_extra])})')
+                            _emit_assignment(proc, var_java, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + _using_call_args)})')
                     _add_dml(proc, DmlStatement(
                         sql_type=sql_type,
                         method_id=mapper_method,
@@ -12089,7 +12470,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     result_type="Map<String, Object>" if sql_type == "select" else None,
                     extra_params=_using_extra,
                 ))
-                _mapper_call = f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + [jn for jn, _ in _using_extra])})'
+                _mapper_call = f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params) + _using_call_args)})'
                 if sql_type != "select":
                     _emit_dml_with_rowcount(proc, _mapper_call)
                 else:
@@ -12129,6 +12510,15 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                         argument = arg.get("argument", {})
                         is_pl_var = "PlVariable" in argument
                         arg_name = _extract_var_name_from_expr(argument)
+                        # 内置伪列/函数（SYSDATE、SYSTIMESTAMP…）→ SQL 字面量，
+                        # 不得落成 #{systimestamp} 无绑定参数（#165 r8b）。
+                        if arg_name and arg_name.lower() in _USING_BUILTIN_SQL:
+                            sql_text = re.sub(
+                                rf':\s*{pos}(?!\d)',
+                                _USING_BUILTIN_SQL[arg_name.lower()],
+                                sql_text)
+                            _inlined_positions.add(i)
+                            continue
 
                         if is_pl_var and arg_name:
                             java_name = snake_to_camel(arg_name)
@@ -12172,6 +12562,12 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                         _inline_sql = _inline
                                     sql_text = re.sub(rf':\s*{pos}(?!\d)', _inline_sql, sql_text)
                                     _inlined_positions.add(i)
+                # #165 r8b / PR#170 r4 阻塞3：`$N` 位置标记补齐（上方循环
+                # 仅处理 `:N`）；`:name` 命名绑定按名字在 USING 中的实际
+                # 位置映射（不再顺序重启）；未匹配名退回顺序消费。
+                # argxN 合成绑定经 _dot_access_exprs 进入 extra/实参。
+                sql_text = _apply_positional_binds(sql_text, using_args, proc)
+                sql_text, _named_next_b = _apply_named_binds(sql_text, 1, using_args, proc)
                 sql_type = _detect_sql_type(sql_text)
                 mapper_method = _dml_method_name(sql_type, proc.proc_name, dml_counter)
 
@@ -12194,6 +12590,8 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                         if i in _inlined_positions:
                             continue
                         argument = arg.get("argument", {})
+                        if _using_arg_sql_literal(argument) is not None:
+                            continue
                         _col_ref = argument.get("ColumnRef") if isinstance(argument, dict) else None
                         if _col_ref:
                             _cr_parts = _col_ref if isinstance(_col_ref, list) else [_col_ref]
@@ -12208,12 +12606,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                                     extra.append((_placeholder_name, "Object"))
                                     _dot_access_exprs[_placeholder_name] = f'{_cr_java_root}.get("{_cr_field}")'
                                 continue
-                        arg_name = _extract_var_name_from_expr(argument)
-                        if not arg_name:
-                            for k, v in argument.items():
-                                if k == "ColumnRef":
-                                    parts = v if isinstance(v, list) else [v]
-                                    arg_name = parts[-1] if parts else ""
+                        arg_name = _using_arg_var_name(argument)
                         if arg_name:
                             arg_java = snake_to_camel(arg_name)
                             if arg_java not in seen:
@@ -12272,46 +12665,11 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
         sql_template, template_params = dynamic_template
         sql_text = sql_template
         using_args = execute_data.get("using_args", [])
-        for i, arg in enumerate(using_args):
-            pos = i + 1
-            if isinstance(arg, dict):
-                argument = arg.get("argument", {})
-                arg_name = _extract_var_name_from_expr(argument)
-                if arg_name:
-                    java_name = snake_to_camel(arg_name)
-                    jdbc = None
-                    java = None
-                    for p in proc.parameters:
-                        if p.name.lower() == arg_name.lower():
-                            jdbc = sql_type_to_jdbc(p.sql_type)
-                            java = _carrier_inner_java_type(p.java_type)
-                            break
-                    if not jdbc and arg_name in proc.local_vars:
-                        java = _carrier_inner_java_type(proc.local_vars[arg_name])
-                        jdbc = java_type_to_jdbc(java)
-                    if jdbc and java:
-                        placeholder = f'#{{{java_name}, jdbcType={jdbc}, javaType={java}}}'
-                    else:
-                        placeholder = f'#{{{java_name}}}'
-                    sql_text = re.sub(rf':\s*{pos}(?!\d)', placeholder, sql_text)
-                    sql_text = re.sub(rf'\${pos}(?!\d)', placeholder, sql_text)
-                else:
-                    _lit_val = None
-                    if argument:
-                        if "Literal" in argument:
-                            _lit = argument["Literal"]
-                            if isinstance(_lit, dict):
-                                if "String" in _lit:
-                                    _lit_val = "'" + _lit["String"] + "'"
-                                elif "Integer" in _lit:
-                                    _lit_val = str(_lit["Integer"])
-                                elif "Float" in _lit:
-                                    _lit_val = str(_lit["Float"])
-                                elif "Null" in _lit:
-                                    _lit_val = "NULL"
-                    if _lit_val:
-                        sql_text = re.sub(rf':\s*{pos}(?!\d)', _lit_val, sql_text)
-                        sql_text = re.sub(rf'\${pos}(?!\d)', _lit_val, sql_text)
+        # #165 r8b / PR#170 r4 阻塞3：位置 `:N`/`$N` 按序号映射 USING[N-1]；
+        # 命名 `:name` 按名字在 USING 中的实际位置（`:b` → `USING …, p_b`
+        # 第 2 位），不再从位置 1 顺序重启。字面量内联（转义引号）、
+        # 复杂实参合成 argxN 绑定（dot_access_exprs 携带 Java 表达式）。
+        sql_text, _named_next_pos = _apply_using_binds(sql_text, using_args, proc)
         raw_sql_for_params = sql_text
         sql_type = _detect_sql_type(sql_text)
         mapper_method = _dml_method_name(sql_type, proc.proc_name, dml_counter)
@@ -12333,7 +12691,10 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
         for arg in using_args:
             if isinstance(arg, dict):
                 argument = arg.get("argument", {})
-                arg_name = _extract_var_name_from_expr(argument)
+                # 内联字面量/内置伪列（SYSDATE…）无绑定参数，不进 extra
+                if _using_arg_sql_literal(argument) is not None:
+                    continue
+                arg_name = _using_arg_var_name(argument)
                 if arg_name:
                     arg_java = snake_to_camel(arg_name)
                     if arg_java not in seen:
@@ -12353,36 +12714,27 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             # USING 参数（基础模板已替换，片段此前原样漏进 <if>）。
             # 字面 :N 是绝对位置；$k 是片段内相对序号，按基础模板已用
             # 绑定数 + 前序片段累计做偏移，还原 EXECUTE 时的 :N 语义。
+            # #165 r8b：片段实参解析统一走 _using_arg_replacement ——
+            # 字面量内联（引号转义）、变量 typed `#{name}`、复杂实参复用
+            # argxN 合成绑定（与基础模板同一占位符）。
             def _uph_for(pos_idx: int) -> str | None:
-                if pos_idx < 1 or pos_idx > len(using_args) or not isinstance(using_args[pos_idx - 1], dict):
-                    return None
-                _uan = _extract_var_name_from_expr(using_args[pos_idx - 1].get("argument", {}))
-                if not _uan:
-                    return None
-                _ujn = snake_to_camel(_uan)
-                _ujdbc = _uja = None
-                for _p in proc.parameters:
-                    if _p.name.lower() == _uan.lower():
-                        _ujdbc = sql_type_to_jdbc(_p.sql_type)
-                        _uja = _p.java_type
-                        break
-                if not _ujdbc and _uan in proc.local_vars:
-                    _uja = _carrier_inner_java_type(proc.local_vars[_uan])
-                    _ujdbc = java_type_to_jdbc(_uja)
-                return (f'#{{{_ujn}, jdbcType={_ujdbc}, javaType={_uja}}}'
-                        if _ujdbc and _uja else f'#{{{_ujn}}}')
+                return _using_arg_replacement(pos_idx, using_args, proc)
 
             _bind_off = max((int(m) for m in re.findall(r'\$(\d+)', sql_template)), default=0)
             for _dc in dynamic_conditions:
+                # :name 命名绑定续接基础模板已消费的 USING 顺序位置
+                # （对齐 Rust apply_named_binds 逐片段续传）。
+                _dc.sql_fragment, _named_next_pos = _apply_named_binds(
+                    _dc.sql_fragment, _named_next_pos, using_args, proc)
                 for _pos, _uarg in enumerate(using_args, 1):
                     _uph = _uph_for(_pos)
                     if _uph:
-                        _dc.sql_fragment = re.sub(rf':\s*{_pos}(?!\d)', _uph, _dc.sql_fragment)
+                        _dc.sql_fragment = re.sub(rf':\s*{_pos}(?!\d)', lambda _m, r=_uph: r, _dc.sql_fragment)
                 _marks = sorted({int(m) for m in re.findall(r'\$(\d+)', _dc.sql_fragment)})
                 for _k in _marks:
                     _uph = _uph_for(_bind_off + _k)
                     if _uph:
-                        _dc.sql_fragment = re.sub(rf'\${_k}(?!\d)', _uph, _dc.sql_fragment)
+                        _dc.sql_fragment = re.sub(rf'\${_k}(?!\d)', lambda _m, r=_uph: r, _dc.sql_fragment)
                 if _marks:
                     _bind_off += max(_marks)
             # #152：片段内的 ${vFuncExprN}（集合元素动态列名）若与基础模板
@@ -12438,11 +12790,19 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
         return
 
     if sql_text and concat_chain:
+        # #165 r8b / PR#170 r4 阻塞3：统一 USING 绑定（`:N`/`$N` 按序号、
+        # `:name` 按名字实际位置；字面量内联、复杂实参 argxN）。替换原
+        # `_apply_using_args_to_sql` —— 其形参为名字列表，传 dict 实参
+        # 时绑定整体失效。绑定先于参数名转换（`:name` 与形参同名防误吞）。
+        sql_text, _named_next_d = _apply_using_binds(
+            sql_text, [arg for arg in using_args if isinstance(arg, dict)], proc)
         sql_text = _convert_params_to_mybatis(sql_text, proc.parameters, proc.local_vars)
-        sql_text = _apply_using_args_to_sql(sql_text, [arg for arg in using_args if isinstance(arg, dict)], proc)
         sql_type = _detect_sql_type(sql_text)
         mapper_method = _dml_method_name(sql_type, proc.proc_name, dml_counter)
         dynamic_conditions = _collect_dynamic_conditions(proc, var_name)
+        for _dc in dynamic_conditions:
+            _dc.sql_fragment, _named_next_d = _apply_named_binds(
+                _dc.sql_fragment, _named_next_d, using_args, proc)
         base_sql = sql_text
         extra = []
         seen_names = {p.java_name for p in proc.parameters if not p.is_out}
@@ -12459,7 +12819,9 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     extra.append((m.group(1), "String"))
         for arg in using_args:
             if isinstance(arg, dict):
-                arg_name = _extract_var_name_from_expr(arg.get("argument", {}))
+                if _using_arg_sql_literal(arg.get("argument", {})) is not None:
+                    continue
+                arg_name = _using_arg_var_name(arg.get("argument", {}))
                 if arg_name:
                     arg_java = snake_to_camel(arg_name)
                     if arg_java not in seen_names:
@@ -12496,9 +12858,10 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                 or not proc.dml_statements[-1].is_dynamic
             )
         ]
+        _pdot = getattr(proc, "_dot_access_exprs", {}) or {}
         for ep_java, _ in extra:
             if ep_java not in param_args_list:
-                param_args_list.append(ep_java)
+                param_args_list.append(_pdot.get(ep_java, ep_java))
         param_args_str = ", ".join(param_args_list)
         _mc = f"mapper.{mapper_method}({param_args_str})"
         if into_targets:
@@ -12536,7 +12899,9 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                 for arg in using_args:
                     if isinstance(arg, dict):
                         argument = arg.get("argument", {})
-                        arg_name = _extract_var_name_from_expr(argument)
+                        if _using_arg_sql_literal(argument) is not None:
+                            continue
+                        arg_name = _using_arg_var_name(argument)
                         if arg_name:
                             arg_java = snake_to_camel(arg_name)
                             if arg_java not in seen:
@@ -12676,10 +13041,23 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
         _record_todo("EXECUTE_UNRESOLVED", proc, f"var={var_name}")
         return
 
+    # #165 r8b / PR#170 r4 阻塞3：USING 绑定先按实参映射（`:N`/`$N` 按序号、
+    # `:name` 按名字实际位置），剩余 `:param` 引用再走通用转换——否则
+    # `:1`/`:b` 会被 `_convert_placeholders_to_mybatis` 误当具名参数
+    # （`#{_1}`/`#{b}`），USING 实参与绑定位置整体错位。
+    if using_args:
+        sql_text, _named_next_t = _apply_using_binds(sql_text, using_args, proc)
     raw_sql_for_params = sql_text
     sql_text = _convert_placeholders_to_mybatis(sql_text, proc=proc)
     sql_type = _detect_sql_type(sql_text)
     mapper_method = _dml_method_name(sql_type, proc.proc_name, dml_counter)
+    # argxN 合成绑定（复杂 USING 实参）经 dot_access_exprs 解析为实参表达式
+    _tail_extra = _append_dot_access_params(proc, sql_text, [])
+    _tail_dot = getattr(proc, "_dot_access_exprs", {}) or {}
+    _tail_param_args = _fix_out_of_scope_loop_idx(proc, _build_param_args(
+        proc.parameters,
+        _sql_local_var_names(proc, raw_sql_for_params)
+        + [_tail_dot.get(jn, jn) for jn, _ in _tail_extra]))
 
     if into_targets:
         first_var = _extract_into_variable(into_targets)
@@ -12689,7 +13067,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             var_names = _extract_all_into_variables(into_targets)
             if len(var_names) > 1:
                 result_type = "Map<String, Object>"
-                _emit_row_decl(proc, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params))})')
+                _emit_row_decl(proc, f'mapper.{mapper_method}({_tail_param_args})')
                 into_targets_full = _extract_all_into_targets(into_targets)
                 for field_name, full_parts in into_targets_full:
                     if len(full_parts) >= 2:
@@ -12708,10 +13086,10 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     full_parts = into_targets_full[0][1]
                     map_var = snake_to_camel(full_parts[0])
                     result_type = "Map<String, Object>"
-                    _emit_row_decl(proc, f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params))})')
+                    _emit_row_decl(proc, f'mapper.{mapper_method}({_tail_param_args})')
                     _emit_assignment(proc, f'__MAP_PUT__{map_var}__{first_var}', f'_row.get("{first_var}")')
                 else:
-                    _sel_expr = f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params))})'
+                    _sel_expr = f'mapper.{mapper_method}({_tail_param_args})'
                     _tvar_t = _lookup_var_type(proc, first_var)
                     if _tvar_t not in ("Object", "Map<String, Object>"):
                         _sel_expr = _coerce_type(_sel_expr, "Object", _tvar_t)
@@ -12721,6 +13099,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                 method_id=mapper_method,
                 sql_text=sql_text,
                 result_type=result_type,
+                extra_params=_tail_extra,
             ))
     else:
         _add_dml(proc, DmlStatement(
@@ -12728,8 +13107,9 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             method_id=mapper_method,
             sql_text=sql_text,
             result_type="Map<String, Object>" if sql_type == "select" else None,
+            extra_params=_tail_extra,
         ))
-        _mc = f'mapper.{mapper_method}({_build_param_args(proc.parameters, _sql_local_var_names(proc, raw_sql_for_params))})'
+        _mc = f'mapper.{mapper_method}({_tail_param_args})'
         if sql_type != "select":
             _emit_dml_with_rowcount(proc, _mc)
         else:
@@ -12891,7 +13271,17 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                 if (isinstance(_sexpr, dict) and _sexpr_kind == "Literal"
                         and isinstance(_sexpr.get("Literal"), dict)
                         and "String" in _sexpr["Literal"]):
-                    parts.append(_sexpr["Literal"]["String"])
+                    _lit_content = _sexpr["Literal"]["String"]
+                    # #165 r8b / PR#170 r4 阻塞2：字符串字面量值在**值位置**
+                    # （`code = ` 之后）内联须保留引号语义（`v_val := 'X'` →
+                    # `code = 'X'`）；标识符位置（`delete from ` 之后的表名）
+                    # 与 SQL 片段内容（` AND usage = 'T'`）仍原文内联。
+                    if (var_name in proc.sql_expr_vars_str
+                            and not _is_identifier_context(parts)
+                            and not _looks_like_sql_fragment(_lit_content)):
+                        parts.append("'" + _lit_content.replace("'", "''") + "'")
+                    else:
+                        parts.append(_lit_content)
                     proc.inlined_sql_vars.add(var_name)
                     proc._inline_unquote_next = True
                     continue
@@ -19300,6 +19690,14 @@ def _format_sql(sql: str) -> str:
         r'\bFOR\s+KEY\s+SHARE\b(?:\s+(?:NOWAIT|SKIP\s+LOCKED|WAIT\s+\d+))?',
         _stash_lock, sql, flags=re.IGNORECASE,
     )
+    # #165 r8b：字符串字面量对 formatter 是不透明叶子 token，但重建动态 SQL
+    # 里的 `' AND ' ||` 拼接残段会让 ogsql 把字面量内容当关键字重排
+    # （`X ' AND '` 被规范化成 `' AND '::X` cast）。掩码后再 format。
+    _lit_slots = []
+    def _stash_lit(m):
+        _lit_slots.append(m.group(0))
+        return f"__SQLLIT_{len(_lit_slots) - 1}__"
+    sql = re.sub(r"'(?:[^'\\]|\\.|'')*'", _stash_lit, sql)
     try:
         result = subprocess.run(
             [OGSQL_BIN, "format"],
@@ -19313,6 +19711,8 @@ def _format_sql(sql: str) -> str:
         sql = sql.replace(f"__SUBSTR_{i}__", original)
     for i, original in enumerate(_lock_slots):
         sql = sql.replace(f"__LOCK_{i}__", original)
+    for i, original in enumerate(_lit_slots):
+        sql = sql.replace(f"__SQLLIT_{i}__", original)
     return sql
 
 
@@ -19956,6 +20356,13 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
                 set_conditions.extend(set_like)
                 other_conditions = [dc for dc in other_conditions if dc not in set_like]
 
+        # #165 r8b：condition_expr 是 OGNL 表达式，可能含 `"`（字符串字面量
+        # 比较）—— XML 属性值必须转义，否则 `<if test="...equals(pFlag, "Y")">`
+        # 产出非法 XML。
+        def _esc_cond(c: str) -> str:
+            return (c or "").replace("&", "&amp;").replace("<", "&lt;") \
+                .replace(">", "&gt;").replace('"', "&quot;")
+
         xml_parts.append(f'<{tag} id="{dml.method_id}"{params_attrs}{result_type_attr}>')
         if formatted_base:
             xml_parts.append(formatted_base)
@@ -19968,7 +20375,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
                 if not fragment.upper().startswith("AND") and not fragment.upper().startswith("OR"):
                     fragment = "AND " + fragment
                 esc_fragment = fragment.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                xml_parts.append(f'        <if test="{dc.condition_expr}">{esc_fragment}</if>')
+                xml_parts.append(f'        <if test="{_esc_cond(dc.condition_expr)}">{esc_fragment}</if>')
             xml_parts.append("    </where>")
         if set_conditions:
             xml_parts.append("    <set>")
@@ -19977,17 +20384,17 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
                 if fragment.upper().startswith("SET"):
                     fragment = fragment[3:].strip()
                 esc_fragment = fragment.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                xml_parts.append(f'        <if test="{dc.condition_expr}">{esc_fragment}</if>')
+                xml_parts.append(f'        <if test="{_esc_cond(dc.condition_expr)}">{esc_fragment}</if>')
             xml_parts.append("    </set>")
         for dc in order_conditions:
             fragment = dc.sql_fragment.strip()
             if fragment.upper().startswith("ORDER BY"):
                 fragment = fragment[8:].strip()
             esc_fragment = fragment.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            xml_parts.append(f'    <if test="{dc.condition_expr}">ORDER BY {esc_fragment}</if>')
+            xml_parts.append(f'    <if test="{_esc_cond(dc.condition_expr)}">ORDER BY {esc_fragment}</if>')
         for dc in other_conditions:
             esc_fragment = dc.sql_fragment.strip().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            xml_parts.append(f'    <if test="{dc.condition_expr}">{esc_fragment}</if>')
+            xml_parts.append(f'    <if test="{_esc_cond(dc.condition_expr)}">{esc_fragment}</if>')
         xml_parts.append(f'</{tag}>')
     elif dml.is_forall_batch and dml.forall_batch_arrays:
         batch_sql = sql

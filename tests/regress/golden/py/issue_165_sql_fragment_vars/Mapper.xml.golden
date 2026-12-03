@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue165SqlFragmentVarsMapper">
+
+    <!-- Source: issue_165_sql_fragment_vars.sql:30-30 — pkg_issue165frag.branch_val.deleteBranchVal -->
+    <delete id="deleteBranchVal" parameterType="string">
+        DELETE FROM issue165_t WHERE 1=1
+        <if test="java.util.Objects.equals(pFlag, &quot;Y&quot;)">AND code = 'Y'</if>
+    </delete>
+
+    <!-- Source: issue_165_sql_fragment_vars.sql:40-40 — pkg_issue165frag.top_val.deleteTopVal_1 -->
+    <delete id="deleteTopVal_1" parameterType="string">
+        DELETE FROM issue165_t WHERE 1=1
+        <if test="true">AND code = 'X'</if>
+    </delete>
+
+    <!-- Source: issue_165_sql_fragment_vars.sql:50-50 — pkg_issue165frag.frag_lit.deleteFragLit_2 -->
+    <delete id="deleteFragLit_2" parameterType="string">
+        DELETE FROM issue165_t WHERE 1=1
+        <if test="true">AND usage = 'T'</if>
+    </delete>
+
+    <!-- Source: issue_165_sql_fragment_vars.sql:57-57 — pkg_issue165frag.mixed_bind.updateMixedBind -->
+    <update id="updateMixedBind" parameterType="string">
+        update issue165_t set a = #{pA, jdbcType=VARCHAR, javaType=String}, b = #{pB, jdbcType=VARCHAR, javaType=String} where id = #{pB, jdbcType=VARCHAR, javaType=String}
+    </update>
+
+    <!-- Source: issue_165_sql_fragment_vars.sql:64-64 — pkg_issue165frag.builtin_bind.updateBuiltinBind_1 -->
+    <update id="updateBuiltinBind_1" parameterType="java.math.BigDecimal">
+        update issue165_t set ts = current_timestamp where id = #{pId, jdbcType=NUMERIC, javaType=java.math.BigDecimal}
+    </update>
+
+    <!-- Source: issue_165_sql_fragment_vars.sql:72-72 — pkg_issue165frag.ddl_literal.updateDdlLiteral_2 -->
+    <update id="updateDdlLiteral_2" parameterType="string">
+        create table issue165_fake (id number)
+    </update>
+
+    <!-- Source: issue_165_sql_fragment_vars.sql:83-83 — pkg_issue165frag.cursor_param.selectCursorParam -->
+    <select id="selectCursorParam" resultType="java.util.LinkedHashMap">
+        select
+          id,
+          code
+        from issue165_t
+        where code = #{vCode, jdbcType=VARCHAR, javaType=String}
+          AND usage = 'T'
+    </select>
+
+</mapper>

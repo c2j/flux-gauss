@@ -176,7 +176,7 @@
 
     <!-- Source: gauss_complete_examples.sql:448-448 — pkg_dynamic_for_loop.proc_dynamic_for_processing.insertProcDynamicForProcessing -->
     <insert id="insertProcDynamicForProcessing">
-        insert into ${pTableName}_hist select *, #{CURRENT_TIMESTAMP}, 'ARCHIVED' from ${pTableName} where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
+        insert into ${pTableName}_hist select *, current_timestamp, 'ARCHIVED' from ${pTableName} where id = #{vPkId, jdbcType=INTEGER, javaType=Integer}
     </insert>
 
     <!-- Source: gauss_complete_examples.sql:449-449 — pkg_dynamic_for_loop.proc_dynamic_for_processing.updateProcDynamicForProcessing_2 -->
@@ -326,7 +326,7 @@
           q.*,
           ROW_NUMBER() over (order by q.priority desc, q.create_time) AS rn
         from query_results AS q
-        where q.query_id = #{param1}
+        where q.query_id = #{pQueryId, jdbcType=INTEGER, javaType=Integer}
         order by q.priority desc
     </select>
 
@@ -340,7 +340,7 @@
           AVG(case when amount IS not null then amount end) AS avg_amount,
           query_params
         from query_results
-        where query_id = #{param1}
+        where query_id = #{pQueryId, jdbcType=INTEGER, javaType=Integer}
         group by query_params
     </select>
 
@@ -367,7 +367,7 @@
           dept_id AS department_id,
           hire_date
         from employees
-        where department_id = #{param1}
+        where department_id = #{pDeptId, jdbcType=INTEGER, javaType=Integer}
           AND status = 'ACTIVE'
         order by salary desc
     </select>
