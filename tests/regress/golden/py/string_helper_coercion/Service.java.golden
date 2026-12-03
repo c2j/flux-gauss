@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.StringHelperCoercionMapper;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,7 @@ public class StringHelperCoercionService {
         String vItem = null;
         Integer vIdx = Integer.valueOf(0);
         List<Map<String, Object>> vRecList = stringHelperCoercionMapper.selectFuncForDynamicToJson(pTableName, pWhereClause);
+        if (vRecList == null) vRecList = new ArrayList<>();
         for (Map<String, Object> vRec : vRecList) {
             vIdx = _toInteger(_dAdd(_toDouble(vIdx), _toDouble(1)));
             vItem = "{}";

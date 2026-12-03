@@ -39,6 +39,13 @@ public class Issue163FidelityService {
         return new String(java.util.Arrays.copyOfRange(_b, start, end), java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    private static Integer _lengthb(Object v) {
+        // #169 r7: LENGTHB NULL 传播 —— PL/pgSQL lengthb(NULL)=NULL；
+        // String.valueOf(null)→"null"→4 是错误数据。
+        if (v == null) return null;
+        return String.valueOf(v).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    }
+
     private static java.math.BigDecimal _toBigDecimal(Object v) {
         // mapper スカラー結果 → BigDecimal。null は null のまま返す
         // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
@@ -80,7 +87,7 @@ public class Issue163FidelityService {
         String vB = null;
         pPos.set(null);
         vB = String.valueOf(_substrb(String.valueOf(pS), (2), (3)));
-        pPos.set(_toBigDecimal(String.valueOf(vB).getBytes(java.nio.charset.StandardCharsets.UTF_8).length));
+        pPos.set(java.math.BigDecimal.valueOf(_lengthb(vB)));
     }
 
     // Source: pkg_issue163_fidelity.prc_named_raise (PROCEDURE) — issue_163_fidelity.sql:47-51

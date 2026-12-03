@@ -34,64 +34,41 @@ public class Issue145Sem031Service {
     public void prcGotoRow(String pIDate, AtomicReference<String> pOSucceed) {
         String vStepNo = "";
         boolean found = false;
-        boolean running = true;
-        int _smGuard = 0;
         int cGetDataIdx = 0;
         List<Map<String, Object>> cGetDataResult = null;
         int _loopGuard2 = 0;
         Map<String, Object> rGetData = new HashMap<>();
         pOSucceed.set(null);
         java.util.Map<String, Object> _row = null;
-        // State machine generated from GOTO labels
-        enum PrcGotoRowState {ErrorRow, SkipRow}
-        PrcGotoRowState currentState = PrcGotoRowState.ErrorRow;
-        cGetDataResult = new java.util.ArrayList<>();
+        pOSucceed.set("0");
+        vStepNo = "1";
+        cGetDataResult = issue145Sem031Mapper.selectPrcGotoRow_1(pIDate);
         cGetDataIdx = 0;
-        while (running && _smGuard++ < 10000) {
-            switch (currentState) {
-                case ErrorRow:
-                pOSucceed.set("0");
-                vStepNo = "1";
-                cGetDataResult = issue145Sem031Mapper.selectPrcGotoRow_1(pIDate);
-                cGetDataIdx = 0;
-                if (cGetDataResult == null) cGetDataResult = new java.util.ArrayList<>();
-                while (true) {
-                    if (++_loopGuard2 > 1000) { break; }
-                    found = cGetDataIdx < cGetDataResult.size();
-                    if (found) {
-                        _row = cGetDataResult.get(cGetDataIdx);
-                        cGetDataIdx++;
-                        rGetData = (Map<String, Object>) _row;
-                    }
-                    if (!(cGetDataIdx < cGetDataResult.size())) { break; }
-                    if ("x".equals(rGetData.get("a"))) {
-                        vStepNo = "bad";
-                        currentState = PrcGotoRowState.ErrorRow;
-                        break;
-                    }
-                    if ("y".equals(rGetData.get("b"))) {
-                        vStepNo = "skip";
-                        currentState = PrcGotoRowState.SkipRow;
-                        break;
-                    }
-                    if ("z".equals(rGetData.get("a"))) {
-                        currentState = PrcGotoRowState.ErrorRow;
-                        break;
-                    }
-                    vStepNo = (rGetData.get("a") == null ? null : String.valueOf(rGetData.get("a")));
-                }
-                // cursor c_get_data closed
-                pOSucceed.set(String.valueOf(vStepNo));
-                running = false;
-                break;
-                case SkipRow:
-                running = false;
-                break;
-                default:
-                running = false;
-                break;
+        if (cGetDataResult == null) cGetDataResult = new java.util.ArrayList<>();
+        _gotoLp1: while (true) {
+            if (++_loopGuard2 > 1000) { break; }
+            found = cGetDataIdx < cGetDataResult.size();
+            if (found) {
+                _row = cGetDataResult.get(cGetDataIdx);
+                cGetDataIdx++;
+                rGetData = (Map<String, Object>) _row;
             }
+            if (!(cGetDataIdx < cGetDataResult.size())) { break; }
+            if ("x".equals(rGetData.get("a"))) {
+                vStepNo = "bad";
+                continue _gotoLp1;
+            }
+            if ("y".equals(rGetData.get("b"))) {
+                vStepNo = "skip";
+                continue _gotoLp1;
+            }
+            if ("z".equals(rGetData.get("a"))) {
+                continue _gotoLp1;
+            }
+            vStepNo = (rGetData.get("a") == null ? null : String.valueOf(rGetData.get("a")));
         }
+        // cursor c_get_data closed
+        pOSucceed.set(String.valueOf(vStepNo));
     }
 
     // Source: pkg_sem031.prc_unresolved_cond (PROCEDURE) — issue_145_sem_031.sql:44-56

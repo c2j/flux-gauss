@@ -113,7 +113,7 @@
                 LIMIT 1
     </select>
 
-    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:442-442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_9 -->
+    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:448-448 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_9 -->
     <select id="selectSpGotoDeepEscape_9" parameterType="long" resultType="java.util.LinkedHashMap">
         select
           order_id,
@@ -124,7 +124,7 @@
           AND process_flag = 'N'
     </select>
 
-    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:442-442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_10 -->
+    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:456-456 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_10 -->
     <select id="selectSpGotoDeepEscape_10" resultType="java.util.LinkedHashMap">
         select 1
         from black_list
@@ -137,7 +137,7 @@
         update bulk_orders set process_flag = 'BLACKLIST', process_time = current_timestamp where order_id = #{mainRec.order_id}
     </update>
 
-    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:460-460 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_11 -->
+    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:466-466 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_11 -->
     <select id="selectSpGotoDeepEscape_11" resultType="java.util.LinkedHashMap">
         select
           rule_id,
@@ -160,7 +160,7 @@
         update bulk_orders set process_flag = 'RISK_REJECT', reject_reason = 'RULE_' || #{riskRec.rule_id} where order_id = #{mainRec.order_id}
     </update>
 
-    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:477-477 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_12 -->
+    <!-- Source: PKG_WARPDRIVER_STRESS_TEST.sql:488-488 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape.selectSpGotoDeepEscape_12 -->
     <select id="selectSpGotoDeepEscape_12" resultType="java.util.LinkedHashMap">
         select
           product_id,

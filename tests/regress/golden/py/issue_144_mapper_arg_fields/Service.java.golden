@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144MapperArgFieldsMapper;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,7 @@ public class Issue144MapperArgFieldsService {
         String vSql = null;
         java.math.BigDecimal vCnt = java.math.BigDecimal.valueOf(0);
         List<Map<String, Object>> sList = issue144MapperArgFieldsMapper.selectPrcModelLoop(pIOperationNo);
+        if (sList == null) sList = new ArrayList<>();
         for (Map<String, Object> s : sList) {
             vTableName = (s.get("table_name") == null ? null : String.valueOf(s.get("table_name")));
             if (s.get("diff_column") != null) {

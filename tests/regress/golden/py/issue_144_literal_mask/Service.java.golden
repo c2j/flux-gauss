@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144LiteralMaskMapper;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ public class Issue144LiteralMaskService {
     public void prcDecodeLit(String pIOperationNo, String pIUsage, String pIDataGroup) {
         String vTableName = null;
         List<Map<String, Object>> sList = issue144LiteralMaskMapper.selectPrcDecodeLit(pIOperationNo, pIUsage, pIDataGroup);
+        if (sList == null) sList = new ArrayList<>();
         for (Map<String, Object> s : sList) {
             vTableName = (s.get("table_name") == null ? null : String.valueOf(s.get("table_name")));
             if (vTableName != null) {

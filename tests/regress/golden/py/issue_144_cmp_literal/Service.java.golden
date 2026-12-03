@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144CmpLiteralMapper;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -89,6 +90,7 @@ public class Issue144CmpLiteralService {
         String vSuccResult = null;
         java.math.BigDecimal vCnt = java.math.BigDecimal.valueOf(0);
         List<Map<String, Object>> rInfoList = issue144CmpLiteralMapper.selectPrcCmpLiteral();
+        if (rInfoList == null) rInfoList = new ArrayList<>();
         for (Map<String, Object> rInfo : rInfoList) {
             if (_sqlNumEq3(((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue(), "4801040001")) {
                 vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(1));

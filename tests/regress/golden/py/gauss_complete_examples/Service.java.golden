@@ -4,6 +4,7 @@ import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.GaussCompleteExamplesMapper;
 import java.math.BigDecimal;
 import java.sql.Date;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -235,6 +236,7 @@ public class GaussCompleteExamplesService {
                     _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
                     vLogId = (_row.get("batch_id") != null ? (_row.get("batch_id") instanceof Number ? ((Number) _row.get("batch_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("batch_id")), 0)) : 0);
                     vEmpList = gaussCompleteExamplesMapper.selectProcSyncEmployeeBonus();
+                    if (vEmpList == null) vEmpList = new ArrayList<>();
                     for (Map<String, Object> vEmp : vEmpList) {
                         try {
                             vBonusRate = new java.math.BigDecimal(String.valueOf(this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) != null ? this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) : 0));
@@ -496,6 +498,7 @@ public class GaussCompleteExamplesService {
                     vStartTime = new java.sql.Timestamp(System.currentTimeMillis());
                     _sqlRowCount = gaussCompleteExamplesMapper.insertAuditLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vSql);
                     vRecList = gaussCompleteExamplesMapper.selectProcDynamicForProcessing_5(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, (pSelectColumns != null ? pSelectColumns : "*"));
+                    if (vRecList == null) vRecList = new ArrayList<>();
                     for (Map<String, Object> vRec : vRecList) {
                         vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
                         vPkId = ((Number) ((vRec.get("id") != null ? (vRec.get("id") instanceof Number ? ((Number) vRec.get("id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(vRec.get("id")), 0)) : 0))).intValue();

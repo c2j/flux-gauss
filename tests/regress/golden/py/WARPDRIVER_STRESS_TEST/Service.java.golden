@@ -377,13 +377,13 @@ public class WarpdriverStressTestService {
             pInvalidCnt.set(null);
             mainRecList_5 = warpdriverStressTestMapper.selectSpGotoDeepEscape_9(pBatchId);
             if (mainRecList_5 == null) mainRecList_5 = new ArrayList<>();
-            for (Map<String, Object> mainRec : mainRecList_5) {
+            _gotoLp1: for (Map<String, Object> mainRec : mainRecList_5) {
                 List<Map<String, Object>> blackRecList_6 = warpdriverStressTestMapper.selectSpGotoDeepEscape_10(pBatchId, mainRec);
                 if (blackRecList_6 == null) blackRecList_6 = new ArrayList<>();
                 for (Map<String, Object> blackRec : blackRecList_6) {
                     vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                     _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_4(pBatchId, mainRec);
-                    continue;
+                    continue _gotoLp1;
                 }
                 List<Map<String, Object>> riskRecList_7 = warpdriverStressTestMapper.selectSpGotoDeepEscape_11(pBatchId, mainRec);
                 if (riskRecList_7 == null) riskRecList_7 = new ArrayList<>();
@@ -394,7 +394,7 @@ public class WarpdriverStressTestService {
                         if (vScore > ((Number) (riskRec.get("threshold") != null ? riskRec.get("threshold") : 0)).intValue()) {
                             vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                             _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_5(pBatchId, mainRec, riskRec);
-                            continue;
+                            continue _gotoLp1;
                         }
                     } catch (Exception e2) { // NO_DATA
                         // WHEN NO_DATA
@@ -408,7 +408,7 @@ public class WarpdriverStressTestService {
                     if (java.math.BigDecimal.valueOf(vStock).compareTo(_toBigDecimal(stockRec.get("required_qty"))) < 0) {
                         vInvalid = _toInteger(_dAdd(_toDouble(vInvalid), _toDouble(1)));
                         _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_6(pBatchId, mainRec, stockRec);
-                        continue;
+                        continue _gotoLp1;
                     }
                 }
                 _sqlRowCount = warpdriverStressTestMapper.updateBulkOrders_7(pBatchId, mainRec);
@@ -741,7 +741,7 @@ public class WarpdriverStressTestService {
                         // WHEN OTHERS
                         _sqlRowCount = warpdriverStressTestMapper.insertSpSavepointHell(pAccountId);
                         vSp3 = vIns + " notifications(" + pAccountId + ", notify_type, content)";
-                        // Dynamic SQL could not be resolved at conversion time
+                        // [DYNAMIC-SQL-NO-CHANNEL] Dynamic SQL could not be resolved at conversion time
                         // Original: EXECUTE IMMEDIATE v_sp3
                         // Resolved variables:
                         //   SQL: vSp3 (determined at runtime)

@@ -2019,15 +2019,16 @@ class TestIssue145Sem:
 
     def test_goto_entry_is_loop_body_state(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "PrcGotoRowState currentState = PrcGotoRowState.ErrorRow;" in svc, (
-            f"entry state must be the state carrying the loop body, got:\n{svc[:2500]}"
+        # #169 r7/B1：循环顶标签 GOTO 现发 `continue <loopLabel>`（pattern F），
+        # 不再塌陷为状态机 `running=false`。
+        assert "_gotoLp" in svc and "continue _gotoLp" in svc, (
+            f"loop-top GOTO must emit labeled continue, got:\n{svc[:2500]}"
         )
-        # The entry case must contain the fetch-loop work, not just a terminator
-        entry_case = svc.split("case ErrorRow:", 1)[1].split("case ", 1)[0]
-        assert "selectPrcGotoRow_1" in entry_case, (
-            f"entry state case must contain the loop body DML, got:\n{entry_case[:800]}"
+        assert "currentState" not in svc and "running = false;" not in svc, (
+            f"state-machine collapse must not appear, got:\n{svc[:2500]}"
         )
-        assert "running = false;" in entry_case  # case still terminates
+        # The loop body still carries the fetch-loop work
+        assert "selectPrcGotoRow_1" in svc
 
     def test_rowtype_uses_flat_map(self, tmp_path):
         svc = self._svc(tmp_path)
@@ -2627,3 +2628,49 @@ class TestIssue163R5_FidelityAudit:
         )
         rc, out = self._run_helper_harness(tmp_path, svc, methods, main)
         assert rc == 0 and "OK" in out, f"runtime _toBigDecimal check failed:\n{out}"
+
+
+class TestIssue169R7_ReviewFindings:
+    """#169 r7/r8 review findings (PR #154): P0 self-stubbing via comments,
+    GOTO collapse, empty branches, dynamic-SQL channel, lengthb NULL."""
+
+    def test_comment_mentioning_out_param_does_not_self_stub(self):
+        """P0: _has_compilation_issues must scan comment/string-stripped
+        lines — a [TXN-SEMANTIC] comment naming an OUT param (outFlag)
+        without .get()/.set() must NOT mark the body as failed (which
+        previously overwrote PpmCmdAuditService methods with empty stubs)."""
+        p = fg.Parameter(
+            name="p_out_flag", java_type="AtomicReference<Integer>",
+            sql_type="NUMBER", mode="OUT",
+        )
+        body = [
+            "        pOutFlag.set(0);",
+            "        // [TXN-SEMANTIC] ROLLBACK in autonomous proc — outFlag=-1 + return path; the REQUIRES_NEW segment still commits.",
+            "        if (pOutFlag.get() != null) {",
+            "            return;",
+            "        }",
+        ]
+        has_issues, failed = fg._has_compilation_issues(body, [p], None)
+        assert not has_issues, f"comment mention of OUT param must not fail: {failed}"
+
+    def test_bare_out_name_in_code_still_flagged(self):
+        """Guard the other direction: a real bare use of the OUT param
+        name (no .get()/.set()) in *code* must still be flagged."""
+        p = fg.Parameter(
+            name="p_out_flag", java_type="AtomicReference<Integer>",
+            sql_type="NUMBER", mode="OUT",
+        )
+        body = [
+            "        int x = pOutFlag + 1;",
+        ]
+        has_issues, failed = fg._has_compilation_issues(body, [p], None)
+        assert has_issues, "bare OUT param arithmetic must still be flagged"
+
+    def test_lengthb_null_propagates(self, tmp_path):
+        """#169 r7: LENGTHB(NULL) must yield null (PL/pgSQL), not 4
+        (String.valueOf(null)→\"null\"→getBytes)."""
+        out_dir = _run_cli_pipeline(["issue_163_fidelity.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue163Fidelity"))
+        assert "private static Integer _lengthb(Object v)" in svc
+        assert "if (v == null) return null;" in svc
+        assert "_lengthb(" in svc

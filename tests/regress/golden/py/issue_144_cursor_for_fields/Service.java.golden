@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144CursorForFieldsMapper;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -37,6 +38,7 @@ public class Issue144CursorForFieldsService {
         String vDqDate = null;
         java.math.BigDecimal vCnt = java.math.BigDecimal.valueOf(0);
         List<Map<String, Object>> rDateList = issue144CursorForFieldsMapper.selectPrcCursorFields(pInFundCode);
+        if (rDateList == null) rDateList = new ArrayList<>();
         for (Map<String, Object> rDate : rDateList) {
             if (rDate.get("withdrawal_date") == null) {
                 vCapDate = (rDate.get("cap_date") == null ? null : String.valueOf(rDate.get("cap_date")));

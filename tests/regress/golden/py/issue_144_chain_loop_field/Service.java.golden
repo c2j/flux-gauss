@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ChainLoopFieldMapper;
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,7 @@ public class Issue144ChainLoopFieldService {
             vSqlDiff = "";
         }
         List<Map<String, Object>> jList = issue144ChainLoopFieldMapper.selectPrcMoveCols(pIInstNum, pIDataDate, vSourceTable);
+        if (jList == null) jList = new ArrayList<>();
         for (Map<String, Object> j : jList) {
             vColumns = String.valueOf(String.valueOf(vColumns + ",").concat(String.valueOf(j.get("column_name"))));
         }
