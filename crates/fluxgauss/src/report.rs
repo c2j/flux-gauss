@@ -643,7 +643,7 @@ impl ConversionReport {
     }
 
     /// Issue #153 r7-1: mapper-SQL → DB function dependency inventory.
-    /// Deployable DDL is emitted into itest-schema.sql + db/functions.sql;
+    /// Deployable DDL is emitted into itest-functions.sql + db/functions.sql;
     /// FUNCTION_DEPLOYMENT_GAP entries disable the owning IT (fail-closed).
     fn sql_fn_deps_markdown(&self) -> Vec<String> {
         if self.sql_fn_deps.is_empty() {
@@ -654,7 +654,7 @@ impl ConversionReport {
         let mut lines = vec![
             "## 🗄️ SQL 函数依赖（mapper SQL 调用 DB 函数 — sql_function_dependency）".into(),
             String::new(),
-            "mapper SQL 内嵌的 PL/pgSQL 函数调用不会随 Java 产物迁移。可部署 DDL（openGauss 方言）已写入 `src/test/resources/itest-schema.sql` 与 `db/functions.sql`（内容一致）；FUNCTION_DEPLOYMENT_GAP 对应 IT 已 `@Disabled`（fail-closed，fresh DB 不再报 function does not exist）。".to_string(),
+            "mapper SQL 内嵌的 PL/pgSQL 函数调用不会随 Java 产物迁移。可部署 DDL（openGauss 方言）已写入 `src/test/resources/itest-functions.sql`（`@Sql(separator=\"//\")` 加载）与 `db/functions.sql`（目标库部署件，内容一致）；FUNCTION_DEPLOYMENT_GAP 对应 IT 已 `@Disabled`（fail-closed，fresh DB 不再报 function does not exist）。".to_string(),
             String::new(),
             format!("| 依赖条目（函数×caller） | {} | 其中可部署 | {} | FUNCTION_DEPLOYMENT_GAP | {} |", self.sql_fn_deps.len(), deployed, gaps),
             String::new(),
@@ -663,7 +663,7 @@ impl ConversionReport {
         ];
         for d in &self.sql_fn_deps {
             let status = if d.deployable {
-                "deployed → itest-schema.sql + db/functions.sql"
+                "deployed → itest-functions.sql + db/functions.sql"
             } else {
                 "FUNCTION_DEPLOYMENT_GAP → IT @Disabled"
             };

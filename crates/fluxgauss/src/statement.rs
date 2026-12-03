@@ -2352,6 +2352,12 @@ fn infer_arg_type(arg: &str, proc: &ProcedureInfo) -> &'static str {
     if trimmed.starts_with("Long.parseLong(") || trimmed == "null" {
         return "unknown";
     }
+    // Map-index lowering emits `.get(String.valueOf(i))` — a String key can
+    // only be Map.get (List.get takes int), so this is an Object-typed read,
+    // not the List-element "String" heuristic below.
+    if trimmed.contains(".get(String.valueOf(") {
+        return "Object";
+    }
     // List element access like vAccntIdList.get((int)(i) - 1)
     if trimmed.contains(".get(") && !trimmed.starts_with("AtomicReference") {
         for vtype in proc.local_vars.values() {
@@ -2775,13 +2781,15 @@ fn process_procedure_call(
                                 arg = format!("((Number) {}).intValue()", arg);
                             } else if target_is_long && arg_has_get {
                                 arg = format!("((Number) {}).longValue()", arg);
-                            } else if target_type.starts_with("Map<")
+                            } else if target_type.contains("Map<")
                                 && arg_type_inferred == "Object"
-                                && !arg.trim().contains('.')
+                                && (!arg.trim().contains('.') || arg.contains(".get(String.valueOf("))
                                 && !arg.contains("Map<")
                             {
                                 // Review #129: record-typed (Map) params fed
                                 // by Object-typed vars need an explicit cast.
+                                // `.get(...)` map-index reads (numtabletype
+                                // lowering) also yield Object → same cast.
                                 arg = format!("((Map<String, Object>) {})", arg);
                             }
                         }

@@ -1567,12 +1567,17 @@ pub fn write_abstract_integration_test(
     w.line("import org.springframework.jdbc.core.JdbcTemplate;");
     w.line("import org.springframework.test.context.ActiveProfiles;");
     w.line("import org.springframework.test.context.jdbc.Sql;");
+    w.line("import org.springframework.test.context.jdbc.SqlConfig;");
     w.line("import org.springframework.test.context.jdbc.SqlMergeMode;");
     w.blank();
     w.line("@SpringBootTest");
     w.line("@ActiveProfiles(\"integration\")");
     w.line("@SqlMergeMode(SqlMergeMode.MergeMode.MERGE)");
     w.line("@Sql(scripts = \"classpath:itest-schema.sql\", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)");
+    // Deployable SQL function deps: plpgsql bodies contain ';' — the file is
+    // delimited by '//' lines so ScriptUtils does not split mid-function
+    // (Python itest-functions.sql parity).
+    w.line("@Sql(scripts = \"classpath:itest-functions.sql\", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD, config = @SqlConfig(errorMode = SqlConfig.ErrorMode.CONTINUE_ON_ERROR, separator = \"//\", transactionMode = SqlConfig.TransactionMode.ISOLATED))");
     w.line("public abstract class AbstractIntegrationTest {");
     // Issue #148: side-effect row-count assertions
     w.push_indent();
@@ -1807,21 +1812,38 @@ pub fn write_itest_schema_sql(
         lines.push("INSERT INTO \"t_products\" (id, name, price, stock_qty, active) SELECT 1, 'Test Product', 10.00, 100, true WHERE NOT EXISTS (SELECT 1 FROM \"t_products\" WHERE id = 1);".to_string());
     }
 
-    // Issue #153 r7-1: deployable SQL function dependencies ride along in the
-    // same script (after all tables) and in the standalone db/functions.sql
-    // deployment artifact — identical CREATE FUNCTION content in both.
-    let fn_block = crate::sql_fn_dep::deployable_functions_sql(sql_fn_deps);
-    let content = format!("{}{}", lines.join("\n"), fn_block);
+    // Issue #153 r7-1 / #166: deployable SQL function dependencies ship as a
+    // dedicated itest-functions.sql — plpgsql bodies contain ';' which
+    // ScriptUtils' default separator would split mid-function, so the file is
+    // loaded via @Sql(separator = "//") (Python `_extract_standalone_functions_sql`
+    // parity). The identical DDL also lands in db/functions.sql for target-DB
+    // deployment.
+    let content = lines.join("\n");
     let res_dir = base_path.join("src/test/resources");
     std::fs::create_dir_all(&res_dir)?;
     let (encoded, _, _) = encoding.encode(&content);
     std::fs::write(res_dir.join("itest-schema.sql"), encoded)?;
-    if !fn_block.is_empty() {
+
+    let fn_ddls = &sql_fn_deps.deployable_ddls;
+    let fn_itest = if fn_ddls.is_empty() {
+        "-- No standalone functions\nSELECT 1;".to_string()
+    } else {
+        let mut s = String::new();
+        for ddl in fn_ddls {
+            s.push_str(ddl);
+            s.push_str("\n//\n");
+        }
+        s
+    };
+    let (fenc, _, _) = encoding.encode(&fn_itest);
+    std::fs::write(res_dir.join("itest-functions.sql"), fenc)?;
+
+    if !fn_ddls.is_empty() {
         let db_dir = base_path.join("db");
         std::fs::create_dir_all(&db_dir)?;
         let functions_sql = format!(
-            "-- Deployable SQL function dependencies extracted from mapper SQL.\n-- Identical CREATE FUNCTION statements also appended to src/test/resources/itest-schema.sql.\n{}",
-            fn_block
+            "-- Deployable SQL function dependencies extracted from mapper SQL.\n-- Identical CREATE FUNCTION statements also shipped as src/test/resources/itest-functions.sql.\n{}",
+            fn_ddls.iter().map(|d| d.as_str()).collect::<Vec<_>>().join("\n")
         );
         let (fenc, _, _) = encoding.encode(&functions_sql);
         std::fs::write(db_dir.join("functions.sql"), fenc)?;

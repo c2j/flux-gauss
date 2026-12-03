@@ -392,7 +392,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     // Issue #153 r7-1: sql_function_dependency — every mapper-SQL → DB
-    // function call is graded: deployable DDL (emitted to itest-schema.sql +
+    // function call is graded: deployable DDL (emitted to itest-functions.sql +
     // db/functions.sql) or FUNCTION_DEPLOYMENT_GAP (owning IT @Disabled).
     for dep in &result.sql_fn_deps {
         severity_items.push(fluxgauss::report::SeverityItem {
@@ -404,7 +404,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             line: 0,
             note: if dep.deployable {
                 format!(
-                    "sql_function_dependency — deployed → itest-schema.sql + db/functions.sql（mapper {}）",
+                    "sql_function_dependency — deployed → itest-functions.sql + db/functions.sql（mapper {}）",
                     dep.mapper_methods
                 )
             } else {

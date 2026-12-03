@@ -160,6 +160,12 @@ const CUSTOM_TYPE_PRESETS: &[(&str, &str)] = &[
     // named-type fallback at `Object`, so pin the convention here to keep
     // decl/return/param sites consistent (fncSplitClob family).
     ("varchar_table", "java.util.Map<String, Object>"),
+    // Corpus `numtabletype` (PKG_COMMON_XML_MANAGE/PKG_INST_XML_MANAGE
+    // concat_numlist family — `.count`/`(i)`/`.extend`/`.last` collection
+    // protocol, TYPE decl not in sources) — same generic Map fallback as
+    // Python `sql_type_to_java`; Object typing produced `(List<?>)` casts
+    // that CCE on the generated mock args.
+    ("numtabletype", "java.util.Map<String, Object>"),
 ];
 
 /// Look up Java type from SQL type name (case-insensitive).
