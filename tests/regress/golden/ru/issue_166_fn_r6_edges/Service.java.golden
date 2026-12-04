@@ -1,0 +1,66 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue166FnR6EdgesMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql
+public class Issue166FnR6EdgesService {
+    private static final Logger log = LoggerFactory.getLogger(Issue166FnR6EdgesService.class);
+
+    private final Issue166FnR6EdgesMapper issue166FnR6EdgesMapper;
+
+    public Issue166FnR6EdgesService(Issue166FnR6EdgesMapper issue166FnR6EdgesMapper) {
+        this.issue166FnR6EdgesMapper = issue166FnR6EdgesMapper;
+    }
+
+    // Source: fnc_r6_concat (FUNCTION) — {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:12-17
+    public String fncR6Concat(String pA) {
+        return String.valueOf(pA).concat(String.valueOf(""));
+    }
+
+    // Source: fnc_r6_decode (FUNCTION) — {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:19-24
+    public String fncR6Decode(String pA) {
+        return String.valueOf((java.util.Objects.equals(pA, "") ? "x" : "y"));
+    }
+
+    // Source: fnc_r6_rownum_lit (FUNCTION) — {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:26-33
+    public Long fncR6RownumLit() {
+        Long vX = ((Number)(0L)).longValue();
+        { Object _val = issue166FnR6EdgesMapper.selectR6T(); if (_val != null) vX = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        return vX;
+    }
+
+    // Source: fnc_r6_rownum_dyn (FUNCTION) — {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:37-44
+    public Long fncR6RownumDyn(long pA) {
+        Long vX = ((Number)(0L)).longValue();
+        { Object _val = issue166FnR6EdgesMapper.selectR6T_1(pA); if (_val != null) vX = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        return vX;
+    }
+
+    // Source: fnc_r6_reserved_col (FUNCTION) — {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:48-55
+    public String fncR6ReservedCol() {
+        String result = null;
+        result = _strOrNull(issue166FnR6EdgesMapper.selectR6T_2(result));
+        return String.valueOf(result);
+    }
+
+    // Source: prc_r6_main (PROCEDURE) — {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57-67
+    public void prcR6Main() {
+        String vX = null;
+        Long vN = ((Number)(0L)).longValue();
+        vX = _strOrNull(issue166FnR6EdgesMapper.selectDual());
+        vX = _strOrNull(issue166FnR6EdgesMapper.selectDual_1(vX));
+        { Object _val = issue166FnR6EdgesMapper.selectDual_2(); if (_val != null) vN = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        { Object _val = issue166FnR6EdgesMapper.selectDual_3(); if (_val != null) vN = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        vX = _strOrNull(issue166FnR6EdgesMapper.selectDual_4());
+    }
+
+    private static String _strOrNull(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+}

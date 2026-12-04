@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue166FnR6EdgesMapper">
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:26-33 — fnc_r6_rownum_lit.selectR6T -->
+    <select id="selectR6T" resultType="long">
+        select COUNT(*) FROM r6_t WHERE a = 1
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:37-44 — fnc_r6_rownum_dyn.selectR6T_1 -->
+    <select id="selectR6T_1" parameterType="long" resultType="long">
+        select COUNT(*) FROM r6_t WHERE rownum &lt;= #{pA, jdbcType=NUMERIC, javaType=Long}
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:48-55 — fnc_r6_reserved_col.selectR6T_2 -->
+    <select id="selectR6T_2" resultType="string">
+        select #{result, jdbcType=VARCHAR, javaType=String} FROM r6_t
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57-67 — prc_r6_main.selectDual -->
+    <select id="selectDual" resultType="string">
+        select fnc_r6_concat('a') FROM dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57-67 — prc_r6_main.selectDual_1 -->
+    <select id="selectDual_1" resultType="string">
+        select fnc_r6_decode(#{vX, jdbcType=VARCHAR, javaType=String}) FROM dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57-67 — prc_r6_main.selectDual_2 -->
+    <select id="selectDual_2" resultType="long">
+        select fnc_r6_rownum_lit() FROM dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57-67 — prc_r6_main.selectDual_3 -->
+    <select id="selectDual_3" resultType="long">
+        select fnc_r6_rownum_dyn(3) FROM dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57-67 — prc_r6_main.selectDual_4 -->
+    <select id="selectDual_4" resultType="string">
+        select fnc_r6_reserved_col() FROM dual
+                LIMIT 1
+    </select>
+
+</mapper>

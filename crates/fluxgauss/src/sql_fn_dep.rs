@@ -1032,8 +1032,28 @@ fn rewrite_nvl2_masked(s: &mut String) {
     }
 }
 
-/// `DECODE(e, v1, r1, …[, default])` → searched `CASE` (B1).
-fn rewrite_decode_masked(s: &mut String) {
+/// True when a masked DECODE search operand is NULL-ish: literal `NULL`,
+/// or an empty-string literal (Oracle `''` ≡ NULL and DECODE's search is
+/// NULL-safe — `CASE … WHEN NULL` would never match).
+fn decode_search_nullish(arg: &str, spans: &[String]) -> bool {
+    let t = arg.trim();
+    if t.eq_ignore_ascii_case("null") {
+        return true;
+    }
+    let marker = Regex::new("\x00(\\d+)\x00").unwrap();
+    if let Some(c) = marker.captures(t) {
+        if let Ok(idx) = c[1].parse::<usize>() {
+            return idx < spans.len() && spans[idx].trim() == "''";
+        }
+    }
+    false
+}
+
+/// `DECODE(e, v1, r1, …[, default])` → `CASE` (B1). Any NULL-ish search
+/// value forces the searched-CASE form — `(e) IS NULL` arms — because
+/// Oracle DECODE matches NULL searches NULL-safely while `CASE e WHEN v`
+/// / `WHEN NULL` never matches.
+fn rewrite_decode_masked(s: &mut String, spans: &[String]) {
     let re = Regex::new(r"(?i)\bDECODE\s*\(").unwrap();
     while let Some(m) = re.find(s) {
         let open = m.end() - 1;
@@ -1042,16 +1062,38 @@ fn rewrite_decode_masked(s: &mut String) {
         if args.len() < 3 {
             break;
         }
-        let mut rep = format!("CASE {}", args[0]);
+        let e = args[0].trim();
         let rest = &args[1..];
         let pairs = if rest.len() % 2 == 1 { rest.len() - 1 } else { rest.len() };
-        for i in (0..pairs).step_by(2) {
-            rep.push_str(&format!(" WHEN {} THEN {}", rest[i], rest[i + 1]));
-        }
-        if rest.len() % 2 == 1 {
-            rep.push_str(&format!(" ELSE {}", rest[rest.len() - 1]));
-        }
-        rep.push_str(" END");
+        let has_nullish = (0..pairs).step_by(2).any(|i| decode_search_nullish(&rest[i], spans));
+        let rep = if !has_nullish {
+            let mut rep = format!("CASE {}", e);
+            for i in (0..pairs).step_by(2) {
+                rep.push_str(&format!(" WHEN {} THEN {}", rest[i].trim(), rest[i + 1].trim()));
+            }
+            if rest.len() % 2 == 1 {
+                rep.push_str(&format!(" ELSE {}", rest[rest.len() - 1].trim()));
+            }
+            rep.push_str(" END");
+            rep
+        } else {
+            // Searched CASE: NULL-ish searches become `(e) IS NULL`
+            // (DECODE's NULL-safe match); other searches keep `=` semantics.
+            let mut rep = String::from("CASE");
+            for i in (0..pairs).step_by(2) {
+                let cond = if decode_search_nullish(&rest[i], spans) {
+                    format!("({}) IS NULL", e)
+                } else {
+                    format!("({}) = {}", e, rest[i].trim())
+                };
+                rep.push_str(&format!(" WHEN {} THEN {}", cond, rest[i + 1].trim()));
+            }
+            if rest.len() % 2 == 1 {
+                rep.push_str(&format!(" ELSE {}", rest[rest.len() - 1].trim()));
+            }
+            rep.push_str(" END");
+            rep
+        };
         s.replace_range(m.start()..=close, &rep);
     }
 }
@@ -1061,13 +1103,22 @@ fn rewrite_case_fns(body: &str) -> String {
     let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
     let mut s = masked;
     rewrite_nvl2_masked(&mut s);
-    rewrite_decode_masked(&mut s);
+    rewrite_decode_masked(&mut s, &spans);
     crate::generate::mapper::restore_sql_literals(&s, &spans)
 }
 
 /// Oracle `''` is NULL — rewrite empty-string literals to NULL so
-/// `v_x := ''` / `x = ''` behave identically on openGauss (B-adjacent
+/// `v_x := ''` / `RETURN ''` behave identically on openGauss (B-adjacent
 /// dialect fidelity fix). `E''`-style prefixed literals are left alone.
+///
+/// The rewrite is restricted to positions where the Oracle `'' ≡ NULL`
+/// semantics survive verbatim. `''` is KEPT literal in:
+/// - `||` concatenation operands — openGauss `a || ''` yields `a` while
+///   `a || NULL` yields NULL (semantics differ);
+/// - comparison operands inside CASE expressions and simple-CASE `WHEN`
+///   operands (DECODE/CASE compare positions — NULL never matches there,
+///   while Oracle DECODE NULL-searches do; DECODE itself is rewritten to
+///   searched CASE with `IS NULL` upstream so its `''` never lands here).
 fn rewrite_empty_strings(body: &str) -> String {
     let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
     let marker = Regex::new("\x00(\\d+)\x00").unwrap();
@@ -1079,7 +1130,7 @@ fn rewrite_empty_strings(body: &str) -> String {
         // Guard `E''` / `e''` prefixes (escape-string syntax, not Oracle).
         let prev = masked[..m.start()].chars().last();
         let prefixed = prev.is_some_and(|c| c == 'e' || c == 'E');
-        if is_empty && !prefixed {
+        if is_empty && !prefixed && !empty_literal_keep(&masked, m.start(), m.end()) {
             out.push_str(&masked[last..m.start()]);
             out.push_str("NULL");
             last = m.end();
@@ -1089,16 +1140,137 @@ fn rewrite_empty_strings(body: &str) -> String {
     crate::generate::mapper::restore_sql_literals(&out, &spans)
 }
 
+/// True when the `''` literal at `ms..me` (masked text) must stay literal.
+fn empty_literal_keep(s: &str, ms: usize, me: usize) -> bool {
+    if is_concat_operand(s, ms, me) {
+        return true;
+    }
+    let b = s.as_bytes();
+    // Previous significant token (whitespace skipped).
+    let mut i = ms;
+    while i > 0 && b[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    if i >= 2 {
+        // `:=` assignment target → safe to rewrite.
+        if b[i - 2] == b':' && b[i - 1] == b'=' {
+            return false;
+        }
+        // Two-char comparison operators → CASE compare position?
+        if (b[i - 2] == b'<' && b[i - 1] == b'=')
+            || (b[i - 2] == b'>' && b[i - 1] == b'=')
+            || (b[i - 2] == b'<' && b[i - 1] == b'>')
+            || (b[i - 2] == b'!' && b[i - 1] == b'=')
+        {
+            return inside_case_expr(s, ms);
+        }
+    }
+    if i >= 1 && (b[i - 1] == b'=' || b[i - 1] == b'<' || b[i - 1] == b'>') {
+        return inside_case_expr(s, ms);
+    }
+    // Trailing word `WHEN` → simple-CASE operand position.
+    let mut j = i;
+    while j > 0 && is_ident_byte(b[j - 1]) {
+        j -= 1;
+    }
+    j < i && s[j..i].eq_ignore_ascii_case("when")
+}
+
+/// Whether the masked-text position `pos` sits inside a CASE expression
+/// (SQL `CASE … END`, tracked separately from plpgsql `END IF`/`END LOOP`/
+/// `END CASE` block terminators).
+fn inside_case_expr(s: &str, pos: usize) -> bool {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < pos {
+        if is_ident_byte(b[i]) && (i == 0 || !is_ident_byte(b[i - 1])) {
+            let st = i;
+            while i < pos && is_ident_byte(b[i]) {
+                i += 1;
+            }
+            let word = &s[st..i];
+            if word.eq_ignore_ascii_case("case") {
+                depth += 1;
+            } else if word.eq_ignore_ascii_case("end") {
+                // Peek the next word: `END IF`/`END LOOP` close plpgsql
+                // blocks (no CASE effect); `END CASE` closes a CASE
+                // statement (consume its CASE token too); anything else
+                // closes a CASE expression.
+                let mut k = i;
+                while k < pos && b[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                let ns = k;
+                while k < pos && is_ident_byte(b[k]) {
+                    k += 1;
+                }
+                let nxt = &s[ns..k];
+                if nxt.eq_ignore_ascii_case("if") || nxt.eq_ignore_ascii_case("loop") {
+                    // block end — no CASE effect
+                } else {
+                    depth = (depth - 1).max(0);
+                    if nxt.eq_ignore_ascii_case("case") {
+                        i = k; // consume the CASE token of `END CASE`
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    depth > 0
+}
+
+/// Whether the `''` literal at `ms..me` (masked text) is an operand of a
+/// `||` concatenation — either side, tolerating wrapping parens
+/// (`a || ('')`).
+fn is_concat_operand(s: &str, ms: usize, me: usize) -> bool {
+    let b = s.as_bytes();
+    // Scan backwards over whitespace and `(` — `a || ('')` keeps `''`.
+    let mut i = ms;
+    loop {
+        while i > 0 && b[i - 1].is_ascii_whitespace() {
+            i -= 1;
+        }
+        if i > 0 && b[i - 1] == b'(' {
+            i -= 1;
+            continue;
+        }
+        break;
+    }
+    if i >= 2 && b[i - 2] == b'|' && b[i - 1] == b'|' {
+        return true;
+    }
+    // Scan forwards over whitespace for a following `||` (`'' || a`).
+    let mut j = me;
+    while j < b.len() && b[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    j + 1 < b.len() && b[j] == b'|' && b[j + 1] == b'|'
+}
+
+/// Graded GAP reason for ROWNUM shapes that cannot be translated
+/// faithfully — the `rownum_dynamic` tag lets the conversion report
+/// distinguish dynamic/non-literal ROWNUM uses from other blockers.
+fn rownum_err(detail: &str) -> String {
+    format!("rownum_dynamic — {detail}")
+}
+
 /// B2: `ROWNUM` predicates (`AND rownum <= 1`, `WHERE rownum = 1`) become
 /// `LIMIT`/`OFFSET` on the enclosing query; bare `ROWNUM` (SELECT list,
-/// ORDER BY) becomes `row_number() over ()`. Returns None on shapes that
-/// have no faithful translation (OR-ed predicates, `rownum <> n`, ROWNUM
-/// inside UNION branches where LIMIT would bind the wrong query).
-fn rewrite_rownum(body: &str) -> Option<String> {
+/// ORDER BY) becomes `row_number() over ()`. Fails closed (`Err` with a
+/// `rownum_dynamic` grade) on shapes with no faithful translation: OR-ed
+/// predicates, `rownum <> n`, non-numeric-literal comparisons
+/// (`rownum <= a`, `rownum <= '1'` — a window function is illegal in
+/// WHERE), ROWNUM inside UNION branches where LIMIT would bind the wrong
+/// query.
+fn rewrite_rownum(body: &str) -> Result<String, String> {
     let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
     let mut s = masked;
     let rownum_re = Regex::new(r"(?i)\bROWNUM\b").unwrap();
     let cmp_re = Regex::new(r"^\s*(<=|>=|<>|!=|=|<|>)\s*(\d+)").unwrap();
+    let cmp_op_re = Regex::new(r"^\s*(<=|>=|<>|!=|=|<|>)").unwrap();
     let kw_re = Regex::new(r"(?i)\b(AND|WHERE)[ \t\r\n]*$").unwrap();
     let and_after_re = Regex::new(r"(?i)^[ \t\r\n]*AND\b").unwrap();
     let or_after_re = Regex::new(r"(?i)^[ \t\r\n]*OR\b").unwrap();
@@ -1117,24 +1289,44 @@ fn rewrite_rownum(body: &str) -> Option<String> {
         }
         let Some((rs, re_)) = found else { break };
         let after = &s[re_..];
+        // A comparison operator with a non-numeric-literal RHS
+        // (`rownum <= a`, `rownum <= '1'`, `rownum <= 1.5`) has no faithful
+        // LIMIT/OFFSET form — fail closed instead of emitting an illegal
+        // `row_number() over () <= …` in WHERE.
+        if cmp_op_re.is_match(after) && cmp_re.captures(after).is_none() {
+            return Err(rownum_err("比较右值非常量"));
+        }
         let Some(caps) = cmp_re.captures(after) else {
             // Bare ROWNUM → window function equivalent.
             s.replace_range(rs..re_, "row_number() over ()");
             continue;
         };
         let op = caps.get(1).unwrap().as_str();
-        let num: i64 = caps.get(2).unwrap().as_str().parse().ok()?;
+        let num_lit = caps.get(2).unwrap().as_str();
         let pred_end = re_ + caps.get(0).unwrap().end();
+        // `1.5`/`1e5`-style literals: cmp_re stops at the integer part —
+        // a trailing `.`/ident byte means the real RHS isn't a plain
+        // integer → fail closed.
+        if s.as_bytes().get(pred_end).is_some_and(|&c| c == b'.' || is_ident_byte(c)) {
+            return Err(rownum_err("比较右值非常量"));
+        }
+        let num: i64 = num_lit.parse().map_err(|_| rownum_err("行号超出整数范围"))?;
         // Predicate must hang off AND/WHERE of the enclosing query.
         let before = &s[..rs];
-        let km = kw_re.find(before)?;
+        let Some(km) = kw_re.find(before) else {
+            return Err(rownum_err("谓词未挂接 AND/WHERE"));
+        };
         let is_and = km.as_str().trim_end().eq_ignore_ascii_case("and");
         let after_pred = &s[pred_end..];
         let and_after = and_after_re.find(after_pred);
         let or_after = or_after_re.find(after_pred);
         if or_after.is_some() {
-            return None;
+            return Err(rownum_err("OR 复合谓词"));
         }
+        // Sibling predicates remain in the WHERE clause → the emitted
+        // LIMIT approximates but does not equal Oracle's assign-ROWNUM-
+        // then-filter order; annotate the semantic difference.
+        let annotate_semantics = is_and || and_after.is_some();
         let (rm_start, rm_end) = if is_and {
             (km.start(), pred_end)
         } else if let Some(aa) = and_after {
@@ -1149,7 +1341,7 @@ fn rewrite_rownum(body: &str) -> Option<String> {
             "<" => (Some(num - 1), None),
             ">" => (None, Some(num)),
             ">=" => (None, Some(num - 1)),
-            _ => return None,
+            _ => return Err(rownum_err("不支持的比较操作符")),
         };
         s.replace_range(rm_start..rm_end, "");
         // Insertion point: scan forward for `;`, a depth-0 `)`, or a
@@ -1190,12 +1382,14 @@ fn rewrite_rownum(body: &str) -> Option<String> {
                     break;
                 }
                 if setop_re.is_match(rest) || bail_re.is_match(rest) {
-                    return None;
+                    return Err(rownum_err("谓词归属查询无法确定"));
                 }
             }
             i += 1;
         }
-        let ip = ins?;
+        let Some(ip) = ins else {
+            return Err(rownum_err("未找到谓词归属查询的结束位置"));
+        };
         let mut clause = String::new();
         if let Some(l) = limit {
             clause.push_str(&format!(" LIMIT {}", l.max(0)));
@@ -1206,12 +1400,15 @@ fn rewrite_rownum(body: &str) -> Option<String> {
             }
         }
         if clause.is_empty() {
-            return None;
+            return Err(rownum_err("谓词化简后无 LIMIT/OFFSET 可生成"));
+        }
+        if annotate_semantics {
+            clause.push_str(" /* Oracle ROWNUM 先赋行号再过滤，与 LIMIT 语义近似但不等价 */");
         }
         clause.push(' ');
         s.insert_str(ip, &clause);
     }
-    Some(crate::generate::mapper::restore_sql_literals(&s, &spans))
+    Ok(crate::generate::mapper::restore_sql_literals(&s, &spans))
 }
 
 /// Words that can never begin a PL/pgSQL *declaration* — guards the
@@ -1496,11 +1693,363 @@ fn rewrite_todate_now(body: &str, ts_vars: &HashSet<String>) -> String {
     crate::generate::mapper::restore_sql_literals(&s, &spans)
 }
 
+/// A SQL statement region inside the function body (masked text
+/// coordinates) — used to tell variable references apart from same-named
+/// table columns when renaming plpgsql-reserved identifiers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqlRegionKind {
+    Select,
+    Insert,
+    Update,
+    Delete,
+    Merge,
+}
+
+struct SqlRegion {
+    start: usize,
+    end: usize,
+    /// Lowercased column names of tables referenced by this statement
+    /// (resolved through `ddl_schema`).
+    cols: HashSet<String>,
+    /// Lowercased table aliases declared in this statement.
+    aliases: HashSet<String>,
+    /// SELECT … INTO target spans (absolute positions) — always variables.
+    into_spans: Vec<(usize, usize)>,
+    /// INSERT … VALUES row-expression spans — always variable/expr context.
+    values_spans: Vec<(usize, usize)>,
+}
+
+/// Scan masked body text for SQL statement regions (SELECT/INSERT/UPDATE/
+/// DELETE/MERGE at any paren depth — subqueries count). Each region ends at
+/// the first `;` at its own depth, when the paren depth drops below its
+/// start depth, or at a plpgsql boundary keyword (THEN/ELSE/LOOP at same
+/// depth outside CASE).
+fn find_sql_regions(masked: &str, schema: &FnTableSchema) -> Vec<SqlRegion> {
+    let b = masked.as_bytes();
+    let mut regions = Vec::new();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ if is_ident_byte(b[i]) && (i == 0 || !is_ident_byte(b[i - 1])) => {
+                let st = i;
+                while i < b.len() && is_ident_byte(b[i]) {
+                    i += 1;
+                }
+                let kind = match masked[st..i].to_ascii_lowercase().as_str() {
+                    "select" => Some(SqlRegionKind::Select),
+                    "insert" => Some(SqlRegionKind::Insert),
+                    "update" => Some(SqlRegionKind::Update),
+                    "delete" => Some(SqlRegionKind::Delete),
+                    "merge" => Some(SqlRegionKind::Merge),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    let end = sql_region_end(masked, i, depth);
+                    regions.push(analyze_sql_region(masked, st, end, depth, kind, schema));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    regions
+}
+
+/// End (exclusive) of a SQL region starting after its leading keyword:
+/// first `;` at the start depth, depth drop below start depth, or a
+/// plpgsql boundary keyword (THEN/ELSE/ELSIF/LOOP) at start depth outside
+/// CASE expressions.
+fn sql_region_end(s: &str, from: usize, d0: i32) -> usize {
+    let b = s.as_bytes();
+    let mut depth = d0;
+    let mut case_depth = 0i32;
+    let mut i = from;
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < d0 {
+                    return i;
+                }
+            }
+            b';' if depth == d0 => return i,
+            _ if is_ident_byte(b[i]) && (i == 0 || !is_ident_byte(b[i - 1])) => {
+                let st = i;
+                while i < b.len() && is_ident_byte(b[i]) {
+                    i += 1;
+                }
+                if depth == d0 {
+                    let lw = s[st..i].to_ascii_lowercase();
+                    match lw.as_str() {
+                        "case" => case_depth += 1,
+                        "end" => {
+                            // `END IF`/`END LOOP` are plpgsql block ends,
+                            // `END CASE` closes a CASE statement; other ENDs
+                            // close CASE expressions.
+                            let mut k = i;
+                            while k < b.len() && b[k].is_ascii_whitespace() {
+                                k += 1;
+                            }
+                            let ns = k;
+                            while k < b.len() && is_ident_byte(b[k]) {
+                                k += 1;
+                            }
+                            let nxt = s[ns..k].to_ascii_lowercase();
+                            if !(nxt == "if" || nxt == "loop") {
+                                case_depth = (case_depth - 1).max(0);
+                                if nxt == "case" {
+                                    i = k;
+                                    continue;
+                                }
+                            } else {
+                                return i;
+                            }
+                        }
+                        "then" | "else" | "elsif" | "loop" if case_depth == 0 => return i,
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// Tables/columns/aliases/INTO/VALUES spans for one region.
+fn analyze_sql_region(
+    masked: &str,
+    start: usize,
+    end: usize,
+    depth0: i32,
+    kind: SqlRegionKind,
+    schema: &FnTableSchema,
+) -> SqlRegion {
+    // Table-name capture only — the alias is scanned manually afterwards
+    // because a regex alias group would swallow the next clause keyword
+    // (`INTO result FROM t` would eat `FROM` as the "alias" of `result`).
+    // `,` covers comma-separated FROM lists (`FROM a, b`).
+    static TABLE_RE: OnceLock<Regex> = OnceLock::new();
+    let table_re = TABLE_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\b(?:FROM|JOIN|UPDATE|INTO)\s+|,\s*)((?:[a-z_][\w$]*\s*\.\s*)*[a-z_][\w$]*)").unwrap()
+    });
+    static PAREN_ALIAS_RE: OnceLock<Regex> = OnceLock::new();
+    let paren_alias_re = PAREN_ALIAS_RE.get_or_init(|| Regex::new(r"(?i)\)\s+(?:AS\s+)?([a-z_][\w$]*)").unwrap());
+    let mut cols: HashSet<String> = HashSet::new();
+    let mut aliases: HashSet<String> = HashSet::new();
+    let text = &masked[start..end];
+    let tb = text.as_bytes();
+    for caps in table_re.captures_iter(text) {
+        let whole = caps.get(0).unwrap();
+        let tbl = caps.get(1).unwrap().as_str();
+        let last = tbl.rsplit('.').next().unwrap_or(tbl).trim().to_lowercase();
+        if let Some(cmap) = schema.get(&last) {
+            for c in cmap.keys() {
+                cols.insert(c.to_lowercase());
+            }
+        }
+        // Optional alias: `[AS] ident` where ident is not a clause keyword.
+        let mut j = whole.end();
+        while j < tb.len() && tb[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        // Skip a leading `AS` keyword (word-boundary checked).
+        if j + 2 <= tb.len()
+            && tb[j..j + 2].eq_ignore_ascii_case(b"as")
+            && (j + 2 == tb.len() || !is_ident_byte(tb[j + 2]))
+        {
+            j += 2;
+            while j < tb.len() && tb[j].is_ascii_whitespace() {
+                j += 1;
+            }
+        }
+        let ws = j;
+        while j < tb.len() && is_ident_byte(tb[j]) {
+            j += 1;
+        }
+        if j > ws {
+            let cand = text[ws..j].to_lowercase();
+            if !is_decl_blocked_ident(&cand) {
+                aliases.insert(cand);
+            }
+        }
+    }
+    for caps in paren_alias_re.captures_iter(text) {
+        let a = caps.get(1).unwrap().as_str();
+        if !is_decl_blocked_ident(a) {
+            aliases.insert(a.to_lowercase());
+        }
+    }
+    let into_spans =
+        if kind == SqlRegionKind::Select { select_into_spans(masked, start, end, depth0) } else { Vec::new() };
+    let values_spans =
+        if kind == SqlRegionKind::Insert { insert_values_spans(masked, start, end, depth0) } else { Vec::new() };
+    SqlRegion { start, end, cols, aliases, into_spans, values_spans }
+}
+
+/// Span(s) of `SELECT … INTO <targets>` inside a SELECT region — the
+/// target list runs from after INTO to the next clause keyword/`;` at the
+/// region's own paren depth.
+fn select_into_spans(masked: &str, start: usize, end: usize, d0: i32) -> Vec<(usize, usize)> {
+    let b = masked.as_bytes();
+    let mut spans = Vec::new();
+    let mut depth = d0;
+    let mut i = start;
+    while i < end {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ if is_ident_byte(b[i]) && (i == 0 || !is_ident_byte(b[i - 1])) => {
+                let st = i;
+                while i < end && is_ident_byte(b[i]) {
+                    i += 1;
+                }
+                if depth == d0 && masked[st..i].eq_ignore_ascii_case("into") {
+                    // Target list ends at the next clause keyword at this
+                    // depth, `;`, or a depth drop below d0.
+                    let mut j = i;
+                    let mut d2 = d0;
+                    let mut e = end;
+                    while j < end {
+                        match b[j] {
+                            b'(' => d2 += 1,
+                            b')' => {
+                                d2 -= 1;
+                                if d2 < d0 {
+                                    e = j;
+                                    break;
+                                }
+                            }
+                            b';' if d2 == d0 => {
+                                e = j;
+                                break;
+                            }
+                            _ if is_ident_byte(b[j]) && (j == 0 || !is_ident_byte(b[j - 1])) => {
+                                let ws = j;
+                                while j < end && is_ident_byte(b[j]) {
+                                    j += 1;
+                                }
+                                if d2 == d0
+                                    && matches!(
+                                        masked[ws..j].to_ascii_lowercase().as_str(),
+                                        "from"
+                                            | "where"
+                                            | "group"
+                                            | "order"
+                                            | "having"
+                                            | "limit"
+                                            | "offset"
+                                            | "union"
+                                            | "intersect"
+                                            | "except"
+                                    )
+                                {
+                                    e = ws;
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    spans.push((i, e));
+                    i = e;
+                    continue;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    spans
+}
+
+/// Row-expression spans inside `INSERT … VALUES (…)` groups.
+fn insert_values_spans(masked: &str, start: usize, end: usize, d0: i32) -> Vec<(usize, usize)> {
+    let b = masked.as_bytes();
+    let mut spans = Vec::new();
+    let mut depth = d0;
+    let mut i = start;
+    // Locate the VALUES keyword at region depth.
+    while i < end {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ if is_ident_byte(b[i]) && (i == 0 || !is_ident_byte(b[i - 1])) => {
+                let st = i;
+                while i < end && is_ident_byte(b[i]) {
+                    i += 1;
+                }
+                if depth == d0 && masked[st..i].eq_ignore_ascii_case("values") {
+                    let mut j = i;
+                    while j < end {
+                        while j < end && b[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < end && b[j] == b',' {
+                            j += 1;
+                            continue;
+                        }
+                        if j < end && b[j] == b'(' {
+                            if let Some(close) = match_paren(masked, j) {
+                                if close <= end {
+                                    spans.push((j + 1, close));
+                                    j = close + 1;
+                                    continue;
+                                }
+                            }
+                            break;
+                        }
+                        break;
+                    }
+                    return spans;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    spans
+}
+
+/// Lowercased word immediately before `pos` (whitespace skipped); "" when
+/// the previous token isn't an identifier.
+fn prev_word(s: &str, pos: usize) -> String {
+    let b = s.as_bytes();
+    let mut i = pos;
+    while i > 0 && b[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    let mut j = i;
+    while j > 0 && is_ident_byte(b[j - 1]) {
+        j -= 1;
+    }
+    s[j..i].to_lowercase()
+}
+
 /// Rename plpgsql-reserved decl identifiers (`RESULT`/`FOUND`/`STRICT`)
 /// Oracle permits as variable names. Detection is decl-anchored: line starts
 /// with the word, next token is not a SQL keyword, and the line ends with
 /// `;`/`:=`/`,` on the same line.
-fn rename_reserved_vars(body: &str) -> String {
+///
+/// Renaming applies to *variable references* only: declarations, INTO
+/// targets, assignment LHS, and PL/pgSQL expression contexts. Inside SQL
+/// statements a bare identifier that resolves to a column of a table in
+/// that statement's scope (or a declared table alias / table position)
+/// keeps its name — Oracle gives columns precedence over same-named
+/// variables, so `SELECT result INTO result FROM t` must emit
+/// `SELECT result INTO v_result FROM t`, never `SELECT v_result …`.
+fn rename_reserved_vars(body: &str, ddl_schema: &FnTableSchema) -> String {
     // `RESULT|FOUND|STRICT <type-ish> … ;` at line start — the second token
     // must not be a SQL keyword (guards `result FROM t` continuations).
     static DECL_RE: OnceLock<Regex> = OnceLock::new();
@@ -1526,19 +2075,54 @@ fn rename_reserved_vars(body: &str) -> String {
             names.push(n);
         }
     }
+    if names.is_empty() {
+        return crate::generate::mapper::restore_sql_literals(&masked, &spans);
+    }
+    let regions = find_sql_regions(&masked, ddl_schema);
+    let region_at = |pos: usize| -> Option<&SqlRegion> {
+        regions.iter().filter(|r| pos >= r.start && pos < r.end).min_by_key(|r| r.end - r.start)
+    };
     let mut s = masked;
     for n in names {
         let re = Regex::new(&format!("(?i)\\b{}\\b", regex::escape(&n))).unwrap();
         let mut out = String::with_capacity(s.len());
         let mut last = 0usize;
         for m in re.find_iter(&s) {
-            // Skip `t.name` column refs.
-            if m.start() > 0 && s.as_bytes()[m.start() - 1] == b'.' {
+            let (ms, me) = (m.start(), m.end());
+            let b = s.as_bytes();
+            // `t.name` column refs and `x%NAME` attribute refs stay.
+            if ms > 0 && (b[ms - 1] == b'.' || b[ms - 1] == b'%') {
                 continue;
             }
-            out.push_str(&s[last..m.start()]);
+            // `name.` qualifier position: keep only when `name` is a table
+            // alias in scope; otherwise it's a record-var/field qualifier →
+            // rename with the variable.
+            if me < b.len() && b[me] == b'.' {
+                let keep = region_at(ms).is_some_and(|r| r.aliases.contains(&n));
+                if keep {
+                    continue;
+                }
+            } else if let Some(r) = region_at(ms) {
+                // Inside a SQL statement: INTO targets and VALUES row exprs
+                // are variable positions; table positions (after
+                // INTO/UPDATE/FROM/JOIN) and same-named columns/aliases
+                // keep their names.
+                let in_span = |spans_: &[(usize, usize)]| spans_.iter().any(|&(a, z)| ms >= a && ms < z);
+                if in_span(&r.into_spans) || in_span(&r.values_spans) {
+                    // variable position → rename
+                } else {
+                    let pw = prev_word(&s, ms);
+                    if matches!(pw.as_str(), "into" | "update" | "from" | "join")
+                        || r.aliases.contains(&n)
+                        || r.cols.contains(&n)
+                    {
+                        continue;
+                    }
+                }
+            }
+            out.push_str(&s[last..ms]);
             out.push_str(&format!("v_{}", n));
-            last = m.end();
+            last = me;
         }
         out.push_str(&s[last..]);
         s = out;
@@ -2212,10 +2796,10 @@ fn translate_oracle_fn_ddl_diag(ddl: &str, ctx: &FnTranslateCtx) -> Result<Strin
         return Err("声明区使用限定自定义类型（schema.type）".to_string());
     }
     // Usage code for %TYPE inference: comments stripped, literals intact.
-    let usage_code = strip_sql_comments(&rename_reserved_vars(body));
+    let usage_code = strip_sql_comments(&rename_reserved_vars(body, ctx.ddl_schema));
     // Declaration types must be openGauss-valid or CREATE FUNCTION fails at
     // deploy time; unmappable decl types keep the function in GAP.
-    let body = rename_reserved_vars(body);
+    let body = rename_reserved_vars(body, ctx.ddl_schema);
     // B4: %TYPE/%ROWTYPE anchors → DDL schema / usage / column-name / text.
     let body = resolve_percent_types(&body, ctx.ddl_schema, &usage_code);
     // B3: CONSTANT modifier dropped — before decl-type mapping so the
@@ -2230,9 +2814,7 @@ fn translate_oracle_fn_ddl_diag(ddl: &str, ctx: &FnTranslateCtx) -> Result<Strin
     // Oracle '' ≡ NULL.
     let body = rewrite_empty_strings(&body);
     // B2: ROWNUM → LIMIT/OFFSET / row_number().
-    let Some(body) = rewrite_rownum(&body) else {
-        return Err("ROWNUM 谓词形态无法忠实翻译".to_string());
-    };
+    let body = rewrite_rownum(&body)?;
     // B5: CURSOR … IS q → FOR .. IN q LOOP.
     let body = rewrite_cursor_for(&body);
     let body = unwrap_intervaltonum(&body);
@@ -2707,10 +3289,7 @@ mod tests {
         let procs = HashSet::from(["prc_helper".to_string()]);
         let ctx = FnTranslateCtx { ddl_schema: &schema, fn_names: &fns, proc_names: &procs };
         assert!(translate_oracle_fn_ddl_ctx(ddl2, &ctx).is_none());
-        assert_eq!(
-            translate_oracle_fn_ddl_diag(ddl2, &ctx).unwrap_err(),
-            "函数体调用存储过程/非常规函数 — prc_helper"
-        );
+        assert_eq!(translate_oracle_fn_ddl_diag(ddl2, &ctx).unwrap_err(), "函数体调用存储过程/非常规函数 — prc_helper");
     }
 
     #[test]
@@ -2720,5 +3299,142 @@ mod tests {
         let sql = translate_oracle_fn_ddl(member).expect("no-paren member should translate");
         assert!(sql.contains("CREATE OR REPLACE FUNCTION getflag()"), "{sql}");
         assert!(sql.contains("RETURNS numeric"), "{sql}");
+    }
+
+    // ── r6 review blockers ──
+
+    #[test]
+    fn issue_166_r6_concat_empty_string_preserved() {
+        // `a || ''` must NOT become `a || NULL` — openGauss `|| NULL` is
+        // NULL while Oracle/openGauss `|| ''` preserves the other operand.
+        let sql = translate("v_x VARCHAR2(100); BEGIN v_x := a || ''; END;").expect("concat with '' should translate");
+        assert!(sql.contains("a || ''"), "{sql}");
+        assert!(!sql.contains("|| NULL"), "{sql}");
+        // Mid-chain operand.
+        let sql2 = translate("v_x VARCHAR2(100); BEGIN v_x := 'pre' || a || '' || 'post'; END;")
+            .expect("concat chain should translate");
+        assert!(sql2.contains("|| '' ||"), "{sql2}");
+        // Parenthesized operand.
+        let sql3 = translate("v_x VARCHAR2(100); BEGIN v_x := a || (''); END;").expect("paren concat should translate");
+        assert!(sql3.contains("|| ('')"), "{sql3}");
+        // Safe positions still rewrite to NULL.
+        let sql4 =
+            translate("v_x VARCHAR2(10) := ''; BEGIN RETURN ''; END;").expect("assignment/return '' should translate");
+        assert!(sql4.contains(":= NULL"), "{sql4}");
+        assert!(sql4.contains("RETURN NULL"), "{sql4}");
+        // '' as a call argument is NOT a concat operand → NULL (faithful:
+        // Oracle passes NULL for '' args).
+        let sql5 = translate("v_x VARCHAR2(100); BEGIN v_x := a || coalesce('', 'd'); END;")
+            .expect("call arg '' should translate");
+        assert!(sql5.contains("coalesce(NULL,"), "{sql5}");
+    }
+
+    #[test]
+    fn issue_166_r6_decode_null_search_is_null_safe() {
+        // DECODE(a,'','x','y') — Oracle '' ≡ NULL search matches NULL expr;
+        // must become searched CASE … IS NULL, never `WHEN NULL`/`WHEN ''`.
+        let sql = translate("BEGIN RETURN DECODE(a, '', 'x', 'y'); END;").expect("DECODE '' search should translate");
+        assert!(sql.contains("(a) IS NULL"), "{sql}");
+        assert!(sql.contains("THEN 'x'"), "{sql}");
+        assert!(sql.contains("ELSE 'y'"), "{sql}");
+        assert!(!sql.contains("WHEN NULL"), "{sql}");
+        assert!(!sql.contains("WHEN ''"), "{sql}");
+        // Literal NULL search value — same NULL-safe semantics.
+        let sql2 =
+            translate("BEGIN RETURN DECODE(a, NULL, 'x', 'y'); END;").expect("DECODE NULL search should translate");
+        assert!(sql2.contains("(a) IS NULL"), "{sql2}");
+        // Mixed: NULL-ish first search, normal second pair.
+        let sql3 =
+            translate("BEGIN RETURN DECODE(a, '', 'x', '1', 'y', 'z'); END;").expect("mixed DECODE should translate");
+        assert!(sql3.contains("(a) IS NULL THEN 'x'"), "{sql3}");
+        assert!(sql3.contains("(a) = '1' THEN 'y'"), "{sql3}");
+        assert!(sql3.contains("ELSE 'z'"), "{sql3}");
+        // Non-null DECODE keeps the simple CASE form.
+        let sql4 = translate("BEGIN RETURN DECODE(a, '1', 'x', 'y'); END;").expect("plain DECODE should translate");
+        assert!(sql4.contains("CASE a WHEN '1' THEN 'x' ELSE 'y' END"), "{sql4}");
+    }
+
+    #[test]
+    fn issue_166_r6_case_compare_empty_string_kept() {
+        // '' inside CASE compare positions stays literal (Oracle/openGauss
+        // NULL-vs-'' semantics differ there); outside CASE it rewrites.
+        let sql = translate("v_x VARCHAR2(10); BEGIN v_x := CASE WHEN a = '' THEN 'e' ELSE 'o' END; END;")
+            .expect("CASE compare '' should translate");
+        assert!(sql.contains("a = ''"), "{sql}");
+        // Simple-CASE WHEN operand.
+        let sql2 = translate("v_x VARCHAR2(10); BEGIN v_x := CASE a WHEN '' THEN 'e' ELSE 'o' END; END;")
+            .expect("simple CASE '' operand should translate");
+        assert!(sql2.contains("WHEN ''"), "{sql2}");
+        // Plain comparison outside CASE still rewrites ('' ≡ NULL faithful).
+        let sql3 = translate("v_x VARCHAR2(10); BEGIN IF a = '' THEN v_x := 'e'; END IF; END;")
+            .expect("plain compare should translate");
+        assert!(sql3.contains("a = NULL"), "{sql3}");
+    }
+
+    #[test]
+    fn issue_166_r6_rownum_dynamic_fails_closed() {
+        // `rownum <= a` / `rownum <= '1'` must GAP — never emit
+        // `row_number() over () <= …` (window fn illegal in WHERE).
+        assert!(translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum <= a; END;").is_none());
+        assert!(translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum <= '1'; END;").is_none());
+        assert!(translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum = a; END;").is_none());
+        // Diagnostic grade carries the rownum_dynamic tag.
+        let ddl2 = "CREATE OR REPLACE FUNCTION f(a VARCHAR2) RETURN VARCHAR2 IS\nv_x NUMBER;\nBEGIN\n  SELECT 1 INTO v_x FROM t WHERE rownum <= a;\n  RETURN 'x';\nEND;\n/";
+        let schema = FnTableSchema::new();
+        let fns = HashSet::new();
+        let procs = HashSet::new();
+        let ctx = FnTranslateCtx { ddl_schema: &schema, fn_names: &fns, proc_names: &procs };
+        let err = translate_oracle_fn_ddl_diag(ddl2, &ctx).unwrap_err();
+        assert!(err.contains("rownum_dynamic"), "{err}");
+    }
+
+    #[test]
+    fn issue_166_r6_rownum_and_sibling_annotates_limit() {
+        // `WHERE a='x' AND rownum=1` → `WHERE a='x' LIMIT 1` — the DDL must
+        // carry the semantic-difference annotation.
+        let sql = translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE a = 'x' AND rownum = 1; END;")
+            .expect("rownum=1 with sibling predicate should translate");
+        assert!(sql.contains("LIMIT 1"), "{sql}");
+        assert!(sql.contains("先赋行号"), "{sql}"); // semantic-diff annotation
+                                                    // Sole `WHERE rownum <= 1` → LIMIT without annotation.
+        let sql2 = translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum <= 1; END;")
+            .expect("sole rownum predicate should translate");
+        assert!(sql2.contains("LIMIT 1"), "{sql2}");
+        assert!(!sql2.contains("先赋行号"), "{sql2}");
+    }
+
+    #[test]
+    fn issue_166_r6_reserved_var_keeps_column_refs() {
+        // `result` declared var + same-named column of t: the SELECT-list
+        // reference is a COLUMN (kept), the INTO target is the VARIABLE
+        // (renamed). Regression for `SELECT v_result INTO v_result`.
+        let mut schema = FnTableSchema::new();
+        schema.insert(
+            "t".to_string(),
+            HashMap::from([
+                ("result".to_string(), "varchar(10)".to_string()),
+                ("a".to_string(), "numeric".to_string()),
+            ]),
+        );
+        let ddl = "CREATE OR REPLACE FUNCTION f() RETURN VARCHAR2 IS\n  result VARCHAR2(10);\nBEGIN\n  SELECT result INTO result FROM t;\n  RETURN result;\nEND;\n/";
+        let fns = HashSet::new();
+        let procs = HashSet::new();
+        let sql = translate_oracle_fn_ddl_ctx(
+            ddl,
+            &FnTranslateCtx { ddl_schema: &schema, fn_names: &fns, proc_names: &procs },
+        )
+        .expect("reserved-var/column collision should translate");
+        assert!(sql.contains("SELECT result INTO v_result FROM t"), "{sql}");
+        assert!(sql.contains("RETURN v_result"), "{sql}");
+        assert!(sql.contains("v_result"), "{sql}");
+        // Qualified column ref `t.result` untouched; var exprs renamed.
+        let ddl2 = "CREATE OR REPLACE FUNCTION f() RETURN VARCHAR2 IS\n  result VARCHAR2(10);\nBEGIN\n  SELECT t.result INTO result FROM t;\n  result := result || 'x';\n  RETURN result;\nEND;\n/";
+        let sql2 = translate_oracle_fn_ddl_ctx(
+            ddl2,
+            &FnTranslateCtx { ddl_schema: &schema, fn_names: &fns, proc_names: &procs },
+        )
+        .expect("qualified ref should translate");
+        assert!(sql2.contains("SELECT t.result INTO v_result FROM t"), "{sql2}");
+        assert!(sql2.contains("v_result := v_result || 'x'"), "{sql2}");
     }
 }
