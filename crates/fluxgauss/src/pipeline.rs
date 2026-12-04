@@ -45,7 +45,7 @@ pub struct PipelineResult {
     /// the bound-vs-stub policy (bound kept / unbound stubbed).
     pub dyn_table_items: Vec<crate::generate::mapper::DynTablePlaceholder>,
     /// Issue #153 r7-1: mapper-SQL → DB function dependencies
-    /// (deployable → itest-schema.sql/db/functions.sql; else FUNCTION_DEPLOYMENT_GAP).
+    /// (deployable → itest-functions.sql/db/functions.sql; else FUNCTION_DEPLOYMENT_GAP).
     pub sql_fn_deps: Vec<crate::sql_fn_dep::SqlFnDependency>,
     /// Issue #151: selected routines calling unresolvable callees even
     /// after the dependency_graph file-level fallback. Non-empty → the
@@ -1154,6 +1154,7 @@ fn detect_missing_service_calls(analyzed: &AnalyzedPackages) -> Vec<(String, Str
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn phase3_generate(
     analyzed: &mut AnalyzedPackages,
     config: &AppConfig,
@@ -1194,7 +1195,7 @@ fn phase3_generate(
 
     // Issue #153 r7-1: mapper-SQL → DB function dependencies. Resolved once
     // against function definitions in `sources` (+ filter-dropped packages);
-    // deployable DDL is emitted into itest-schema.sql / db/functions.sql and
+    // deployable DDL is emitted into itest-functions.sql / db/functions.sql and
     // non-deployable callees disable the owning ITs (FUNCTION_DEPLOYMENT_GAP).
     let sql_fn_deps = if config.integration_test.as_ref().and_then(|it| it.enabled).unwrap_or(false) {
         crate::sql_fn_dep::analyze(&analyzed.packages, &analyzed.filter_dropped)

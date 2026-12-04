@@ -1,0 +1,82 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue155Mapper;
+import com.example.demo.service.Issue155Service;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_155_concat_fragments.sql
+class Issue155ServiceTest {
+
+    @Mock
+    private Issue155Mapper issue155Mapper;
+
+    @InjectMocks
+    private Issue155Service service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDynFrag_success() {
+        String pIOperationNo = "test_pIOperationNo";
+        String pIUsage = "test_pIUsage";
+        String pIValue = "test_pIValue";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue155Mapper.deletePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        when(issue155Mapper.updatePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcBranchValFrag(any(), any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcMixedBind(any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcLitValue()).thenReturn(m).thenReturn(null); }
+        service.prcDynFrag(pIOperationNo, pIUsage, pIValue);
+        verify(issue155Mapper, atLeast(1)).deletePrcDynFrag(any(), any(), any(), any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcBranchValFrag_success() {
+        Boolean pFlag = true;
+        String pId = "test_pId";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue155Mapper.deletePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        when(issue155Mapper.updatePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcBranchValFrag(any(), any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcMixedBind(any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcLitValue()).thenReturn(m).thenReturn(null); }
+        service.prcBranchValFrag(pFlag, pId);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcMixedBind_success() {
+        String pA = "test_pA";
+        String pId = "test_pId";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue155Mapper.deletePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        when(issue155Mapper.updatePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcBranchValFrag(any(), any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcMixedBind(any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcLitValue()).thenReturn(m).thenReturn(null); }
+        service.prcMixedBind(pA, pId);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcLitValue_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue155Mapper.deletePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        when(issue155Mapper.updatePrcDynFrag(any(), any(), any(), any())).thenReturn(1);
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcBranchValFrag(any(), any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcMixedBind(any(), any())).thenReturn(m).thenReturn(null); }
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("id", 1L); m.put("emp_id", 1L); m.put("product_id", 1L); m.put("v_product_id", 1L); m.put("v_qty", 10); m.put("total", 100); m.put("v_total", 100); m.put("stock_qty", 999); m.put("name", "test"); m.put("emp_name", "test"); m.put("status", "ACTIVE"); m.put("v_status", "PENDING"); m.put("v_amount", java.math.BigDecimal.TEN); m.put("base_salary", java.math.BigDecimal.TEN); m.put("bonus_pct", 0.10d); m.put("allowance", 1000); m.put("count", 1); when(issue155Mapper.selectPrcLitValue()).thenReturn(m).thenReturn(null); }
+        service.prcLitValue();
+    }
+}

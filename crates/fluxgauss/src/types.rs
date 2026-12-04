@@ -366,10 +366,33 @@ pub struct ProcedureInfo {
     pub concat_bind_seq: u32,
 
     /// Issue #144 batch4d (Python `sql_expr_vars` 轻量对偶): var_lower →
-    /// 已渲染 SQL 片段，仅收录**字面量**赋值（`v_col := 'pk_id'` → `'pk_id'`）。
+    /// 已渲染 SQL 片段，仅收录**字面量**赋值（`v_col := 'pk_id'` → `pk_id`，
+    /// 内容原样内联——SQL 片段文本本身，引号由相邻字面量提供）。
     /// 动态 SQL concat 遇到这些变量时内联片段而非发 `${var}` 参数；非字面量
     /// 赋值会移除条目（Python 存 AST 全量内联，Rust 侧先覆盖字面量形态）。
     pub sql_expr_vars: HashMap<String, String>,
+
+    /// Issue #155 r4: `sql_expr_vars` 中源自**字符串字面量**赋值的变量
+    /// （lowercased）。concat 内联时按落点上下文决定引号语义——标识符位置
+    /// （表名/列名，如 `'t_issue155'`）原文内联，值位置（`code = ` 之后）
+    /// 按 SQL 字面量规则补引号（`'X'` → `code = 'X'`）；SQL 片段内容
+    /// （`looks_like_sql_fragment` 命中）与数值字面量不经此集合。
+    pub sql_expr_vars_str: HashSet<String>,
+
+    /// Issue #155 (Python `_inline_unquote_next` 对偶): concat 内联变量后，
+    /// 下一字面量若以 `'` 开头则去掉该引号（内联片段与字面量引号边界合并）。
+    pub inline_unquote_next: bool,
+
+    /// Issue #155: concat 表达式占位符（`expr_N`/`argN`）的 proc 级序号，
+    /// 避免跨语句 `expr_0`/`arg1` 重名互相污染 dot_access_exprs。
+    pub concat_expr_counter: u32,
+
+    /// Issue #155: 在 IF/ELSIF/ELSE 分支中被赋值的变量名（lowercased）。
+    /// 这类变量承载条件计算出的 SQL 片段（如 `v_sql_usage`/`v_sql_diff`），
+    /// 流不敏感的 `sql_expr_vars` 内联会丢失分支条件并污染引号边界 ——
+    /// concat 遇到它们时必须发 `${var}` 原文替换参数，由 Java 侧条件赋值
+    /// 计算最终片段。
+    pub sql_fragment_vars: HashSet<String>,
 
     /// procedure_filter selection: "target" | "closure" | "excluded" | "" (#120)
     pub selection: String,
@@ -439,6 +462,10 @@ impl ProcedureInfo {
             for_range_vars: HashSet::new(),
             concat_bind_seq: 0,
             sql_expr_vars: HashMap::new(),
+            sql_expr_vars_str: HashSet::new(),
+            inline_unquote_next: false,
+            concat_expr_counter: 0,
+            sql_fragment_vars: HashSet::new(),
             selection: String::new(),
         }
     }

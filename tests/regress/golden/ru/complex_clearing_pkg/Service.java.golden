@@ -133,7 +133,7 @@ public class ComplexClearingPkgService {
     }
 
     // Source: complex_clearing_pkg.check_cross_table_consistency (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:155-203
-    public Boolean checkCrossTableConsistency(long pAccountId, int pCheckMode) {
+    public Boolean checkCrossTableConsistency(Long pAccountId, int pCheckMode) {
         java.math.BigDecimal vBalance = java.math.BigDecimal.ZERO;
         java.math.BigDecimal vDiff = java.math.BigDecimal.ZERO;
         java.math.BigDecimal vThreshold = java.math.BigDecimal.ZERO;

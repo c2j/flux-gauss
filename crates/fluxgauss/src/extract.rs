@@ -19,12 +19,48 @@ pub struct ExtractionResult {
     pub orphan_custom_types: HashMap<String, CustomTypeInfo>,
 }
 
+/// Source file lines cached once per `extract_from_parse_output` call so
+/// routine DDL slices don't re-read the file per procedure.
+type SourceLines = Option<Vec<String>>;
+
+fn read_source_lines(source_file: &str) -> SourceLines {
+    std::fs::read_to_string(source_file).ok().map(|c| c.lines().map(str::to_string).collect())
+}
+
+/// Slice `start_line..=end_line` (1-based, inclusive) out of the cached
+/// source lines. ogsql-parser emits `sql_text: ""` for routine statements,
+/// so `ProcedureInfo::sql_text` is recovered from the raw file text — the
+/// FUNCTION_DEPLOYMENT_GAP classifier (#166) and the null-semantics fast
+/// path (#153) both depend on it.
+fn slice_source_lines(lines: &SourceLines, start_line: u64, end_line: u64) -> String {
+    let Some(lines) = lines else { return String::new() };
+    if start_line == 0 || end_line < start_line {
+        return String::new();
+    }
+    let s = (start_line as usize).saturating_sub(1);
+    let e = (end_line as usize).min(lines.len());
+    if s >= e {
+        return String::new();
+    }
+    lines[s..e].join("\n")
+}
+
+/// Routine DDL text: prefer the parser-provided `sql_text`, fall back to
+/// the source-line slice when the parser leaves it empty.
+fn routine_sql_text(parser_text: &str, lines: &SourceLines, start_line: u64, end_line: u64) -> String {
+    if !parser_text.trim().is_empty() {
+        return parser_text.to_string();
+    }
+    slice_source_lines(lines, start_line, end_line)
+}
+
 pub fn extract_from_parse_output(
     parse_output: &ParseOutput,
     source_file: &str,
     base_package: &str,
 ) -> ExtractionResult {
     let mut packages = Vec::new();
+    let src_lines = read_source_lines(source_file);
     let mut skipped = Vec::new();
     let errors = Vec::new();
 
@@ -49,6 +85,7 @@ pub fn extract_from_parse_output(
                         &mut Vec::new(), // don't collect spec procedures (body has implementations)
                         &mut package_vars,
                         &mut custom_types,
+                        &src_lines,
                     );
                 }
             }
@@ -137,6 +174,7 @@ pub fn extract_from_parse_output(
                         &mut procedures,
                         &mut package_vars,
                         &mut custom_types,
+                        &src_lines,
                     );
                 }
             }
@@ -159,7 +197,12 @@ pub fn extract_from_parse_output(
                     false,
                     None,
                     params,
-                    &stmt_info.sql_text,
+                    &routine_sql_text(
+                        &stmt_info.sql_text,
+                        &src_lines,
+                        stmt_info.start_line as u64,
+                        stmt_info.end_line as u64,
+                    ),
                     source_file,
                     line_number,
                     stmt_info.end_line as u32,
@@ -196,7 +239,12 @@ pub fn extract_from_parse_output(
                     true,
                     return_type,
                     params,
-                    &stmt_info.sql_text,
+                    &routine_sql_text(
+                        &stmt_info.sql_text,
+                        &src_lines,
+                        stmt_info.start_line as u64,
+                        stmt_info.end_line as u64,
+                    ),
                     source_file,
                     line_number,
                     stmt_info.end_line as u32,
@@ -308,6 +356,7 @@ fn extract_package_item(
     procedures: &mut Vec<ProcedureInfo>,
     package_vars: &mut HashMap<String, VarInfo>,
     custom_types: &mut HashMap<String, CustomTypeInfo>,
+    src_lines: &SourceLines,
 ) {
     match item {
         PackageItem::Procedure(proc) => {
@@ -321,7 +370,7 @@ fn extract_package_item(
                 false,
                 None,
                 params,
-                "",
+                &slice_source_lines(src_lines, proc.start_line as u64, proc.end_line as u64),
                 source_file,
                 proc.start_line as u32,
                 proc.end_line as u32,
@@ -345,7 +394,7 @@ fn extract_package_item(
                 true,
                 return_type,
                 params,
-                "",
+                &slice_source_lines(src_lines, func.start_line as u64, func.end_line as u64),
                 source_file,
                 func.start_line as u32,
                 func.end_line as u32,

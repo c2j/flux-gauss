@@ -4301,6 +4301,22 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                     coll_idx_java(&idx, proc)
                 );
             }
+            // Map-backed collections (numtabletype/varchar_table 族,
+            // `INDEX BY`/`TABLE OF` 未解析类型 → Map<String,Object>):
+            // `coll(i)` 元素读降级为 `.get(String.valueOf(i))`（Python
+            // `_expr_to_java` 对偶），`.count` 由 FieldAccess 的 Map 分支
+            // 走 `.size()`。
+            if type_str.contains("Map") {
+                let var_java = snake_to_camel(snake_name);
+                let idx = expr_to_java(&args[0], proc);
+                let base =
+                    if is_out_param(snake_name, proc) || proc.out_local_vars.contains_key(&snake_name.to_lowercase()) {
+                        format!("{}.get()", var_java)
+                    } else {
+                        var_java
+                    };
+                return format!("({}).get(String.valueOf({}))", base, idx);
+            }
         }
         // Issue #124: collection pseudo-methods in expression position —
         // coll.EXISTS(i) / NEXT(i) / PRIOR(i) / COUNT / FIRST / LAST.
