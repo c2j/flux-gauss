@@ -2,6 +2,8 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144StubTypedMapper;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,7 +23,7 @@ public class Issue144StubTypedService {
 
     // Source: issue_144_stub_typed.helper_map (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:17-20
     public void helperMap(String pA, AtomicReference<Object> pM) {
-        pM.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:helper_map */ fluxgaussUnresolvedFn("map_object", "helper_map", 17));
+        pM.set(new java.util.HashMap<String, Object>());
     }
 
     // Source: issue_144_stub_typed.helper_num (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stub_typed.sql:22-25
@@ -41,7 +43,7 @@ public class Issue144StubTypedService {
         AtomicReference<Object> vMap = new AtomicReference<>(null);
         AtomicReference<Long> vNum = new AtomicReference<>(1L);
         AtomicReference<String> vTxt = new AtomicReference<>(null);
-        Object vMap2 = /* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_typed */ fluxgaussUnresolvedFn("map_object", "prc_stub_typed", 32);
+        Object vMap2 = new java.util.HashMap<String, Object>();
         this.helperMap(vIn, vMap);
         this.helperNum(Long.valueOf(vCnt), vNum);
         this.helperStr(vIn, vTxt);
@@ -51,7 +53,7 @@ public class Issue144StubTypedService {
     public void prcStubCast() {
         String vIn = "x";
         AtomicReference<Object> vMap2 = new AtomicReference<>(null);
-        vMap2.set(/* TOBEFIX: unresolved fn map_object() - pkg=map_object, caller={FIXTURES_ROOT}/issue_144_stub_typed.sql:prc_stub_cast */ fluxgaussUnresolvedFn("map_object", "prc_stub_cast", 58));
+        vMap2.set(new java.util.HashMap<String, Object>());
         this.helperMap(vIn, vMap2);
     }
 

@@ -24,7 +24,7 @@ public class Issue60InstrService {
         String vFileName = null;
         Integer vLen = 0;
         vFileName = String.valueOf(pFileName);
-        vFileName = String.valueOf(vFileName).substring(Math.min(String.valueOf(vFileName).length(), Math.max(0, (3) - 1)), Math.min(String.valueOf(vFileName).length(), Math.max(0, (3) - 1) + ((String.valueOf(vFileName).indexOf("_") + 1.equals(0) ? String.valueOf(vFileName).indexOf(".dbf") + 1 - 3 : String.valueOf(vFileName).indexOf("_") + 1 - 3))));
+        vFileName = ((((String.valueOf(vFileName).indexOf("_") + 1.equals(0) ? String.valueOf(vFileName).indexOf(".dbf") + 1 - 3 : String.valueOf(vFileName).indexOf("_") + 1 - 3))) <= 0 ? null : String.valueOf(vFileName).substring(Math.min(String.valueOf(vFileName).length(), Math.max(0, (3) - 1)), Math.min(String.valueOf(vFileName).length(), Math.max(0, (3) - 1) + ((String.valueOf(vFileName).indexOf("_") + 1.equals(0) ? String.valueOf(vFileName).indexOf(".dbf") + 1 - 3 : String.valueOf(vFileName).indexOf("_") + 1 - 3)))));
         pResult.set(String.valueOf(vFileName));
         vLen = (String.valueOf(vFileName).indexOf(".") + 1.equals(0) ? 0 : String.valueOf(vFileName).indexOf(".") + 1);
     }

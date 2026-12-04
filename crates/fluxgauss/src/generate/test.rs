@@ -423,7 +423,12 @@ fn test_param_setup(
             // 集合型 OUT 参（PL/SQL 表/嵌套表 → List/Map）须以空集合初始化——
             // 过程体会 `p.get().add/.set(i,…)` 原地写入，null 种子必 NPE
             // （mtGenSerials pOMtSerials 族）。
-            let seed = if inner_type.contains("List<") || inner_type.contains("java.util.List") {
+            let seed = if p.sql_type.eq_ignore_ascii_case("map_object") {
+                // GaussDB map ADT OUT/INOUT param lowers to AtomicReference —
+                // seed an empty map so ad_item/map_value don't hit a null
+                // referent (#177).
+                "new java.util.HashMap<>()".to_string()
+            } else if inner_type.contains("List<") || inner_type.contains("java.util.List") {
                 "new java.util.ArrayList<>()".to_string()
             } else if inner_type.contains("Map<") || inner_type.contains("java.util.Map") {
                 "new java.util.HashMap<>()".to_string()
@@ -447,6 +452,11 @@ fn test_param_setup(
                 v.to_string()
             } else if null_default {
                 "null".to_string()
+            } else if p.sql_type.eq_ignore_ascii_case("map_object") {
+                // GaussDB map ADT lowers to `Map<String, Object>` carriers
+                // (`map_value`/`ad_item` cast the arg) — an Object-typed
+                // "test_x" string seed CCEs inside the proc body.
+                "new java.util.HashMap<>()".to_string()
             } else {
                 domain_test_value(proc, pkg, &p.java_type, &p.name, &p.sql_type, p.default_value.as_deref())
             };
@@ -543,7 +553,7 @@ enum OutWriteback {
 
 /// Per-line skeleton with string/char literal contents and `//` comments
 /// blanked (length preserved) — safe for brace/keyword scanning.
-fn code_skeleton(line: &str) -> String {
+pub(crate) fn code_skeleton(line: &str) -> String {
     let b = line.as_bytes();
     let mut out = b.to_vec();
     let mut i = 0usize;
@@ -1034,11 +1044,11 @@ fn error_branch_trigger(proc: &crate::types::ProcedureInfo) -> Option<(String, S
 }
 
 fn proc_has_unterminated_loop(proc: &crate::types::ProcedureInfo, pkg: &PackageInfo) -> bool {
-    let has_while_true = proc.java_logic_lines.iter().any(|l| {
-        let t = l.trim();
-        t.contains("while (true)") || t.contains("while(true)")
-    });
-    if has_while_true {
+    // Issue #167: a `while (true)`/`while (running …)` header only gates the
+    // test when `loop_is_bounded` cannot prove an escaping
+    // break/return/throw — LOOP `_loopGuard`, cursor `found` breaks and
+    // `_smGuard` state machines all terminate by construction.
+    if crate::generate::loops::has_unbounded_loop(&proc.java_logic_lines) {
         return true;
     }
     let has_recursive_call = proc
@@ -1054,20 +1064,32 @@ fn proc_has_unterminated_loop(proc: &crate::types::ProcedureInfo, pkg: &PackageI
         return true;
     }
     let has_while_with_mapper = {
-        let mut in_while = false;
-        for l in &proc.java_logic_lines {
-            let t = l.trim();
-            if t.starts_with("while ") || t.starts_with("while(") {
-                in_while = true;
+        // Issue #167: a `mapper.` call inside a *provably bounded* loop
+        // (`_loopGuard`/`found`-break/`_smGuard`) cannot hang the mock —
+        // empty mapper results still hit the structural exit. Only
+        // faithful `while (cond)` loops and unproven `while (true)` keep
+        // the conservative gate.
+        let lines = &proc.java_logic_lines;
+        let mut i = 0usize;
+        let mut found = false;
+        while i < lines.len() && !found {
+            let t = lines[i].trim();
+            if !(t.starts_with("while ") || t.starts_with("while(")) {
+                i += 1;
+                continue;
             }
-            if in_while && t.contains("mapper.") {
-                return true;
+            let bounded = crate::generate::loops::loop_is_bounded(lines, i);
+            let mut j = i;
+            while j < lines.len() && lines[j].trim() != "}" {
+                if !bounded && lines[j].contains("mapper.") {
+                    found = true;
+                    break;
+                }
+                j += 1;
             }
-            if t == "}" {
-                in_while = false;
-            }
+            i = j.max(i + 1);
         }
-        false
+        found
     };
     has_while_with_mapper
 }
@@ -1471,17 +1493,47 @@ fn mock_cross_service_calls(pkg: &PackageInfo, sorted_injections: &[(&String, &S
                 let Some(entry) = candidates.iter().find(|e| e.svc_var == svc_var) else {
                     continue;
                 };
-                let Some(ret) = entry.return_type.as_deref().filter(|rt| *rt != "void") else {
+                // Mirror `service::effective_return_type`: functions with an
+                // unresolved return type still emit `Object`; procedures emit
+                // `void` (or a refcursor `List<Map<..>>`) — `when(voidCall())`
+                // does not compile, so plain procedures are skipped.
+                let ret: &str = if entry.is_function {
+                    entry.return_type.as_deref().unwrap_or("Object")
+                } else if entry.params.iter().any(|p| p.is_out() && p.is_refcursor()) {
+                    "java.util.List<java.util.Map<String, Object>>"
+                } else {
                     continue;
                 };
-                let default_val = scalar_mock_value(ret);
-                if default_val == "null" {
+                if ret == "void" {
                     continue;
+                }
+                let mut default_val = scalar_mock_value(ret);
+                if default_val == "null" {
+                    // Only `Object` accepts any mock value; Map/custom/unknown
+                    // returns keep the old skip (fail-closed) since a scalar
+                    // `thenReturn` arg would not compile against them.
+                    if ret != "Object" && ret != "java.lang.Object" {
+                        continue;
+                    }
+                    // Object/untyped return — Mockito's null default NPEs on
+                    // numeric unboxing (`((Number) call()).longValue()`).
+                    // Pick a mock value matching the call-site's cast/use.
+                    let m = cap.get(0).unwrap();
+                    default_val =
+                        object_call_mock_value(line, m.start(), m.end()).unwrap_or_else(|| "null".to_string());
+                    if default_val == "null" {
+                        continue;
+                    }
                 }
                 let matchers: Vec<String> = entry
                     .params
                     .iter()
                     .enumerate()
+                    // `params`/`param_sig_types` are parallel to the full
+                    // signature list; `dropped_from_signature` params never
+                    // reach the emitted method — emitting a matcher for them
+                    // breaks arity (verify16 `prcCheckData12` 13 vs 12).
+                    .filter(|(_, p)| !p.dropped_from_signature())
                     .map(|(i, p)| {
                         if p.is_out() {
                             return any_matcher_expr(&format!("AtomicReference<{}>", p.java_type));
@@ -2379,6 +2431,48 @@ fn scalar_mock_value(java_type: &str) -> String {
         return "java.sql.Date.valueOf(\"2024-01-01\")".to_string();
     }
     "null".to_string()
+}
+
+/// Context-aware mock value for an `Object`/untyped cross-service call:
+/// inspect the cast immediately preceding the call and the accessor
+/// immediately following it. Returns `None` when no safe default exists —
+/// the caller keeps Mockito's null stub (fail-closed, same as before).
+fn object_call_mock_value(line: &str, start: usize, end: usize) -> Option<String> {
+    let before = line[..start].trim_end();
+    let after = &line[end..];
+    // Immediate wrapping cast: `((Number) /* c */ svc.call(` — the text
+    // before the call ends with the cast's `)` (modulo comments).
+    static CAST_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\((Number|Long|long|Integer|int|Boolean|boolean|String|Map(?:<[^()]*>)?|List(?:<[^()]*>)?|java\.util\.Map(?:<[^()]*>)?|java\.util\.List(?:<[^()]*>)?|java\.math\.BigDecimal|BigDecimal)\)\s*(?:/\*.*?\*/\s*)*$",
+        )
+        .unwrap()
+    });
+    if let Some(cap) = CAST_RE.captures(before) {
+        return Some(match &cap[1] {
+            "Number" | "Long" | "long" => "1L".to_string(),
+            "Integer" | "int" => "1".to_string(),
+            "Boolean" | "boolean" => "true".to_string(),
+            "String" => "\"1\"".to_string(),
+            t if t.starts_with("Map") || t.starts_with("java.util.Map") => "new java.util.HashMap<>()".to_string(),
+            t if t.starts_with("List") || t.starts_with("java.util.List") => "new java.util.ArrayList<>()".to_string(),
+            _ => "java.math.BigDecimal.TEN".to_string(),
+        });
+    }
+    let suf = &after[..after.len().min(160)];
+    if suf.contains(".longValue()") || suf.contains(".intValue()") || suf.contains(".doubleValue()") {
+        return Some("1L".to_string());
+    }
+    if suf.contains(".getOrDefault(") || suf.contains(".get(") {
+        return Some("new java.util.HashMap<>()".to_string());
+    }
+    if suf.contains(".size()") {
+        return Some("new java.util.ArrayList<>()".to_string());
+    }
+    if before.ends_with("String.valueOf(") {
+        return Some("\"1\"".to_string());
+    }
+    None
 }
 
 fn lowercase_first(s: &str) -> String {

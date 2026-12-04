@@ -221,34 +221,77 @@ pub fn write_itest_class(
         };
 
         let is_stubbed = super::service::should_stub_procedure(proc, &object_pkg_var_names);
-        let has_while_loop = proc.java_logic_lines.iter().any(|l| {
-            let t = l.trim();
-            t.starts_with("while (true)") || t.starts_with("while (running")
-        });
+        // Issue #167: only *unbounded* while loops gate the IT — LOOP/FETCH
+        // materialization emits `_loopGuard`/`found`-break termination, and
+        // GOTO state machines carry `_smGuard`; `loop_is_bounded` proves
+        // escape via break/return/throw at non-inner-loop depth.
+        let has_while_loop = crate::generate::loops::has_unbounded_loop(&proc.java_logic_lines);
         let has_dynamic_sql = proc.dml_statements.iter().any(|dml| {
             let sql = dml.sql_text.trim();
             let has_text_subst = sql.contains("${");
             let has_bind_using = sql.contains("} using ");
             let is_single_bind = sql.starts_with("#{") && sql.ends_with('}') && !sql[2..sql.len() - 1].contains("#{");
+            // Statement-leading keywords mean the text is a static SQL
+            // statement, not a runtime-constructed `v_sql := ...` dynamic
+            // statement. `||` inside such text is the SQL concat operator
+            // (e.g. static `MERGE ... SELECT a || b`), not template
+            // concatenation — dynamic templates are marker-ized (`${}`/`#{}`)
+            // by flatten_concat before reaching sql_text, so a literal `||`
+            // here is always intra-statement (review #175 C-4).
+            let lower_sql = sql.to_lowercase();
+            let first_word = lower_sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+            const SQL_STMT_STARTERS: &[&str] = &[
+                "select",
+                "insert",
+                "update",
+                "delete",
+                "merge",
+                "with",
+                "create",
+                "alter",
+                "drop",
+                "truncate",
+                "call",
+                "begin",
+                "declare",
+                "do",
+                "execute",
+                "prepare",
+                "deallocate",
+                "start",
+                "commit",
+                "rollback",
+                "savepoint",
+                "release",
+                "lock",
+                "comment",
+                "grant",
+                "revoke",
+                "vacuum",
+                "analyze",
+                "explain",
+                "show",
+                "set",
+                "reset",
+                "listen",
+                "notify",
+                "unlisten",
+                "copy",
+                "fetch",
+                "move",
+                "close",
+                "values",
+                "table",
+            ];
+            let keyword_led = SQL_STMT_STARTERS.contains(&first_word);
             let starts_with_var_using = {
-                let lower = sql.to_lowercase();
                 let looks_like_var = sql.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-                let has_using = lower.contains(" using ");
-                looks_like_var
-                    && has_using
-                    && !lower.starts_with("select")
-                    && !lower.starts_with("insert")
-                    && !lower.starts_with("update")
-                    && !lower.starts_with("delete")
+                let has_using = lower_sql.contains(" using ");
+                looks_like_var && has_using && !keyword_led
             };
             let is_just_var = {
                 let looks_like_var = sql.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-                let no_sql_keywords = !sql.to_lowercase().starts_with("select")
-                    && !sql.to_lowercase().starts_with("insert")
-                    && !sql.to_lowercase().starts_with("update")
-                    && !sql.to_lowercase().starts_with("delete")
-                    && !sql.to_lowercase().starts_with("truncate")
-                    && !sql.to_lowercase().starts_with("merge");
+                let no_sql_keywords = !keyword_led;
                 looks_like_var && no_sql_keywords && !sql.contains(' ') && !sql.contains('(')
             };
             let has_dynamic_cond_subst = dml
@@ -331,7 +374,9 @@ pub fn write_itest_class(
         // `out_params`. Only guaranteed OUTs count as effective assertions.
         let out_guaranteed: Vec<bool> = out_params
             .iter()
-            .map(|p| !p.is_refcursor() && out_param_writeback_guaranteed(proc, &snake_to_camel(&p.name)))
+            .map(|p| {
+                !p.is_refcursor() && out_param_writeback_guaranteed_deep(proc, &snake_to_camel(&p.name), all_packages)
+            })
             .collect();
         // Issue #158: a guaranteed write may still legitimately store null
         // (NULL passthrough) — only non-nullable guaranteed OUTs get a hard
@@ -1322,38 +1367,309 @@ mod tests_148 {
 /// NOT guaranteed — the IT must gate on `assumeTrue` instead of asserting
 /// `OUT param ... must be produced` unconditionally (59 false failures on
 /// the 16-seed corpus came from exactly this assumption).
+/// Issue #167 r1: must-write analysis for OUT-param write-back. The IT only
+/// cares about *normal* exits (a `return` or falling off the end) — a `throw`
+/// propagates out of the service call and the assert is never evaluated, and
+/// an exception-diverted `catch` path is not a normal return either. A write
+/// is "guaranteed" when every normal exit is dominated by a `.set(...)` on
+/// all paths reaching it:
+///
+/// - block-kind stack over `java_logic_lines` (try/catch/finally/cond/bare);
+/// - a `.set(` marks the innermost enclosing frame as having written;
+/// - `return` is covered when any enclosing frame (or the top level) has
+///   written — writes inside a sibling `catch`/`if` do not leak out;
+/// - on block close, `try`/`finally`/bare-block writes propagate to the
+///   parent (the normal path completes them), `catch`/`if`-family writes do
+///   not — except a `try`'s writes are deferred through its `catch`/`finally`
+///   sibling and merged when the whole statement ends, so exception-path
+///   exits inside `catch` cannot claim try-body writes they may have skipped.
 pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &str) -> bool {
     if java_name.is_empty() {
         return false;
     }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Neutral,
+        Try,
+        Catch,
+        Finally,
+        Cond,
+    }
+    struct Frame {
+        kind: Kind,
+        wrote: bool,
+        /// Writes deferred from a `try` body across its `catch`/`finally`
+        /// siblings — merged into the parent only when the statement ends.
+        carry: bool,
+    }
     let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).expect("set_re");
-    let exit_re = regex::Regex::new(r"\b(?:return|throw)\b").expect("exit_re");
-    let mut depth = 0i32;
+    static EXIT_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\breturn\b").unwrap());
+    static OPEN_KINDS: &[(&str, Kind)] = &[
+        ("try", Kind::Try),
+        ("catch", Kind::Catch),
+        ("finally", Kind::Finally),
+        ("if", Kind::Cond),
+        ("else", Kind::Cond),
+        ("for", Kind::Cond),
+        ("while", Kind::Cond),
+        ("switch", Kind::Cond),
+        ("case", Kind::Cond),
+        ("do", Kind::Cond),
+        ("synchronized", Kind::Cond),
+    ];
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut root_wrote = false;
+    let mut uncovered_exit = false;
+    // Pop one frame, merging its writes into the parent per kind rules.
+    // `next` is the keyword following the closing brace. Returns `Some(carry)`
+    // when the pop opens a `catch`/`finally` sibling that must inherit the
+    // try body's deferred writes (merged when that sibling itself closes).
+    fn pop_frame(stack: &mut Vec<Frame>, root_wrote: &mut bool, next: &str) -> Option<bool> {
+        let f = stack.pop()?;
+        match f.kind {
+            Kind::Cond => None,
+            Kind::Catch => {
+                // Exception-path writes never propagate; the try body's
+                // deferred writes merge now, or ride into `finally`.
+                if next.starts_with("finally") {
+                    Some(f.carry)
+                } else {
+                    if let Some(p) = stack.last_mut() {
+                        p.wrote |= f.carry;
+                    } else {
+                        *root_wrote |= f.carry;
+                    }
+                    None
+                }
+            }
+            Kind::Finally => {
+                let w = f.carry || f.wrote;
+                if let Some(p) = stack.last_mut() {
+                    p.wrote |= w;
+                } else {
+                    *root_wrote |= w;
+                }
+                None
+            }
+            Kind::Try => {
+                if next.starts_with("catch") || next.starts_with("finally") {
+                    Some(f.wrote)
+                } else if let Some(p) = stack.last_mut() {
+                    p.wrote |= f.wrote;
+                    None
+                } else {
+                    *root_wrote |= f.wrote;
+                    None
+                }
+            }
+            Kind::Neutral => {
+                if let Some(p) = stack.last_mut() {
+                    p.wrote |= f.wrote;
+                } else {
+                    *root_wrote |= f.wrote;
+                }
+                None
+            }
+        }
+    }
+    for line in &proc.java_logic_lines {
+        let st = crate::generate::test::code_skeleton(line);
+        let st = st.trim();
+        if st.is_empty() {
+            continue;
+        }
+        let mut rest = st;
+        let mut carry_next: Option<bool> = None;
+        // Leading closes with keyword transitions (`} catch {`, `} else {`).
+        while rest.starts_with('}') {
+            let after = rest[1..].trim_start();
+            let kw = after.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+            if let Some(c) = pop_frame(&mut stack, &mut root_wrote, kw) {
+                carry_next = Some(c);
+            }
+            rest = after;
+            // `} while (c);` ends a do-while — no new block opens.
+            if rest.starts_with("while") && !rest.contains('{') {
+                break;
+            }
+        }
+        // Classify this line's opens by leading keyword.
+        let kind = OPEN_KINDS
+            .iter()
+            .find(|(k, _)| {
+                rest.starts_with(k) && rest[k.len()..].starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            })
+            .map(|(_, k)| *k)
+            .unwrap_or(Kind::Neutral);
+        let opens = rest.matches('{').count();
+        let closes = rest.matches('}').count();
+        // Attribute a `.set(` write to the innermost frame open at its
+        // position: opens on this line precede the call in generated code
+        // (`if (c) { x.set(..) }`), so push opens first. The first pushed
+        // frame inherits any deferred try-body carry.
+        for i in 0..opens {
+            let carry = if i == 0 { carry_next.take().unwrap_or(false) } else { false };
+            stack.push(Frame { kind, wrote: false, carry });
+        }
+        // A `catch`/`finally` header split from its `{` across lines would
+        // drop the deferred carry — generated code keeps them on one line,
+        // so carry_next is only consumed by the opens push above.
+        if set_re.is_match(rest) {
+            if let Some(top) = stack.last_mut() {
+                top.wrote = true;
+            } else {
+                root_wrote = true;
+            }
+        }
+        if EXIT_RE.is_match(rest) {
+            let covered = root_wrote || stack.iter().any(|f| f.wrote);
+            if !covered {
+                uncovered_exit = true;
+            }
+        }
+        // Trailing closes on the same line.
+        for _ in 0..closes {
+            pop_frame(&mut stack, &mut root_wrote, "");
+        }
+    }
+    if uncovered_exit {
+        return false;
+    }
+    // Drain any frames left open by the line stream (the writer appends the
+    // method's closing braces) — normal completion merges them to root.
+    while stack.last().is_some() {
+        pop_frame(&mut stack, &mut root_wrote, "");
+    }
+    root_wrote
+}
+
+/// Issue #167 r2: inter-procedural OUT write-back proof. A proc's OUT param
+/// is also "written" when the body forwards the `AtomicReference` carrier
+/// as an argument occupying an OUT position of another procedure
+/// (`this.m(...)` or `<svc>Service.m(...)`) AND that callee guarantees
+/// write-back for the corresponding param — the PL/pgSQL
+/// `p_o_succeed := '-1'` + sub-proc OUT forwarding pattern
+/// (`prc_pre_deal_shjycf` → `prc_pre_gh_to_link_control(p_i_date,
+/// p_o_succeed)`). Recursion is depth-limited and cycle-guarded; an
+/// unresolvable callee simply does not count as a write.
+pub(crate) fn out_param_writeback_guaranteed_deep(
+    proc: &ProcedureInfo,
+    java_name: &str,
+    all_packages: &[PackageInfo],
+) -> bool {
+    out_param_writeback_guaranteed_inner(proc, java_name, all_packages, 0, &mut HashSet::new())
+}
+
+fn out_param_writeback_guaranteed_inner(
+    proc: &ProcedureInfo,
+    java_name: &str,
+    all_packages: &[PackageInfo],
+    depth: usize,
+    visited: &mut HashSet<String>,
+) -> bool {
+    if out_param_writeback_guaranteed(proc, java_name) {
+        return true;
+    }
+    if depth >= 4 || java_name.is_empty() {
+        return false;
+    }
+    let key = format!("{}:{}:{}", proc.package.to_lowercase(), proc.proc_name.to_lowercase(), java_name.to_lowercase());
+    if !visited.insert(key) {
+        return false;
+    }
+    static CALL_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(").unwrap());
+    let forwarded_forms = [format!("__st.{}", java_name), java_name.to_string()];
     for line in &proc.java_logic_lines {
         let t = line.trim();
-        // Comment lines carry no executable structure — a `// x.set(..)`
-        // dump must not count as a write-back, and braces inside comments
-        // must not perturb the depth track.
         if t.starts_with("//") {
             continue;
         }
-        if let Some(m) = set_re.find(t) {
-            // Effective depth at the match position: same-line braces before
-            // `.set(` (e.g. `if (c) { x.set(..) }`) still count as nested.
-            let prefix = &t[..m.start()];
-            let line_depth = depth + prefix.matches('{').count() as i32 - prefix.matches('}').count() as i32;
-            if line_depth <= 0 && !exit_re.is_match(prefix) {
-                return true;
+        for caps in CALL_RE.captures_iter(t) {
+            let recv = caps.get(1).unwrap().as_str();
+            let method = caps.get(2).unwrap().as_str();
+            if !(recv == "this" || recv.ends_with("Service")) {
+                continue;
             }
-        }
-        if exit_re.is_match(t) {
-            // A return/throw anywhere before a top-level write means some
-            // path can exit without producing the OUT value.
-            return false;
-        }
-        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
-        if depth < 0 {
-            depth = 0;
+            // Balanced-paren argument text following the `(` matched above.
+            let bytes = t.as_bytes();
+            let mut i = caps.get(0).unwrap().end();
+            let mut depth_paren = 1i32;
+            let args_start = i;
+            while i < bytes.len() && depth_paren > 0 {
+                match bytes[i] {
+                    b'(' => depth_paren += 1,
+                    b')' => depth_paren -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            if depth_paren != 0 {
+                continue;
+            }
+            let args_text = &t[args_start..i - 1];
+            let mut args: Vec<&str> = Vec::new();
+            let mut d = 0i32;
+            let mut last = 0usize;
+            for (bi, b) in args_text.bytes().enumerate() {
+                match b {
+                    b'(' | b'[' | b'{' => d += 1,
+                    b')' | b']' | b'}' => d -= 1,
+                    b',' if d == 0 => {
+                        args.push(args_text[last..bi].trim());
+                        last = bi + 1;
+                    }
+                    _ => {}
+                }
+            }
+            let tail = args_text[last..].trim();
+            if !tail.is_empty() {
+                args.push(tail);
+            }
+            // Resolve the callee package: `this` → own package; `<x>Service`
+            // → the package whose generated service var matches.
+            let callee_pkg: Option<&PackageInfo> = if recv == "this" {
+                all_packages.iter().find(|p| p.package_name.eq_ignore_ascii_case(&proc.package))
+            } else {
+                all_packages.iter().find(|p| {
+                    let expected = format!("{}Service", lowercase_first(&package_to_classname(&p.package_name)));
+                    expected.eq_ignore_ascii_case(recv)
+                })
+            };
+            let Some(callee_pkg) = callee_pkg else { continue };
+            let mut candidates: Vec<&ProcedureInfo> = callee_pkg
+                .procedures
+                .iter()
+                .filter(|p| java_method_name(&p.proc_name).eq_ignore_ascii_case(method))
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            // Arity disambiguation, mirroring the call-site convention:
+            // prefer the candidate whose emitted (non-dropped) param count
+            // matches the arg count, else the smallest fit.
+            candidates.sort_by_key(|p| p.parameters.iter().filter(|pp| !pp.dropped_from_signature()).count());
+            let callee = candidates
+                .iter()
+                .find(|p| p.parameters.iter().filter(|pp| !pp.dropped_from_signature()).count() == args.len())
+                .or_else(|| candidates.first())
+                .copied();
+            let Some(callee) = callee else { continue };
+            let emitted: Vec<&Parameter> = callee.parameters.iter().filter(|pp| !pp.dropped_from_signature()).collect();
+            for (j, arg) in args.iter().enumerate() {
+                if !forwarded_forms.iter().any(|f| arg.trim() == f) {
+                    continue;
+                }
+                let Some(param) = emitted.get(j) else { continue };
+                if !param.is_out() {
+                    continue;
+                }
+                let callee_java = snake_to_camel(&param.name);
+                if out_param_writeback_guaranteed_inner(callee, &callee_java, all_packages, depth + 1, visited) {
+                    return true;
+                }
+            }
         }
     }
     false

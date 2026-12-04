@@ -4256,6 +4256,46 @@ fn collection_expr_method(method: &str, obj: &str, jargs: &[String], proc: &Proc
 fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &ProcedureInfo) -> String {
     {
         let name_parts: Vec<&str> = name.split('.').collect();
+        // GaussDB `map_object` map ADT builtins (issue #167): the type's
+        // package functions have no Java callee — lower them onto the
+        // `Map<String, Object>` representation directly instead of emitting
+        // a `fluxgaussUnresolvedFn` throw.
+        //   map_object.map_object()      → new HashMap
+        //   map_object.map_value(m,'k')  → ((Map) m).get("k")
+        //   map_object.count(m)          → ((Map) m).size()
+        if name_parts.len() >= 2 && name_parts[name_parts.len() - 2].eq_ignore_ascii_case("map_object") {
+            let func = name_parts.last().unwrap_or(&"").to_ascii_uppercase();
+            let margs: Vec<String> = args.iter().map(|a| expr_to_java(a, proc)).collect();
+            let lowered = match func.as_str() {
+                "MAP_OBJECT" if margs.is_empty() => Some("new java.util.HashMap<String, Object>()".to_string()),
+                // OUT/INOUT map params render `<ref>.get()`; hand the helper
+                // the AtomicReference itself so a null referent reads as
+                // null/0 instead of NPE (#177). The `.get(` suffix is kept
+                // verbatim so downstream type-coercion patterns
+                // (`BigDecimal.valueOf(((Number) …).longValue())` etc.)
+                // still recognize the expression shape.
+                "MAP_VALUE" if margs.len() >= 2 => {
+                    let recv = margs[0]
+                        .trim()
+                        .strip_suffix(".get()")
+                        .map(|s| s.trim_end().to_string())
+                        .unwrap_or_else(|| margs[0].clone());
+                    Some(format!("(_adMap({}) == null ? null : _adMap({}).get({}))", recv, recv, margs[1]))
+                }
+                "COUNT" if !margs.is_empty() => {
+                    let recv = margs[0]
+                        .trim()
+                        .strip_suffix(".get()")
+                        .map(|s| s.trim_end().to_string())
+                        .unwrap_or_else(|| margs[0].clone());
+                    Some(format!("_adCount({})", recv))
+                }
+                _ => None,
+            };
+            if let Some(out) = lowered {
+                return out;
+            }
+        }
         if name_parts.len() == 1 && args.len() == 1 {
             let snake_name = name_parts[0];
             // Issue #124: resolve through local vars, params, package vars and
@@ -4450,9 +4490,16 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             let a = jargs.first().map(|s| s.as_str()).unwrap_or("\"\"");
             if a.trim() == "null" { "null".into() } else { format!("{}.trim()", a) }
         }
-        "LENGTH" => {
+        "LENGTH" | "LENGTHB" => {
             let a = jargs.first().map(|s| s.as_str()).unwrap_or("\"\"");
-            if a.trim() == "null" { "null".into() } else { format!("{}.length()", a) }
+            if a.trim() == "null" {
+                "null".into()
+            } else if upper == "LENGTHB" {
+                // Oracle/openGauss `lengthb` = octet length, not char count.
+                format!("String.valueOf({}).getBytes(java.nio.charset.StandardCharsets.UTF_8).length", a)
+            } else {
+                format!("{}.length()", a)
+            }
         }
         "INTERVALTONUM" | "INTERVAL_TO_NUM" => {
             jargs.first().cloned().unwrap_or_else(|| "0L".to_string())
@@ -4596,7 +4643,11 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 let len = &jargs[2];
                 let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {}))", s, s, start_cast, s, start_cast, len_cast)
+                // Oracle/openGauss: substr(s, start, len<=0) is NULL (verified
+                // on the target instance via `is null`), not "". Emit the
+                // null branch explicitly — clamping to "" would change
+                // downstream `is null` / `=` three-valued logic.
+                format!("(({}) <= 0 ? null : {}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {})))", len_cast, s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
@@ -4604,6 +4655,20 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast)
             } else {
                 "null".into()
+            }
+        }
+        // `substrb` is a real target-DB function with BYTE semantics — slice
+        // UTF-8 bytes via the `_substrb` helper (len<=0 → NULL, same rule).
+        "SUBSTRB" if jargs.len() >= 2 => {
+            let s = &jargs[0];
+            let start = &jargs[1];
+            let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
+            if jargs.len() >= 3 {
+                let len = &jargs[2];
+                let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
+                format!("_substrb({}, {}, {})", s, start_cast, len_cast)
+            } else {
+                format!("_substrb({}, {}, null)", s, start_cast)
             }
         }
         "SPLIT_PART" if jargs.len() >= 3 => format!("((String[]){}.split({}))[{} - 1]", jargs[0], jargs[1], jargs[2]),
@@ -5307,7 +5372,9 @@ fn special_function_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: 
                 let start_cast =
                     if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {}))", s, s, start_cast, s, start_cast, len_cast)
+                // Oracle/openGauss: substr(s, start, len<=0) is NULL (verified
+                // on the target instance via `is null`), not "".
+                format!("(({}) <= 0 ? null : {}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {})))", len_cast, s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
@@ -5905,7 +5972,10 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
     match ast {
         Expr::FunctionCall { name, .. } => {
             let f = name.last().map(|s| s.to_lowercase()).unwrap_or_default();
-            if matches!(f.as_str(), "length" | "instr" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length") {
+            if matches!(
+                f.as_str(),
+                "length" | "lengthb" | "instr" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length"
+            ) {
                 return "Integer".to_string();
             }
             if matches!(
@@ -5946,6 +6016,7 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
                     | "ltrim"
                     | "chr"
                     | "substr"
+                    | "substrb"
                     | "substring"
                     | "to_char"
                     | "to_clob"
@@ -6799,6 +6870,7 @@ mod tests {
                 package: "issue_79_unqualified_fn_callee".into(),
                 params: vec![],
                 return_type: None,
+                is_function: true,
                 param_sig_types: Vec::new(),
             }],
         );
@@ -6912,6 +6984,7 @@ mod tests {
                 default_value: None,
             }],
             return_type: None,
+            is_function: true,
             param_sig_types: Vec::new(),
         };
         proc.all_proc_params.insert(
@@ -6976,6 +7049,7 @@ mod tests {
                 package: "pkg_common_tool".into(),
                 params: vec![],
                 return_type: None,
+                is_function: true,
                 param_sig_types: Vec::new(),
             }],
         );
@@ -7335,6 +7409,7 @@ mod tests {
                 default_value: None,
             }],
             return_type: Some("Long".into()),
+            is_function: true,
             param_sig_types: Vec::new(),
         };
         proc.all_proc_params.insert(
@@ -7369,6 +7444,7 @@ mod tests {
                 default_value: None,
             }],
             return_type: None,
+            is_function: true,
             param_sig_types: Vec::new(),
         };
         proc.all_proc_params.insert(
@@ -7850,6 +7926,7 @@ mod tests {
                     param("p_c", "String", Some("''")),
                 ],
                 return_type: Some("String".into()),
+                is_function: true,
                 param_sig_types: Vec::new(),
             }],
         );
@@ -8046,6 +8123,7 @@ mod tests {
                 package: "other_schema".into(),
                 params: vec![param("p_a", "long", None), param("p_b", "long", None)],
                 return_type: None,
+                is_function: true,
                 param_sig_types: vec![],
             }],
         );

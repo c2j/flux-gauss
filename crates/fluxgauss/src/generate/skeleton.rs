@@ -175,6 +175,10 @@ fn write_pom_xml(
     w.line("<configuration>");
     w.push_indent();
     w.line("<argLine>-Dnet.bytebuddy.experimental=true</argLine>");
+    // JUnit @Timeout defaults to SAME_THREAD, which cannot interrupt an
+    // infinite loop in generated code — cap the whole forked JVM instead so
+    // a hang fails the build instead of occupying CI forever (#176).
+    w.line("<forkedProcessTimeoutInSeconds>600</forkedProcessTimeoutInSeconds>");
     w.line("<excludes>");
     w.push_indent();
     w.line("<exclude>**/itest/**</exclude>");
@@ -211,6 +215,7 @@ fn write_pom_xml(
     w.pop_indent();
     w.line("</includes>");
     w.line("<excludes combine.self=\"override\" />");
+    w.line("<forkedProcessTimeoutInSeconds>600</forkedProcessTimeoutInSeconds>");
     w.pop_indent();
     w.line("</configuration>");
     w.pop_indent();

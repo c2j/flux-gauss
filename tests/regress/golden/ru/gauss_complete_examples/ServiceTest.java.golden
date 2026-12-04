@@ -296,7 +296,6 @@ class GaussCompleteExamplesServiceTest {
         service.procGetEmployeeCursor(pDeptId, pMinSalary, pResult);
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procProcessDynamicQuery_success() {
@@ -724,7 +723,6 @@ class GaussCompleteExamplesServiceTest {
         service.procGetRawCursor(pDeptId, pCursor);
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procEnhanceCursor_success() {
@@ -777,12 +775,11 @@ class GaussCompleteExamplesServiceTest {
         verify(gaussCompleteExamplesMapper, atLeast(1)).updateProcEnhanceCursor(any(), any());
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procConsumeCursor_success() {
         java.util.List<java.util.Map<String, Object>> pCursor = new java.util.ArrayList<>();
-        AtomicReference<Object> pMap = new AtomicReference<>(null);
+        AtomicReference<Object> pMap = new AtomicReference<>(new java.util.HashMap<>());
         AtomicReference<String> pSummary = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("departmentId", 1); _rowTmpl.put("department_id", 1); _rowTmpl.put("salary", java.math.BigDecimal.TEN); _rowTmpl.put("yearBonusTotal", java.math.BigDecimal.TEN); _rowTmpl.put("year_bonus_total", java.math.BigDecimal.TEN); _rowTmpl.put("v_rec_id", 1); _rowTmpl.put("v_rec_name", "1"); _rowTmpl.put("v_rec_value", 1); _rowTmpl.put("v_rec_status", "1"); _rowTmpl.put("v_rec_time", java.sql.Timestamp.valueOf("2024-01-01 00:00:00")); _rowTmpl.put("id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("name", "test"); _rowTmpl.put("createTime", java.sql.Timestamp.valueOf("2024-01-01 00:00:00")); _rowTmpl.put("create_time", "2024-01-01 00:00:00");
         when(gaussCompleteExamplesMapper.insertBatchLog(any())).thenReturn(1);

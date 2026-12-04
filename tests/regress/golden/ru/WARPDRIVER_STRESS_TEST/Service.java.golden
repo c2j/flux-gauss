@@ -449,6 +449,7 @@ public class WarpdriverStressTestService {
                 }
                 __st.pInvalidCnt.set(__st.vInvalid);
                 // COMMIT → tx segment
+                break mainLoop;
             }
         });
         if (__st.txDone) { return; }
