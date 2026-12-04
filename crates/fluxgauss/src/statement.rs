@@ -2623,6 +2623,27 @@ fn process_procedure_call(
     let method = java_method_name(func);
     let raw_args: Vec<String> = call.arguments.iter().map(|a| crate::expr::expr_to_java(a, proc)).collect();
 
+    // GaussDB `map_object.ad_item(m, 'k', v)` (issue #167): map-ADT insert —
+    // lower to `Map.put` on the `Map<String, Object>` representation instead
+    // of a commented-out `// CALL` (the defining package is not in sources).
+    if name_parts.len() >= 2
+        && name_parts[name_parts.len() - 2].eq_ignore_ascii_case("map_object")
+        && func.eq_ignore_ascii_case("ad_item")
+        && raw_args.len() >= 3
+    {
+        // The key must be String for `Map<String, Object>.put` — arg exprs
+        // like `row.getOrDefault(...)` render Object. `_strOrNull` keeps
+        // SQL NULL → Java null (its marker also triggers helper emission).
+        push_logic_line(
+            proc,
+            format!(
+                "((java.util.Map<String, Object>) {}).put(_strOrNull({}), {});",
+                raw_args[0], raw_args[1], raw_args[2]
+            ),
+        );
+        return;
+    }
+
     // Issue #124: PL/SQL collection pseudo-method procedure calls on a
     // collection-typed variable — coll.DELETE/EXTEND/TRIM/LIMIT/EXISTS/...
     if name_parts.len() == 2 {

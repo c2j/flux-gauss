@@ -4256,6 +4256,28 @@ fn collection_expr_method(method: &str, obj: &str, jargs: &[String], proc: &Proc
 fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &ProcedureInfo) -> String {
     {
         let name_parts: Vec<&str> = name.split('.').collect();
+        // GaussDB `map_object` map ADT builtins (issue #167): the type's
+        // package functions have no Java callee — lower them onto the
+        // `Map<String, Object>` representation directly instead of emitting
+        // a `fluxgaussUnresolvedFn` throw.
+        //   map_object.map_object()      → new HashMap
+        //   map_object.map_value(m,'k')  → ((Map) m).get("k")
+        //   map_object.count(m)          → ((Map) m).size()
+        if name_parts.len() >= 2 && name_parts[name_parts.len() - 2].eq_ignore_ascii_case("map_object") {
+            let func = name_parts.last().unwrap_or(&"").to_ascii_uppercase();
+            let margs: Vec<String> = args.iter().map(|a| expr_to_java(a, proc)).collect();
+            let lowered = match func.as_str() {
+                "MAP_OBJECT" if margs.is_empty() => Some("new java.util.HashMap<String, Object>()".to_string()),
+                "MAP_VALUE" if margs.len() >= 2 => {
+                    Some(format!("((java.util.Map<String, Object>) {}).get({})", margs[0], margs[1]))
+                }
+                "COUNT" if !margs.is_empty() => Some(format!("((java.util.Map<String, Object>) {}).size()", margs[0])),
+                _ => None,
+            };
+            if let Some(out) = lowered {
+                return out;
+            }
+        }
         if name_parts.len() == 1 && args.len() == 1 {
             let snake_name = name_parts[0];
             // Issue #124: resolve through local vars, params, package vars and
@@ -4430,6 +4452,12 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             jargs.get(1).map(|s| s.as_str()).unwrap_or("null")
         ),
         "XMLCONCAT" if !jargs.is_empty() => format!("_xmlConcat({})", jargs.join(", ")),
+        // Oracle GETCLOBVAL(clob) → CLOB contents as VARCHAR2; Java CLOB columns
+        // map to String, so the identity-with-null-preservation suffices.
+        "GETCLOBVAL" => format!(
+            "_strOrNull({})",
+            jargs.first().map(|s| s.as_str()).unwrap_or("null")
+        ),
         // #112: `quote_literal(x)` must not degrade to a TOBEFIX null placeholder
         // (callers concat it into SQL strings — a null NPEs at runtime).
         "QUOTE_LITERAL" => format!(
@@ -4450,9 +4478,16 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             let a = jargs.first().map(|s| s.as_str()).unwrap_or("\"\"");
             if a.trim() == "null" { "null".into() } else { format!("{}.trim()", a) }
         }
-        "LENGTH" => {
+        "LENGTH" | "LENGTHB" => {
             let a = jargs.first().map(|s| s.as_str()).unwrap_or("\"\"");
-            if a.trim() == "null" { "null".into() } else { format!("{}.length()", a) }
+            if a.trim() == "null" {
+                "null".into()
+            } else if upper == "LENGTHB" {
+                // Oracle/openGauss `lengthb` = octet length, not char count.
+                format!("String.valueOf({}).getBytes(java.nio.charset.StandardCharsets.UTF_8).length", a)
+            } else {
+                format!("{}.length()", a)
+            }
         }
         "INTERVALTONUM" | "INTERVAL_TO_NUM" => {
             jargs.first().cloned().unwrap_or_else(|| "0L".to_string())
@@ -4577,7 +4612,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 format!("{}.replace({}, {})", recv, w1, w2)
             }
         }
-        "SUBSTRING" | "SUBSTR" => {
+        "SUBSTRING" | "SUBSTR" | "SUBSTRB" => {
             let wrap_s = |s: &str| -> String {
                 if s.starts_with('"') || s.starts_with('\'') {
                     s.to_string()
@@ -4596,7 +4631,10 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 let len = &jargs[2];
                 let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {}))", s, s, start_cast, s, start_cast, len_cast)
+                // Clamp the length term: `instr()`-derived lengths can go
+                // negative (substring end < start → StringIndexOutOfBounds);
+                // Oracle treats length <= 0 as empty — `max(0, len)` matches.
+                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + Math.max(0, {})))", s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
@@ -4935,14 +4973,14 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 format!("new java.math.BigDecimal({})", arg)
             }
         },
-        "INSTR" if jargs.len() >= 3 => {
+        "INSTR" | "INSTRB" if jargs.len() >= 3 => {
             let s = if jargs[0].starts_with('"') || jargs[0].starts_with('\'') { jargs[0].clone() } else { format!("String.valueOf({})", jargs[0]) };
             let sub = if jargs[1].starts_with('"') || jargs[1].starts_with('\'') { jargs[1].clone() } else { format!("String.valueOf({})", jargs[1]) };
             let start = &jargs[2];
             let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
             format!("{}.indexOf({}, Math.max(0, {} - 1)) + 1", s, sub, start_cast)
         }
-        "INSTR" if jargs.len() >= 2 => {
+        "INSTR" | "INSTRB" if jargs.len() >= 2 => {
             let s = if jargs[0].starts_with('"') || jargs[0].starts_with('\'') { jargs[0].clone() } else { format!("String.valueOf({})", jargs[0]) };
             let sub = if jargs[1].starts_with('"') || jargs[1].starts_with('\'') { jargs[1].clone() } else { format!("String.valueOf({})", jargs[1]) };
             format!("{}.indexOf({}) + 1", s, sub)
@@ -5307,7 +5345,10 @@ fn special_function_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: 
                 let start_cast =
                     if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {}))", s, s, start_cast, s, start_cast, len_cast)
+                // Clamp the length term: `instr()`-derived lengths can go
+                // negative (substring end < start → StringIndexOutOfBounds);
+                // Oracle treats length <= 0 as empty — `max(0, len)` matches.
+                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + Math.max(0, {})))", s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
@@ -5905,7 +5946,10 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
     match ast {
         Expr::FunctionCall { name, .. } => {
             let f = name.last().map(|s| s.to_lowercase()).unwrap_or_default();
-            if matches!(f.as_str(), "length" | "instr" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length") {
+            if matches!(
+                f.as_str(),
+                "length" | "lengthb" | "instr" | "instrb" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length"
+            ) {
                 return "Integer".to_string();
             }
             if matches!(
@@ -5946,6 +5990,7 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
                     | "ltrim"
                     | "chr"
                     | "substr"
+                    | "substrb"
                     | "substring"
                     | "to_char"
                     | "to_clob"
@@ -6799,6 +6844,7 @@ mod tests {
                 package: "issue_79_unqualified_fn_callee".into(),
                 params: vec![],
                 return_type: None,
+                is_function: true,
                 param_sig_types: Vec::new(),
             }],
         );
@@ -6912,6 +6958,7 @@ mod tests {
                 default_value: None,
             }],
             return_type: None,
+            is_function: true,
             param_sig_types: Vec::new(),
         };
         proc.all_proc_params.insert(
@@ -6976,6 +7023,7 @@ mod tests {
                 package: "pkg_common_tool".into(),
                 params: vec![],
                 return_type: None,
+                is_function: true,
                 param_sig_types: Vec::new(),
             }],
         );
@@ -7335,6 +7383,7 @@ mod tests {
                 default_value: None,
             }],
             return_type: Some("Long".into()),
+            is_function: true,
             param_sig_types: Vec::new(),
         };
         proc.all_proc_params.insert(
@@ -7369,6 +7418,7 @@ mod tests {
                 default_value: None,
             }],
             return_type: None,
+            is_function: true,
             param_sig_types: Vec::new(),
         };
         proc.all_proc_params.insert(
@@ -7850,6 +7900,7 @@ mod tests {
                     param("p_c", "String", Some("''")),
                 ],
                 return_type: Some("String".into()),
+                is_function: true,
                 param_sig_types: Vec::new(),
             }],
         );
@@ -8046,6 +8097,7 @@ mod tests {
                 package: "other_schema".into(),
                 params: vec![param("p_a", "long", None), param("p_b", "long", None)],
                 return_type: None,
+                is_function: true,
                 param_sig_types: vec![],
             }],
         );

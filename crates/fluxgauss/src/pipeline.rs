@@ -903,6 +903,7 @@ fn phase2_analyze(
                 package: svc_pkg,
                 params: proc_in_summary.parameters.clone(),
                 return_type: proc_in_summary.return_type.clone(),
+                is_function: proc_in_summary.is_function,
                 param_sig_types,
             });
         }

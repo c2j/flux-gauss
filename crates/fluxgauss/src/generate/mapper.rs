@@ -960,6 +960,7 @@ fn build_mapper_statement(
 
     sql = convert_params_to_mybatis(&sql, &proc.parameters, &proc.local_vars, package_vars);
     sql = normalize_placeholder_param_case(&sql, proc, dml, package_vars);
+    sql = rewrite_map_object_value(&sql);
 
     // Dynamic SQL stubs have #{param} in comments that MyBatis still tries to bind.
     // Strip all #{...} from DYNAMIC SQL comment stubs so MyBatis ignores them.
@@ -1120,6 +1121,7 @@ fn build_mapper_statement(
             base_clean = fix_select_into_aliases(&base_clean, &proc.local_vars, package_vars);
         }
         base_clean = convert_params_to_mybatis(&base_clean, &proc.parameters, &proc.local_vars, package_vars);
+        base_clean = rewrite_map_object_value(&base_clean);
         if base_clean.contains("/* DYNAMIC SQL:") {
             base_clean = cached_regex(r"#\{[^}]+\}").replace_all(&base_clean, "'?'").to_string();
         }
@@ -1833,6 +1835,22 @@ fn cleanup_as_param_aliases(sql: &str) -> String {
     let cleaned = re.replace_all(sql, "").to_string();
     let ws = CLEAN_SQL_WS_RE.get_or_init(|| cached_regex(r"\s+"));
     ws.replace_all(&cleaned, " ").to_string()
+}
+
+/// Issue #167: `map_object.map_value(#{pMap}, 'KEY')` has no openGauss
+/// counterpart — Python `_rewrite_pkg_sql_funcs` lowers it to the MyBatis
+/// OGNL index `#{pMap['KEY'], jdbcType=VARCHAR}` so the whole Map param is
+/// bound and the key extracted in the expression. Apply after placeholder
+/// binding, when the map arg is already a `#{name}` placeholder.
+fn rewrite_map_object_value(sql: &str) -> String {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)map_object\s*\.\s*map_value\s*\(\s*#\{(\w+)[^}]*\}\s*,\s*'((?:[^']|'')*)'\s*\)")
+            .unwrap()
+    });
+    RE.replace_all(sql, |caps: &regex::Captures| {
+        format!("#{{{}['{}'], jdbcType=VARCHAR}}", &caps[1], caps[2].replace("''", "'"))
+    })
+    .to_string()
 }
 
 fn replace_cross_package_functions(sql: &str) -> String {

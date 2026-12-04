@@ -163,7 +163,7 @@ class WarpdriverStressTestServiceTest {
         assertNotNull(result, "function/cursor return must be produced");
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
+    @org.junit.jupiter.api.Disabled("procedure reaches unresolved PL/pgSQL function stub (fluxgaussUnresolvedFn throws) — unit test blocked until callee resolved (#153)")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_spMainOrchestrator_success() {
@@ -418,7 +418,6 @@ class WarpdriverStressTestServiceTest {
         org.junit.jupiter.api.Assumptions.assumeTrue(pContent.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pContent");
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_spGotoDeepEscape_success() {
@@ -482,7 +481,6 @@ class WarpdriverStressTestServiceTest {
         org.junit.jupiter.api.Assumptions.assumeTrue(pInvalidCnt.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pInvalidCnt");
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_spGotoStateMachine_success() {

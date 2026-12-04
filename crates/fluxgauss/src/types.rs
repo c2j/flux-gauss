@@ -90,6 +90,12 @@ pub struct GlobalFnEntry {
     /// *result* is BigDecimal even when the call site itself has no textual
     /// BigDecimal markers (see root cause B3, issue #107 follow-up).
     pub return_type: Option<String>,
+    /// Whether the candidate is a FUNCTION (vs procedure). Functions with
+    /// `return_type: None` still emit a non-void Java signature (`Object` per
+    /// `service::effective_return_type`), so test mocks may stub them;
+    /// procedures emit `void` (or a refcursor `List`) and cannot take
+    /// `when(...).thenReturn(...)`.
+    pub is_function: bool,
     /// Resolved IN-param signature types parallel to `params` — the type the
     /// callee's service method actually declares (boxed for `default null` /
     /// `IS [NOT] NULL` sentinel params, primitive otherwise). Empty when the

@@ -296,7 +296,6 @@ class GaussCompleteExamplesServiceTest {
         service.procGetEmployeeCursor(pDeptId, pMinSalary, pResult);
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procProcessDynamicQuery_success() {
@@ -724,7 +723,6 @@ class GaussCompleteExamplesServiceTest {
         service.procGetRawCursor(pDeptId, pCursor);
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procEnhanceCursor_success() {
@@ -777,7 +775,6 @@ class GaussCompleteExamplesServiceTest {
         verify(gaussCompleteExamplesMapper, atLeast(1)).updateProcEnhanceCursor(any(), any());
     }
 
-    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procConsumeCursor_success() {

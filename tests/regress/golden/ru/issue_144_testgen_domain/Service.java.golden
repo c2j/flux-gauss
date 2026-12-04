@@ -32,7 +32,7 @@ public class Issue144TestgenDomainService {
         } else {
             vDay = "00000000";
         }
-        vCnt = _toLong(new java.math.BigDecimal(String.valueOf(pStartDate).substring(Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1) + (2)))));
+        vCnt = _toLong(new java.math.BigDecimal(String.valueOf(pStartDate).substring(Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pStartDate).length(), Math.max(0, (5) - 1) + Math.max(0, (2))))));
         return String.valueOf(String.valueOf(new java.text.DecimalFormat("#000000000").format(vCnt)).concat(String.valueOf("|"))).concat(String.valueOf(vDay.replace(":x", vDay)));
     }
 
