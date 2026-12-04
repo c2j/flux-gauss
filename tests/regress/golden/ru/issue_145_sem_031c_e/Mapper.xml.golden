@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Sem031cEMapper">
+
+    <!-- Source: {FIXTURES_ROOT}/issue_145_sem_031c_e.sql:17-30 — pkg_sem031c_e.prc_sem031c_e_root.insertSem031cELog -->
+    <insert id="insertSem031cELog" parameterType="string">
+        INSERT INTO sem031c_e_log (id, biz_date, remark) VALUES (1, #{pIDate, jdbcType=VARCHAR, javaType=String}, 'e')
+    </insert>
+
+</mapper>

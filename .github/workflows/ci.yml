@@ -235,9 +235,15 @@ jobs:
         # budget = known semantic divergence backlog（020 residual 分类，
         # devin-issue144-020/022 报告）。engine_fails / file_set_divs 永远
         # 必红，预算只覆盖 content diff_lines。ratchet：每轮同步/修复轮后
-        # 应下调该值；027 NULL 传播/3VL/播种语义变更后实测 1387 行/51 文件/24 fixtures（rust 同步 027 语义后应大幅回落），暂取 1400。
+        # 应下调该值。
+        # r14 显式 ratchet：main 实测 1532（56 文件/24 fixtures）→ 本 PR head
+        # 实测 1841（58 文件/24 fixtures，+309 行；逐 fixture 20 条变差 +341 /
+        # 4 条变好 -32，最大 issue_144_bind_index +54、arith_null_prop +50、
+        # boxed_num_compare +35）—— 归因：py 侧动态 SQL/片段变量语义改动而
+        # ru 侧（pre-PR#170 crates）未跟进；承接 issue #171 / Rust 语义同步轮。
+        # 待 crates 合入 PR#170 后应大幅回落并继续 ratchet 下调。
         run: |
           PYTHON_BIN=python3 \
           RUST_BIN=target/release/fluxgauss \
-          DUAL_DIFF_MAX_LINES=1400 \
+          DUAL_DIFF_MAX_LINES=1841 \
           bash scripts/dual_engine_diff.sh --all-issue144

@@ -677,6 +677,11 @@ EMPTY_BRANCH_STATS: list = []       # [(proc, file, detail)] THEN/ELSE 体丢失
 DYNAMIC_SQL_NO_CHANNEL: list = []   # [(proc, file, detail)] EXECUTE IMMEDIATE 无法执行
 DYNAMIC_SQL_OUT_USING: list = []    # [(proc, file, detail)] USING 含 OUT 参数的 stub
 DYNAMIC_SQL_CALL_OUT: list = []     # [(proc, file, detail)] #171 r9/C-1 忠实 CallableStatement OUT 通道
+# r14③：发射 SQL 静态可判定的语法错误面 —— 展开即不可解析（引号不平衡 /
+# PL 命名占位符 `: name` 漏进产物）与 `'#{x}'` 引号内绑定（MyBatis 注册
+# ParameterMapping 但驱动只见引号外 ? → 绑定阶段 SQLException，非恒不匹配）。
+DYNAMIC_SQL_UNPARSABLE: list = []   # [(proc, method_id, marks, src)]
+QUOTED_HASH_BINDINGS: list = []     # [(proc, method_id, count, src)]
 EXECUTE_IMMEDIATE_STATS: dict = {"total": 0}  # AST ExecuteImmediate 节点数（活语句口径）
 
 
@@ -1069,6 +1074,8 @@ def _greenlight_account(test_methods: list, kind: str) -> None:
         "assumption_gates": 0, "gated_items": []})
     for m in test_methods:
         stats["assumption_gates"] += len(re.findall(r'Assumptions\.assumeTrue\s*\(', m))
+        if re.search(r'void\s+test_\w+_errorBranch\s*\(', m):
+            stats["error_branch_probes"] = stats.get("error_branch_probes", 0) + 1
         # mock 侧用全限定 @org.junit.jupiter.api.Disabled(...)，itest 侧用
         # import 后的 @Disabled(...)——两种形态都要识别为 unverified。
         if re.search(r'@(?:[\w.]+\.)?Disabled\s*\(', m):
@@ -13604,8 +13611,13 @@ def _append_value_func_fragment(parts: list, func_sql: str, proc: ProcedureInfo)
         if last.endswith("'"):
             # 保留引号前的空白（`= '` → `= `），避免 `=nvl(` 粘连
             parts[-1] = last[:-1]
+            # r14：仅当真正剥掉了开引号才进入 bridge 态 —— 下一字面量的
+            # 前引号是被剥开引号的孤儿闭引号，必须无条件剥掉；未剥引号时
+            # 置 merge 态即可（parts[-1] 不以 ' 收尾则不剥）。
+            proc._inline_unquote_next = "bridge"
     parts.append(func_sql)
-    proc._inline_unquote_next = True
+    if getattr(proc, '_inline_unquote_next', False) != "bridge":
+        proc._inline_unquote_next = "merge"
 
 
 def _record_fidelity_stub(func_name: str, proc: ProcedureInfo, context: str = ""):
@@ -13652,9 +13664,20 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                     # 变量发射为 #{x}/${x} 绑定占位符时不剥：`USAGE = '#{x}' ||
                     # ''' AND '` 的收尾引号是字面量自身内容，剥掉会产生
                     # `#{x} AND ` 未闭合引号（InstXmlManage move_data 族）。
-                    if (getattr(proc, '_inline_unquote_next', False) and s.startswith("'")
-                            and parts and parts[-1].rstrip().endswith("'")):
-                        s = s[1:]
+                    _uq = getattr(proc, '_inline_unquote_next', False)
+                    # r12⑤/r13/r14：去前引号分两种语义 ——
+                    # "bridge"（_append_value_func_fragment / fidelityStub
+                    # 剥掉了开引号）：下一字面量的前引号是孤儿闭引号，
+                    # 无条件剥掉；
+                    # "merge"（变量内联）：仅当上一段发射以 `'` 收尾（带引号
+                    # 字面量 'X' 或 …='B' 片段）时剥掉相邻字面量前引号，
+                    # 避免 '' 转义吞字符；发射为 #{x}/${x} 绑定占位符时不剥
+                    # —— `USAGE = '#{x}' || ''' AND '` 的收尾引号是字面量
+                    # 自身内容，剥掉会产生 `#{x} AND ` 未闭合引号
+                    # （InstXmlManage move_data 族）。
+                    if s.startswith("'") and _uq:
+                        if _uq == "bridge" or (parts and parts[-1].rstrip().endswith("'")):
+                            s = s[1:]
                         proc._inline_unquote_next = False
                     parts.append(s)
                 elif "Integer" in val:
@@ -13783,13 +13806,15 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                         proc.inlined_sql_vars.add(var_name)
                         proc._inline_unquote_next = True
                         continue
+                    _bridged = False
                     if parts and parts[-1].rstrip().endswith("'"):
                         last = parts[-1].rstrip()
                         parts[-1] = last[:-1].rstrip()
+                        _bridged = True
                     parts.append(inline_sql)
                     param_list.extend(inline_params)
                     proc.inlined_sql_vars.add(var_name)
-                    proc._inline_unquote_next = True
+                    proc._inline_unquote_next = "bridge" if _bridged else "merge"
                 else:
                     java_name = snake_to_camel(var_name)
                     _prev = parts[-1].rstrip() if parts else ""
@@ -13888,7 +13913,7 @@ def _flatten_concat(expr: dict, parts: list, param_list: list, proc: ProcedureIn
                         if _last.endswith("'"):
                             parts[-1] = _last[:-1]
                             parts.append("NULL /* fidelityStub */")
-                            proc._inline_unquote_next = True
+                            proc._inline_unquote_next = "bridge"
                         else:
                             parts.append("NULL /* fidelityStub */")
         elif key == "SysDate" or (isinstance(val, str) and val == "SysDate"):
@@ -24693,6 +24718,10 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
     test_methods = []
     seen_method_names: dict = {}
     _root_keys = _root_entry_keys(all_packages)
+    # r14④：记录根入口数供报告披露 errorBranch 探针口径（非根入口被调
+    # 过程不再生成独立 errorBranch 探针，其异常路径经调用方用例覆盖）。
+    TEST_GREENLIGHT.setdefault("mock", {}).setdefault(
+        "root_entries", len(_root_keys))
     for proc in pkg.procedures:
         tests = _build_test_methods(proc, mapper_name, service_injections, svc_method_param_counts, pkg, all_packages, _root_keys)
         for i, test_code in enumerate(tests):
@@ -29606,6 +29635,58 @@ def _strip_sql_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
+def _scan_emit_sql_marks(sql: str) -> tuple:
+    """r14③：对发射后的 mapper SQL 做单遍词法扫描。
+
+    返回 (marks, quoted_hash)：
+    - marks: 静态可判定的展开即语法错误 —— `unbalanced_quote`（单引号状态机
+      末态仍在引号内）、`pl_placeholder:<name>`（PL 命名占位符 `: name`/`:name`
+      漏进产物，库端报未绑定参数；`::` cast、`:=`、`:N` 位置绑定不误报）。
+    - quoted_hash: 字符串字面量内 `#{...}` 出现次数 —— MyBatis 仍注册
+      ParameterMapping 但 JDBC 驱动只见引号外 `?`，映射数 > 占位数时绑定
+      阶段直接抛 SQLException（r14 复审坐实，非"恒不匹配"）。
+    """
+    marks = []
+    quoted_hash = 0
+    in_q = False
+    i, n = 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c == "'":
+            if in_q and i + 1 < n and sql[i + 1] == "'":
+                i += 2
+                continue
+            in_q = not in_q
+            i += 1
+            continue
+        if in_q:
+            if sql.startswith("#{", i):
+                quoted_hash += 1
+            i += 1
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if sql.startswith("--", i):
+            j = sql.find("\n", i + 2)
+            i = n if j < 0 else j
+            continue
+        if c == ":":
+            if sql.startswith("::", i) or sql.startswith(":=", i):
+                i += 2
+                continue
+            m = re.match(r":\s*([A-Za-z_]\w*)", sql[i:])
+            if m:
+                marks.append("pl_placeholder:" + m.group(1))
+                i += m.end()
+                continue
+        i += 1
+    if in_q:
+        marks.append("unbalanced_quote")
+    return marks, quoted_hash
+
+
 def build_conversion_report(
     output_dir: str, packages: list, all_skipped: list, parse_errors_map: dict,
     config_path: str = "", parse_warnings_map: dict = None,
@@ -29723,6 +29804,22 @@ def build_conversion_report(
         for warn in (warnings if isinstance(warnings, list) else [warnings]):
             report.parse_warnings.append((sql_file, warn))
 
+    # r14③：发射 SQL 静态扫描 —— dynamic_sql_unparsable / quoted_hash_bindings
+    DYNAMIC_SQL_UNPARSABLE.clear()
+    QUOTED_HASH_BINDINGS.clear()
+    for pkg in packages:
+        for proc in pkg.procedures:
+            _proc_id = f"{pkg.package_name}.{proc.proc_name}"
+            _src = proc.source_file or ""
+            for dml in proc.dml_statements:
+                _marks, _qh = _scan_emit_sql_marks(dml.sql_text or "")
+                if _marks:
+                    DYNAMIC_SQL_UNPARSABLE.append(
+                        (_proc_id, dml.method_id or "", ",".join(sorted(set(_marks))), _src))
+                if _qh:
+                    QUOTED_HASH_BINDINGS.append(
+                        (_proc_id, dml.method_id or "", _qh, _src))
+
     return report
 
 
@@ -29821,6 +29918,22 @@ def _render_report_markdown(report: ConversionReport) -> str:
                      f"{_gl['itest'].get(_key, 0)} | "
                      f"{_gl['mock'].get(_key, 0) + _gl['itest'].get(_key, 0)} |")
     lines.append("")
+    # r14④：errorBranch 探针口径披露 —— 仅根入口（调用图无 incoming）生成
+    # 独立异常分支探针；r12① `=>` 命名实参调用解析使部分过程由根入口转为
+    # 被调（如 regoCancelAccountdata 经 cancelAccountdata.this 调用），
+    # 其异常路径由调用方用例覆盖，独立探针数相应收敛，属有意口径而非丢失。
+    _eb_mock = _gl["mock"].get("error_branch_probes", 0)
+    _eb_it = _gl["itest"].get("error_branch_probes", 0)
+    _eb_root = _gl["mock"].get("root_entries", 0)
+    if _eb_mock or _eb_it:
+        lines.append(f"| errorBranch 异常分支探针（mock / itest） | {_eb_mock} / {_eb_it} |")
+        lines.append("")
+        lines.append(f"**errorBranch 口径**：独立异常分支探针仅对根入口"
+                     f"（调用图无 incoming 调用，当前 {_eb_root} 个）生成；"
+                     "被调过程的异常路径经调用方用例覆盖。本轮 `=>` 命名实参"
+                     "跨包/同包调用解析（r12①）使部分过程转为被调，独立探针"
+                     "数较上轮收敛属预期口径变化，非静默丢失。")
+        lines.append("")
 
     # #152 B1：not-asserted 非零 → 输出风险汇总
     if _gl_not_asserted:
@@ -30649,6 +30762,34 @@ def _render_report_markdown(report: ConversionReport) -> str:
                  f"**{_d_noc}** 处（stub 站点 {_ei_stub}，含注释行）；"
                  f"`[DYNAMIC-SQL-CALL-OUT]` **{_d_call}** 处"
                  f"（通道站点 {_ei_callout}，含注释行）。")
+    lines.append("")
+
+    # r14③：发射 SQL 静态可判定错误面 —— 复算口径替代不可复算的
+    # "concat 残留 N→M" 探针 grep；服务端 EXPLAIN 口径以评审探针为准。
+    _dup_n = len(DYNAMIC_SQL_UNPARSABLE)
+    _qh_n = len(QUOTED_HASH_BINDINGS)
+    _qh_total = sum(e[2] for e in QUOTED_HASH_BINDINGS)
+    lines.append(f"### dynamic_sql_unparsable（发射 SQL 静态语法错误面）")
+    lines.append("")
+    lines.append(f"共 **{_dup_n}** 条 mapper 语句命中静态可判定标记"
+                 f"（引号不平衡 / PL 命名占位符 `: name` 漏进产物）：")
+    lines.append("")
+    for _p, _mid, _mk, _f in DYNAMIC_SQL_UNPARSABLE[:50]:
+        lines.append(f"- `{_p}` {_mid} ({_mk}) [{_f}]")
+    if _dup_n > 50:
+        lines.append(f"- … 其余 {_dup_n - 50} 条略")
+    lines.append("")
+    lines.append("### quoted_hash_bindings（`'#{x}'` 引号内绑定 → 绑定阶段 SQLException）")
+    lines.append("")
+    lines.append(f"共 **{_qh_n}** 条语句 / **{_qh_total}** 处 `#{{...}}` 落在字符串"
+                 f"字面量内：MyBatis 仍注册 ParameterMapping 但 JDBC 驱动只见引号外"
+                 f" `?`，映射数 > 占位数时绑定阶段直接抛 SQLException"
+                 f"（r14 复审真库坐实，非静默恒不匹配）：")
+    lines.append("")
+    for _p, _mid, _qh, _f in QUOTED_HASH_BINDINGS[:50]:
+        lines.append(f"- `{_p}` {_mid} ×{_qh} [{_f}]")
+    if _qh_n > 50:
+        lines.append(f"- … 其余 {_qh_n - 50} 条略")
     lines.append("")
 
     # ── #161/#159：事务边界分段 ──

@@ -1,0 +1,14 @@
+package com.example.demo.mapper;
+
+import java.util.Map;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue154QuoteBalanceMapper {
+
+        // issue_154_quote_balance.sql:11 — pkg_quote_balance.prc_stub_frag
+Map<String, Object> selectPrcStubFrag();
+// issue_154_quote_balance.sql:24 — pkg_quote_balance.prc_func_frag
+Map<String, Object> selectPrcFuncFrag_1(@Param("pX") String pX, @Param("str") String str);
+}

@@ -1,0 +1,118 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue163FidelityMapper;
+import com.example.demo.service.Issue163FidelityService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_163_fidelity.sql
+class Issue163FidelityServiceTest {
+
+    @Mock
+    private Issue163FidelityMapper issue163FidelityMapper;
+
+    @InjectMocks
+    private Issue163FidelityService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDateDiff_success() {
+        java.sql.Date pStart = java.sql.Date.valueOf("2024-01-01");
+        java.sql.Date pEnd = java.sql.Date.valueOf("2024-01-01");
+        AtomicReference<Long> pDays = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcDateDiff(pStart, pEnd, pDays);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pDays.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pDays");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDecOut_success() {
+        AtomicReference<Long> pAmt = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcDecOut(pAmt);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pAmt.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pAmt");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcRollbackHandler_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcRollbackHandler();
+        verify(issue163FidelityMapper, atLeast(1)).updateAcctBal();
+    }
+
+    @org.junit.jupiter.api.Disabled("procedure reaches unresolved PL/pgSQL function stub (fluxgaussUnresolvedFn throws) — unit test blocked until callee resolved (#153)")
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSubstrb_success() {
+        String pS = "test_pS";
+        AtomicReference<Long> pPos = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcSubstrb(pS, pPos);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pPos.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pPos");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcNamedRaise_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcNamedRaise();
+    }
+
+    @org.junit.jupiter.api.Disabled("procedure reaches unresolved PL/pgSQL function stub (fluxgaussUnresolvedFn throws) — unit test blocked until callee resolved (#153)")
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSubstrb2_success() {
+        String pS = "test_pS";
+        AtomicReference<String> pOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcSubstrb2(pS, pOut);
+        assertNotNull(pOut.get(), "OUT param pOut must be written back");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDstDiff_success() {
+        AtomicReference<Long> pOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcDstDiff(pOut);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pOut.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pOut");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSelectIntoOut_success() {
+        AtomicReference<Long> pOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcSelectIntoOut(pOut);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pOut.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pOut");
+    }
+}

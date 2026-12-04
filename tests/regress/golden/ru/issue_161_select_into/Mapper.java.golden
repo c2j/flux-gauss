@@ -1,0 +1,14 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue161Mapper {
+
+    // {FIXTURES_ROOT}/issue_161_select_into.sql:14 — pkg_issue161.fnc_get_instseq
+    String selectSysDummy();
+    // {FIXTURES_ROOT}/issue_161_select_into.sql:23 — pkg_issue161.fnc_get_seq2
+    Long selectSysDummy_1(@Param("pDFmt") String pDFmt);
+    // {FIXTURES_ROOT}/issue_161_select_into.sql:23 — pkg_issue161.fnc_get_seq2
+    String selectSysDummy_2(@Param("pDFmt") String pDFmt);
+}

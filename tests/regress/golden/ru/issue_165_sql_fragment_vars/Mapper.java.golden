@@ -1,0 +1,20 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue165fragMapper {
+
+    // {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:21 — pkg_issue165frag.branch_val
+    int deleteBranchVal(@Param("pFlag") String pFlag);
+    // {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:33 — pkg_issue165frag.top_val
+    int deleteTopVal(@Param("pFlag") String pFlag);
+    // {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:43 — pkg_issue165frag.frag_lit
+    int deleteFragLit(@Param("pFlag") String pFlag);
+    // {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:53 — pkg_issue165frag.mixed_bind
+    int updateMixedBind(@Param("pA") String pA, @Param("pB") String pB);
+    // {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:60 — pkg_issue165frag.builtin_bind
+    int updateBuiltinBind(@Param("pId") Long pId);
+    // {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:67 — pkg_issue165frag.ddl_literal
+    int updateDdlLiteral(@Param("pName") String pName);
+}

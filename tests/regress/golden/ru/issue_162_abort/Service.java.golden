@@ -1,0 +1,30 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue162AbortMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_162_abort.sql
+public class Issue162AbortService {
+    private static final Logger log = LoggerFactory.getLogger(Issue162AbortService.class);
+
+    private final Issue162AbortMapper issue162AbortMapper;
+
+    public Issue162AbortService(Issue162AbortMapper issue162AbortMapper) {
+        this.issue162AbortMapper = issue162AbortMapper;
+    }
+
+    // Source: issue_162_abort.prc_caller (PROCEDURE) — {FIXTURES_ROOT}/issue_162_abort.sql:14-18
+    public void prcCaller(long pIn) {
+        Long vNum = ((Number)(0L)).longValue();
+        vNum = (long)(/* TOBEFIX: unresolved fn fnc_never_defined(pIn, "x") - pkg=?, caller={FIXTURES_ROOT}/issue_162_abort.sql:prc_caller */ fluxgaussUnresolvedFn("fnc_never_defined", "prc_caller", 14));
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+}
