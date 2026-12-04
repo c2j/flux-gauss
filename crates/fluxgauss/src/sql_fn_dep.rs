@@ -185,11 +185,11 @@ fn resolve_call(qualifier: Option<&str>, name: &str, deps: &SqlFnDeps) -> Hit {
 
 /// Base deployable SQL for one def (verbatim PG DDL normalized, or the
 /// #166 Oracle→openGauss translation). None ⇒ not deployable at all.
-fn deploy_base_sql(d: &FnDef) -> Option<String> {
+fn deploy_base_sql(d: &FnDef, ctx: &FnTranslateCtx) -> Option<String> {
     if is_deployable_ddl(&d.ddl) {
         Some(normalize_ddl(&d.ddl))
     } else {
-        translate_oracle_fn_ddl(&d.ddl)
+        translate_oracle_fn_ddl_ctx(&d.ddl, ctx)
     }
 }
 
@@ -283,7 +283,13 @@ fn compute_good_defs(deps: &mut SqlFnDeps, bases: &[Option<String>]) {
 }
 
 /// Classify resolved defs → (deployable, gap_reason, display, source_file).
-fn classify(defs: &[usize], index: &[FnDef], good: &HashSet<usize>) -> (bool, String, String, String) {
+/// `ctx` enables the diagnostic translate pass that names the real blocker.
+fn classify(
+    defs: &[usize],
+    index: &[FnDef],
+    good: &HashSet<usize>,
+    ctx: Option<&FnTranslateCtx>,
+) -> (bool, String, String, String) {
     let mut deployable: Option<&FnDef> = None;
     let mut saw_empty_ddl = false;
     let mut saw_ddl = false;
@@ -309,17 +315,74 @@ fn classify(defs: &[usize], index: &[FnDef], good: &HashSet<usize>) -> (bool, St
     let reason = if saw_empty_ddl && !saw_ddl {
         "package member — 无独立 CREATE FUNCTION DDL（需部署整个 PACKAGE）".to_string()
     } else if saw_ddl {
-        "Oracle PL/SQL 方言 DDL — 机械转换不可行（Oracle 专有构造），需人工迁移".to_string()
+        // Per-entry reason: name the Oracle constructs that blocked the
+        // mechanical translation (first def with non-empty DDL).
+        let detail = defs
+            .iter()
+            .map(|&i| &index[i])
+            .find(|d| !d.ddl.trim().is_empty())
+            .map(|d| oracle_gap_detail(&d.ddl, ctx))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Oracle 专有构造".to_string());
+        format!("Oracle PL/SQL 方言 DDL — {detail}，机械转换不可行，需人工迁移")
     } else {
         "DDL 不可部署".to_string()
     };
     (false, reason, f, first.map(|d| d.source_file.clone()).unwrap_or_default())
 }
 
+/// Short construct tags explaining why an Oracle function DDL stayed GAP —
+/// used for the per-entry `gap_reason` in FUNCTION_DEPLOYMENT_GAP reports.
+/// With a translate ctx this runs the real pipeline and reports the actual
+/// blocker; without one it falls back to a construct-presence scan.
+fn oracle_gap_detail(ddl: &str, ctx: Option<&FnTranslateCtx>) -> String {
+    if let Some(c) = ctx {
+        // Already-openGauss DDL that failed only the fixpoint gets an honest
+        // dependency reason rather than a misleading Oracle-construct tag.
+        if ddl.contains("LANGUAGE plpgsql") || ddl.contains("$fn$") || ddl.contains("$$") {
+            return "依赖函数不可部署（fixpoint 未闭合）".to_string();
+        }
+        return match translate_oracle_fn_ddl_diag(ddl, c) {
+            Err(tag) => tag,
+            Ok(_) => "依赖函数不可部署（fixpoint 未闭合）".to_string(),
+        };
+    }
+    let (masked, _) = crate::generate::mapper::mask_sql_literals(ddl);
+    let checks: &[(&str, &str)] = &[
+        (r"(?i)\bEXECUTE\s+IMMEDIATE", "EXECUTE IMMEDIATE"),
+        (r"(?i)\bDBMS_[A-Z0-9_]*|\bUTL_[A-Z0-9_]*", "DBMS_/UTL_ 调用"),
+        (r"(?i)\bXMLTYPE\b|\bSQLERRM\b|\bSQLCODE\b|\bPRAGMA\b|AUTONOMOUS_TRANSACTION", "Oracle 专有类型/指令"),
+        (
+            r"(?i)\bCURSOR\b|\bFETCH\b|%\s*(?:NOTFOUND|FOUND|ISOPEN|ROWCOUNT)\b|\bGOTO\b|\bRETURN\s+(?:QUERY|NEXT)\b|\bSQL\s*%",
+            "CURSOR/GOTO/RETURN QUERY",
+        ),
+    ];
+    let mut tags: Vec<&str> = Vec::new();
+    for (pat, label) in checks {
+        if Regex::new(pat).unwrap().is_match(&masked) && !tags.contains(label) {
+            tags.push(label);
+        }
+    }
+    for caps in call_re().captures_iter(&masked) {
+        let n = caps.get(2).map(|m| m.as_str()).unwrap_or("").to_lowercase();
+        if n.starts_with("prc_") || n.starts_with("proc_") {
+            tags.push("函数体调用存储过程");
+            break;
+        }
+    }
+    if tags.is_empty() {
+        "Oracle 方言构造".to_string()
+    } else {
+        tags.join("、")
+    }
+}
+
 /// Scan all analyzed packages' mapper-bound SQL for user function calls and
 /// resolve each against function definitions in `sources` (+ dropped packages,
 /// whose DDL still exists even when procedure_filter excluded the routine).
-pub fn analyze(packages: &[PackageInfo], dropped: &[PackageInfo]) -> SqlFnDeps {
+/// `ddl_schema` is the `CREATE TABLE` column-type map used to resolve
+/// `%TYPE`/`%ROWTYPE` anchors during Oracle→openGauss translation.
+pub fn analyze(packages: &[PackageInfo], dropped: &[PackageInfo], ddl_schema: &FnTableSchema) -> SqlFnDeps {
     let mut defs = Vec::new();
     collect_fn_defs(packages, dropped, &mut defs);
     let mut bare_index: HashMap<String, Vec<usize>> = HashMap::new();
@@ -336,7 +399,30 @@ pub fn analyze(packages: &[PackageInfo], dropped: &[PackageInfo]) -> SqlFnDeps {
     // #166: candidate deploy SQL per def, then fixpoint — openGauss compiles
     // plpgsql bodies at CREATE time, so a function is deployable only when
     // every user-function it calls in-body is itself deployable.
-    let bases: Vec<Option<String>> = out.defs.iter().map(deploy_base_sql).collect();
+    // fn_names/proc_names classify in-body calls: a call resolving to an
+    // is_function def is fine; a call to a non-function routine (procedure)
+    // can never deploy.
+    let mut fn_names: HashSet<String> = HashSet::new();
+    let mut proc_names: HashSet<String> = HashSet::new();
+    for d in &out.defs {
+        fn_names.insert(d.bare.clone());
+        fn_names.insert(d.qualified.clone());
+    }
+    for p in packages.iter().chain(dropped.iter()) {
+        for proc in &p.procedures {
+            if proc.is_function {
+                continue;
+            }
+            let bare = proc.proc_name.to_lowercase();
+            proc_names.insert(bare.clone());
+            let pkg = if proc.package.is_empty() { p.package_name.to_lowercase() } else { proc.package.to_lowercase() };
+            if !pkg.is_empty() {
+                proc_names.insert(format!("{}.{}", pkg, bare));
+            }
+        }
+    }
+    let ctx = FnTranslateCtx { ddl_schema, fn_names: &fn_names, proc_names: &proc_names };
+    let bases: Vec<Option<String>> = out.defs.iter().map(|d| deploy_base_sql(d, &ctx)).collect();
     compute_good_defs(&mut out, &bases);
 
     // (fn_key, caller) → (display, source_file, deployable, gap_reason, methods)
@@ -357,7 +443,8 @@ pub fn analyze(packages: &[PackageInfo], dropped: &[PackageInfo]) -> SqlFnDeps {
                     let fn_key = name.to_lowercase();
                     match resolve_call(qualifier, name, &out) {
                         Hit::Defs(ix) => {
-                            let (deployable, reason, display, src) = classify(&ix, &out.defs, &out.good_defs);
+                            let (deployable, reason, display, src) =
+                                classify(&ix, &out.defs, &out.good_defs, Some(&ctx));
                             let e = merged
                                 .entry((fn_key, caller.clone()))
                                 .or_insert_with(|| (display, src, deployable, reason, Vec::new()));
@@ -448,7 +535,7 @@ pub fn proc_sql_fn_gaps(proc: &ProcedureInfo, deps: &SqlFnDeps) -> Vec<String> {
             }
             let gap_display = match resolve_call(qualifier, name, deps) {
                 Hit::Defs(ix) => {
-                    let (deployable, _, display, _) = classify(&ix, &deps.defs, &deps.good_defs);
+                    let (deployable, _, display, _) = classify(&ix, &deps.defs, &deps.good_defs, None);
                     if deployable {
                         None
                     } else {
@@ -537,17 +624,6 @@ fn normalize_ddl(ddl: &str) -> String {
 // surface (%TYPE/%ROWTYPE, DBMS_/UTL_, cursors, GOTO, EXECUTE IMMEDIATE,
 // schema-qualified/custom types, …) returns None and stays FUNCTION_DEPLOYMENT_GAP.
 
-/// Constructs with no openGauss plpgsql equivalent — presence forces GAP.
-fn untranslatable_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\b%TYPE\b|\b%ROWTYPE\b|\bDBMS_[A-Z0-9_]*|\bUTL_[A-Z0-9_]*|\bPRAGMA\b|AUTONOMOUS_TRANSACTION|\bXMLTYPE\b|\bNVL2\s*\(|\bDECODE\s*\(|\bROWNUM\b|\bGOTO\b|EXECUTE\s+IMMEDIATE|\bSQLERRM\b|\bSQLCODE\b|\bCURSOR\b|\bCONSTANT\b",
-        )
-        .unwrap()
-    })
-}
-
 /// Oracle type name → openGauss type. Returns None for types with no safe
 /// equivalent (custom/schema-qualified/collection types).
 fn oracle_type_to_pg(t: &str) -> Option<String> {
@@ -567,6 +643,7 @@ fn oracle_type_to_pg(t: &str) -> Option<String> {
             && !matches!(
                 b.as_str(),
                 "double precision"
+                    | "character varying"
                     | "timestamp with time zone"
                     | "timestamp without time zone"
                     | "time with time zone"
@@ -741,74 +818,6 @@ fn match_paren(s: &str, open_pos: usize) -> Option<usize> {
     None
 }
 
-/// Rewrite one Oracle parameter (`name [IN|OUT|IN OUT] type [DEFAULT e]`,
-/// or PG-style `[mode] name type`) into openGauss arg syntax.
-fn translate_param(p: &str) -> Option<String> {
-    let p = p.trim();
-    if p.is_empty() {
-        return None;
-    }
-    // Split off DEFAULT at top level.
-    let (head, default) = match find_top_level_keyword(p, "DEFAULT") {
-        Some(i) => (&p[..i], Some(p[i + "DEFAULT".len()..].trim())),
-        None => (p, None),
-    };
-    let head = head.trim();
-    // First token: name or leading mode keyword.
-    let mut rest = head;
-    let mut mode = "";
-    let first = rest.split_whitespace().next()?;
-    let fu = first.to_ascii_uppercase();
-    if fu == "IN" || fu == "OUT" || fu == "INOUT" || fu == "IN OUT" {
-        // PG-style mode-first; "IN OUT" arrives as two tokens — handle below.
-        mode = match fu.as_str() {
-            "OUT" => "OUT",
-            "INOUT" => "INOUT",
-            _ => "IN",
-        };
-        rest = rest[first.len()..].trim_start();
-        if mode == "IN" && rest.to_ascii_uppercase().starts_with("OUT ") {
-            mode = "INOUT";
-            rest = rest[4..].trim_start();
-        }
-    }
-    // Now `rest` = `name [mode] type` (Oracle) or `name type`.
-    let name_end = rest.find(|c: char| c.is_whitespace() || c == '(').unwrap_or(rest.len());
-    if name_end == 0 {
-        return None;
-    }
-    let name = &rest[..name_end];
-    if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
-        return None;
-    }
-    let mut tail = rest[name_end..].trim();
-    // Oracle post-name mode keyword.
-    for (kw, m) in [("IN OUT", "INOUT"), ("OUT", "OUT"), ("IN", "IN"), ("INOUT", "INOUT")] {
-        if tail.len() >= kw.len() && tail[..kw.len()].eq_ignore_ascii_case(kw) {
-            let after = tail[kw.len()..].chars().next();
-            if after.is_none() || after.is_some_and(|c| c.is_whitespace() || c == '(') {
-                mode = m;
-                tail = tail[kw.len()..].trim_start();
-                break;
-            }
-        }
-    }
-    let pg_type = oracle_type_to_pg(tail)?;
-    let mut out = String::new();
-    if !mode.is_empty() && mode != "IN" {
-        out.push_str(mode);
-        out.push(' ');
-    }
-    out.push_str(name);
-    out.push(' ');
-    out.push_str(&pg_type);
-    if let Some(d) = default {
-        out.push_str(" DEFAULT ");
-        out.push_str(d);
-    }
-    Some(out)
-}
-
 /// Find top-level (depth-0, outside strings) keyword; returns byte index.
 fn find_top_level_keyword(s: &str, kw: &str) -> Option<usize> {
     let bytes = s.as_bytes();
@@ -929,20 +938,6 @@ fn decl_section_has_decls(body: &str) -> bool {
     sec.chars().any(|c| c.is_ascii_alphabetic() || c == '_')
 }
 
-/// `INTERVALTONUM(a - b)` on Oracle dates → PG `date - date` already yields
-/// integer days, so unwrap the call to its argument.
-fn unwrap_intervaltonum(body: &str) -> String {
-    let mut s = body.to_string();
-    let re = Regex::new(r"(?i)\bINTERVALTONUM\s*\(").unwrap();
-    while let Some(m) = re.find(&s) {
-        let open = m.end() - 1;
-        let Some(close) = match_paren(&s, open) else { break };
-        let inner = &s[open + 1..close];
-        s.replace_range(m.start()..=close, &format!("({})", inner));
-    }
-    s
-}
-
 /// `ADD_MONTHS(d, n)` → `d + n * interval '1 month'` (openGauss interval
 /// arithmetic). Best-effort: only rewrites the outer call shape.
 fn rewrite_add_months(body: &str) -> String {
@@ -960,6 +955,1121 @@ fn rewrite_add_months(body: &str) -> String {
     s
 }
 
+// ── #166 Phases 1–2: bucketed Oracle→openGauss dialect rewrites ──
+
+/// Column-type schema harvested from `CREATE TABLE` DDL in `sources`
+/// (`generate::itest::parse_table_ddl`): table_lower → column_lower → type.
+pub type FnTableSchema = HashMap<String, HashMap<String, String>>;
+
+/// Shared context for the Oracle→openGauss function translation.
+pub struct FnTranslateCtx<'a> {
+    /// `%TYPE` anchor resolution source.
+    pub ddl_schema: &'a FnTableSchema,
+    /// Lowercase bare + `pkg.name` of every `is_function` def — a call
+    /// matching one of these is a function call, never a procedure call.
+    pub fn_names: &'a HashSet<String>,
+    /// Lowercase bare + `pkg.name` of every non-function routine — calls to
+    /// these cannot be deployed (openGauss has no procedure objects).
+    pub proc_names: &'a HashSet<String>,
+}
+
+/// Per-construct labels for the hard-GAP surface — used to name the actual
+/// blocker in FUNCTION_DEPLOYMENT_GAP reasons.
+fn hard_gap_tag(masked: &str) -> Option<&'static str> {
+    const CHECKS: &[(&str, &str)] = &[
+        (r"(?i)EXECUTE\s+IMMEDIATE", "EXECUTE IMMEDIATE"),
+        (r"(?i)\bDBMS_[A-Z0-9_]*", "DBMS_ 调用"),
+        (r"(?i)\bUTL_[A-Z0-9_]*", "UTL_ 调用"),
+        (r"(?i)\bPRAGMA\b|AUTONOMOUS_TRANSACTION", "PRAGMA/AUTONOMOUS_TRANSACTION"),
+        (r"(?i)\bXMLTYPE\b", "XMLTYPE"),
+        (r"(?i)\bSQLERRM\b|\bSQLCODE\b", "SQLERRM/SQLCODE"),
+    ];
+    for (pat, label) in CHECKS {
+        if Regex::new(pat).unwrap().is_match(masked) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// Per-construct labels for Oracle surface left AFTER the mechanical
+/// rewrites — presence forces GAP. Checked against the masked body so
+/// literals/comments never false-positive.
+fn residual_gap_tag(masked: &str) -> Option<&'static str> {
+    const CHECKS: &[(&str, &str)] = &[
+        (r"(?i)\bNVL2\s*\(", "NVL2（重写失败）"),
+        (r"(?i)\bDECODE\s*\(", "DECODE（重写失败）"),
+        (r"(?i)\bROWNUM\b", "ROWNUM（不可翻译形态）"),
+        (r"(?i)%TYPE\b|%ROWTYPE\b", "%TYPE/%ROWTYPE（解析失败）"),
+        (r"(?i)\bCONSTANT\b", "CONSTANT（声明位置异常）"),
+        (
+            r"(?i)\bCURSOR\b|\bFETCH\b|%\s*(?:NOTFOUND|FOUND|ISOPEN|ROWCOUNT)\b|\bOPEN\s+[a-z_]\w*\s*(?:;|FOR\b)|\bCLOSE\s+[a-z_]\w*\s*;",
+            "CURSOR/FETCH 显式游标操作",
+        ),
+        (r"(?i)\bGOTO\b", "GOTO"),
+        (r"(?i)\bRETURN\s+(?:QUERY|NEXT)\b|\bSQL\s*%", "RETURN QUERY/SQL%"),
+    ];
+    for (pat, label) in CHECKS {
+        if Regex::new(pat).unwrap().is_match(masked) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// `NVL2(a,b,c)` → `CASE WHEN a IS NOT NULL THEN b ELSE c END` (B1).
+fn rewrite_nvl2_masked(s: &mut String) {
+    let re = Regex::new(r"(?i)\bNVL2\s*\(").unwrap();
+    while let Some(m) = re.find(s) {
+        let open = m.end() - 1;
+        let Some(close) = match_paren(s, open) else { break };
+        let args = split_top_level_commas(&s[open + 1..close]);
+        if args.len() != 3 {
+            break;
+        }
+        let rep = format!("CASE WHEN {} IS NOT NULL THEN {} ELSE {} END", args[0], args[1], args[2]);
+        s.replace_range(m.start()..=close, &rep);
+    }
+}
+
+/// `DECODE(e, v1, r1, …[, default])` → searched `CASE` (B1).
+fn rewrite_decode_masked(s: &mut String) {
+    let re = Regex::new(r"(?i)\bDECODE\s*\(").unwrap();
+    while let Some(m) = re.find(s) {
+        let open = m.end() - 1;
+        let Some(close) = match_paren(s, open) else { break };
+        let args = split_top_level_commas(&s[open + 1..close]);
+        if args.len() < 3 {
+            break;
+        }
+        let mut rep = format!("CASE {}", args[0]);
+        let rest = &args[1..];
+        let pairs = if rest.len() % 2 == 1 { rest.len() - 1 } else { rest.len() };
+        for i in (0..pairs).step_by(2) {
+            rep.push_str(&format!(" WHEN {} THEN {}", rest[i], rest[i + 1]));
+        }
+        if rest.len() % 2 == 1 {
+            rep.push_str(&format!(" ELSE {}", rest[rest.len() - 1]));
+        }
+        rep.push_str(" END");
+        s.replace_range(m.start()..=close, &rep);
+    }
+}
+
+/// B1: NVL2/DECODE → CASE, on masked text so literals/comments are safe.
+fn rewrite_case_fns(body: &str) -> String {
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    let mut s = masked;
+    rewrite_nvl2_masked(&mut s);
+    rewrite_decode_masked(&mut s);
+    crate::generate::mapper::restore_sql_literals(&s, &spans)
+}
+
+/// Oracle `''` is NULL — rewrite empty-string literals to NULL so
+/// `v_x := ''` / `x = ''` behave identically on openGauss (B-adjacent
+/// dialect fidelity fix). `E''`-style prefixed literals are left alone.
+fn rewrite_empty_strings(body: &str) -> String {
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    let marker = Regex::new("\x00(\\d+)\x00").unwrap();
+    let mut out = String::with_capacity(masked.len());
+    let mut last = 0usize;
+    for m in marker.find_iter(&masked) {
+        let idx: usize = m.as_str()[1..m.as_str().len() - 1].parse().unwrap_or(usize::MAX);
+        let is_empty = idx < spans.len() && spans[idx].trim() == "''";
+        // Guard `E''` / `e''` prefixes (escape-string syntax, not Oracle).
+        let prev = masked[..m.start()].chars().last();
+        let prefixed = prev.is_some_and(|c| c == 'e' || c == 'E');
+        if is_empty && !prefixed {
+            out.push_str(&masked[last..m.start()]);
+            out.push_str("NULL");
+            last = m.end();
+        }
+    }
+    out.push_str(&masked[last..]);
+    crate::generate::mapper::restore_sql_literals(&out, &spans)
+}
+
+/// B2: `ROWNUM` predicates (`AND rownum <= 1`, `WHERE rownum = 1`) become
+/// `LIMIT`/`OFFSET` on the enclosing query; bare `ROWNUM` (SELECT list,
+/// ORDER BY) becomes `row_number() over ()`. Returns None on shapes that
+/// have no faithful translation (OR-ed predicates, `rownum <> n`, ROWNUM
+/// inside UNION branches where LIMIT would bind the wrong query).
+fn rewrite_rownum(body: &str) -> Option<String> {
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    let mut s = masked;
+    let rownum_re = Regex::new(r"(?i)\bROWNUM\b").unwrap();
+    let cmp_re = Regex::new(r"^\s*(<=|>=|<>|!=|=|<|>)\s*(\d+)").unwrap();
+    let kw_re = Regex::new(r"(?i)\b(AND|WHERE)[ \t\r\n]*$").unwrap();
+    let and_after_re = Regex::new(r"(?i)^[ \t\r\n]*AND\b").unwrap();
+    let or_after_re = Regex::new(r"(?i)^[ \t\r\n]*OR\b").unwrap();
+    let lock_re = Regex::new(r"(?i)^FOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE|KEY\s+SHARE)\b").unwrap();
+    let setop_re = Regex::new(r"(?i)^(?:UNION|EXCEPT|INTERSECT)\b").unwrap();
+    let bail_re = Regex::new(r"(?i)^(?:WHEN|EXCEPTION|END|LOOP|ELSE|ELSIF|RETURN|DECLARE|BEGIN|THEN)\b").unwrap();
+    loop {
+        let mut found = None;
+        for m in rownum_re.find_iter(&s) {
+            // Skip `t.rownum` column refs — residual check will GAP them.
+            if m.start() > 0 && s.as_bytes()[m.start() - 1] == b'.' {
+                continue;
+            }
+            found = Some((m.start(), m.end()));
+            break;
+        }
+        let Some((rs, re_)) = found else { break };
+        let after = &s[re_..];
+        let Some(caps) = cmp_re.captures(after) else {
+            // Bare ROWNUM → window function equivalent.
+            s.replace_range(rs..re_, "row_number() over ()");
+            continue;
+        };
+        let op = caps.get(1).unwrap().as_str();
+        let num: i64 = caps.get(2).unwrap().as_str().parse().ok()?;
+        let pred_end = re_ + caps.get(0).unwrap().end();
+        // Predicate must hang off AND/WHERE of the enclosing query.
+        let before = &s[..rs];
+        let km = kw_re.find(before)?;
+        let is_and = km.as_str().trim_end().eq_ignore_ascii_case("and");
+        let after_pred = &s[pred_end..];
+        let and_after = and_after_re.find(after_pred);
+        let or_after = or_after_re.find(after_pred);
+        if or_after.is_some() {
+            return None;
+        }
+        let (rm_start, rm_end) = if is_and {
+            (km.start(), pred_end)
+        } else if let Some(aa) = and_after {
+            // `WHERE rownum .. AND rest` → keep WHERE, drop predicate+AND.
+            (rs, pred_end + aa.end())
+        } else {
+            // `WHERE rownum ..` sole/last condition → drop WHERE too.
+            (km.start(), pred_end)
+        };
+        let (limit, offset) = match op {
+            "=" | "<=" => (Some(num), None),
+            "<" => (Some(num - 1), None),
+            ">" => (None, Some(num)),
+            ">=" => (None, Some(num - 1)),
+            _ => return None,
+        };
+        s.replace_range(rm_start..rm_end, "");
+        // Insertion point: scan forward for `;`, a depth-0 `)`, or a
+        // `FOR UPDATE/SHARE` locking clause — LIMIT/OFFSET binds last in the
+        // query. UNION/EXCEPT/INTERSECT would rebind LIMIT to the wrong
+        // query → GAP. Statement keywords mean the query never terminated.
+        let bytes = s.as_bytes();
+        let mut i = rm_start;
+        let mut depth = 0i32;
+        let mut ins = None;
+        while i < s.len() {
+            let c = bytes[i] as char;
+            match c {
+                '(' => {
+                    depth += 1;
+                    i += 1;
+                    continue;
+                }
+                ')' => {
+                    if depth == 0 {
+                        ins = Some(i);
+                        break;
+                    }
+                    depth -= 1;
+                    i += 1;
+                    continue;
+                }
+                ';' if depth == 0 => {
+                    ins = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+            if depth == 0 && (i == 0 || !is_ident_byte(bytes[i - 1])) {
+                let rest = &s[i..];
+                if lock_re.is_match(rest) {
+                    ins = Some(i);
+                    break;
+                }
+                if setop_re.is_match(rest) || bail_re.is_match(rest) {
+                    return None;
+                }
+            }
+            i += 1;
+        }
+        let ip = ins?;
+        let mut clause = String::new();
+        if let Some(l) = limit {
+            clause.push_str(&format!(" LIMIT {}", l.max(0)));
+        }
+        if let Some(o) = offset {
+            if o > 0 {
+                clause.push_str(&format!(" OFFSET {}", o));
+            }
+        }
+        if clause.is_empty() {
+            return None;
+        }
+        clause.push(' ');
+        s.insert_str(ip, &clause);
+    }
+    Some(crate::generate::mapper::restore_sql_literals(&s, &spans))
+}
+
+/// Words that can never begin a PL/pgSQL *declaration* — guards the
+/// decl-anchored rewrites against matching SQL statements (`SELECT
+/// constant FROM …`, `result FROM t`, …).
+fn is_decl_blocked_ident(ident: &str) -> bool {
+    matches!(
+        ident.to_ascii_lowercase().as_str(),
+        "select"
+            | "insert"
+            | "update"
+            | "delete"
+            | "merge"
+            | "where"
+            | "and"
+            | "or"
+            | "not"
+            | "null"
+            | "case"
+            | "when"
+            | "then"
+            | "else"
+            | "elsif"
+            | "loop"
+            | "if"
+            | "for"
+            | "while"
+            | "return"
+            | "begin"
+            | "end"
+            | "into"
+            | "values"
+            | "set"
+            | "from"
+            | "declare"
+            | "is"
+            | "as"
+            | "in"
+            | "out"
+            | "default"
+            | "exception"
+            | "exit"
+            | "continue"
+            | "open"
+            | "fetch"
+            | "close"
+            | "raise"
+            | "perform"
+            | "execute"
+            | "cursor"
+            | "forall"
+            | "union"
+            | "intersect"
+            | "except"
+            | "order"
+            | "group"
+            | "by"
+            | "having"
+            | "limit"
+            | "offset"
+            | "join"
+            | "inner"
+            | "left"
+            | "right"
+            | "full"
+            | "outer"
+            | "cross"
+            | "natural"
+            | "on"
+            | "using"
+            | "true"
+            | "false"
+            | "distinct"
+            | "all"
+            | "any"
+            | "some"
+            | "exists"
+            | "between"
+            | "like"
+            | "ilike"
+            | "similar"
+            | "escape"
+            | "isnull"
+            | "notnull"
+            | "array"
+            | "row"
+            | "scalar"
+            | "ref"
+            | "record"
+            | "subtype"
+            | "constant"
+            | "pragma"
+            | "autonomous_transaction"
+            | "language"
+            | "security"
+            | "definer"
+            | "invoker"
+            | "stable"
+            | "volatile"
+            | "immutable"
+            | "strict"
+            | "result"
+            | "found"
+            | "call"
+            | "do"
+            | "copy"
+            | "with"
+            | "recursive"
+            | "lateral"
+            | "tablesample"
+            | "only"
+            | "window"
+            | "partition"
+            | "over"
+            | "filter"
+            | "within"
+            | "range"
+            | "rows"
+            | "unbounded"
+            | "preceding"
+            | "following"
+            | "current"
+            | "exclude"
+            | "ties"
+            | "others"
+            | "first"
+            | "last"
+            | "respect"
+            | "nulls"
+            | "asc"
+            | "desc"
+            | "nulls_first"
+            | "nulls_last"
+            | "next"
+            | "percent"
+            | "top"
+            | "with_ties"
+            | "nowait"
+            | "skip"
+            | "locked"
+            | "share"
+            | "key"
+            | "of"
+            | "no"
+            | "wait"
+    )
+}
+
+/// B3: `name CONSTANT type [:= v]` → `name type [:= v]` — openGauss plpgsql
+/// has no CONSTANT modifier; the initializer already supplies the value.
+fn rewrite_constant(body: &str) -> String {
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    static DECL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = DECL_RE.get_or_init(|| Regex::new(r"(?im)^([ \t]*[a-z_][\w$]*[ \t]+)CONSTANT\b").unwrap());
+    let mut out = String::with_capacity(masked.len());
+    let mut last = 0usize;
+    for m in re.find_iter(&masked) {
+        let caps = re.captures(m.as_str()).unwrap();
+        let g1 = caps.get(1).unwrap().as_str();
+        let ident = g1.trim();
+        if is_decl_blocked_ident(ident) {
+            continue;
+        }
+        // `CONSTANT` must be followed by whitespace then a type token, and
+        // the declaration must terminate on the same line.
+        let rest = &masked[m.end()..];
+        if !rest.starts_with(|c: char| c.is_whitespace()) {
+            continue;
+        }
+        let line_end = rest.find('\n').unwrap_or(rest.len());
+        let tail = rest[..line_end].trim_start();
+        if !(tail.contains(';') || tail.contains(":=")) {
+            continue;
+        }
+        out.push_str(&masked[last..m.start()]);
+        out.push_str(g1);
+        last = m.end();
+    }
+    out.push_str(&masked[last..]);
+    crate::generate::mapper::restore_sql_literals(&out, &spans)
+}
+
+/// B5: `CURSOR name IS <query>;` decls are inlined into `FOR rec IN <query>
+/// LOOP`. Explicit `OPEN`/`FETCH`/`CLOSE` cursor ops are left for the
+/// residual check to GAP (no mechanical equivalent).
+fn rewrite_cursor_for(body: &str) -> String {
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    let mut s = masked;
+    static CURSOR_RE: OnceLock<Regex> = OnceLock::new();
+    let cur_re = CURSOR_RE.get_or_init(|| Regex::new(r"(?i)\bCURSOR\s+([a-z_][\w$]*)\s+IS\b").unwrap());
+    let mut decls: Vec<(usize, usize, String, String)> = Vec::new();
+    for caps in cur_re.captures_iter(&s) {
+        let whole = caps.get(0).unwrap();
+        let name = caps.get(1).unwrap().as_str().to_lowercase();
+        let qstart = whole.end();
+        // Query runs to the first depth-0 `;` (literals/comments are masked).
+        let bytes = s.as_bytes();
+        let mut depth = 0i32;
+        let mut i = qstart;
+        let mut semi = None;
+        while i < s.len() {
+            match bytes[i] as char {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ';' if depth == 0 => {
+                    semi = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let Some(semi) = semi else { continue };
+        let query = s[qstart..semi].trim().to_string();
+        decls.push((whole.start(), semi + 1, name, query));
+    }
+    for (a, b, _, _) in decls.iter().rev() {
+        s.replace_range(*a..*b, "");
+    }
+    for (_, _, name, query) in &decls {
+        let re =
+            Regex::new(&format!(r"(?i)(\bFOR\s+[a-z_][\w$.]*\s+IN\s+){}(\s+LOOP\b)", regex::escape(name))).unwrap();
+        s = re.replace_all(&s, |c: &regex::Captures| format!("{}{}{}", &c[1], query, &c[2])).to_string();
+    }
+    crate::generate::mapper::restore_sql_literals(&s, &spans)
+}
+
+/// `INTERVALTONUM(d1 - d2)` → epoch-day extraction. openGauss `date`/`timestamp`
+/// subtraction yields an interval (not an integer day count like stock PG),
+/// so the previous bare-unwrap produced `numeric / interval` runtime errors.
+fn unwrap_intervaltonum(body: &str) -> String {
+    let mut s = body.to_string();
+    let re = Regex::new(r"(?i)\bINTERVALTONUM\s*\(").unwrap();
+    while let Some(m) = re.find(&s) {
+        let open = m.end() - 1;
+        let Some(close) = match_paren(&s, open) else { break };
+        let inner = &s[open + 1..close];
+        s.replace_range(m.start()..=close, &format!("(extract(epoch from (({}))) / 86400)", inner));
+    }
+    s
+}
+
+/// `to_date(now(), fmt)` / `to_date(<timestamp var>, fmt)` — openGauss
+/// `to_date(text,text)` rejects timestamptz/timestamp args at runtime.
+/// Rewrite to `to_date(to_char(arg, fmt), fmt)`. Only applied when arg0 is
+/// provably temporal (clock function or a var declared `timestamp`/`date`);
+/// varchar args are left untouched (to_char(text,…) does not exist).
+fn rewrite_todate_now(body: &str, ts_vars: &HashSet<String>) -> String {
+    // Collect timestamp/date-declared var names from the body itself.
+    static TS_DECL_RE: OnceLock<Regex> = OnceLock::new();
+    let decl_re =
+        TS_DECL_RE.get_or_init(|| Regex::new(r"(?im)^[ \t]*([a-z_][\w$]*)[ \t]+(?:timestamp\b|date\b)").unwrap());
+    let mut vars: HashSet<String> = ts_vars.iter().cloned().collect();
+    for caps in decl_re.captures_iter(body) {
+        vars.insert(caps.get(1).unwrap().as_str().to_lowercase());
+    }
+    let ts_fn = Regex::new(
+        r"(?i)^(?:now|current_timestamp|systimestamp|localtimestamp|transaction_timestamp|statement_timestamp|clock_timestamp)\s*(?:\(\s*\))?$",
+    )
+    .unwrap();
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    let mut s = masked;
+    let re = Regex::new(r"(?i)\bTO_DATE\s*\(").unwrap();
+    let mut pos = 0usize;
+    while let Some(m) = re.find_at(&s, pos) {
+        let open = m.end() - 1;
+        let Some(close) = match_paren(&s, open) else { break };
+        let args = split_top_level_commas(&s[open + 1..close]);
+        let rewritable = args.len() == 2 && {
+            let a0 = args[0].trim();
+            ts_fn.is_match(a0) || vars.contains(&a0.to_lowercase())
+        };
+        let (ms, me_) = (m.start(), m.end());
+        if rewritable {
+            let rep = format!("to_date(to_char({}, {}), {})", args[0].trim(), args[1].trim(), args[1].trim());
+            s.replace_range(ms..=close, &rep);
+            pos = ms + rep.len();
+        } else {
+            pos = me_;
+        }
+    }
+    crate::generate::mapper::restore_sql_literals(&s, &spans)
+}
+
+/// Rename plpgsql-reserved decl identifiers (`RESULT`/`FOUND`/`STRICT`)
+/// Oracle permits as variable names. Detection is decl-anchored: line starts
+/// with the word, next token is not a SQL keyword, and the line ends with
+/// `;`/`:=`/`,` on the same line.
+fn rename_reserved_vars(body: &str) -> String {
+    // `RESULT|FOUND|STRICT <type-ish> … ;` at line start — the second token
+    // must not be a SQL keyword (guards `result FROM t` continuations).
+    static DECL_RE: OnceLock<Regex> = OnceLock::new();
+    let decl_re =
+        DECL_RE.get_or_init(|| Regex::new(r"(?im)^[ \t]*(RESULT|FOUND|STRICT)[ \t]+([A-Za-z_][\w$]*)").unwrap());
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    let mut names: Vec<String> = Vec::new();
+    for caps in decl_re.captures_iter(&masked) {
+        let second = caps.get(2).unwrap().as_str();
+        if is_decl_blocked_ident(second) {
+            continue;
+        }
+        // The declaration must terminate (`;`/`:=`/`,`) on the same line.
+        let whole = caps.get(0).unwrap();
+        let rest = &masked[whole.end()..];
+        let line_end = rest.find('\n').unwrap_or(rest.len());
+        let tail = rest[..line_end].trim();
+        if !(tail.contains(';') || tail.contains(":=") || tail.contains(',')) {
+            continue;
+        }
+        let n = caps.get(1).unwrap().as_str().to_lowercase();
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let mut s = masked;
+    for n in names {
+        let re = Regex::new(&format!("(?i)\\b{}\\b", regex::escape(&n))).unwrap();
+        let mut out = String::with_capacity(s.len());
+        let mut last = 0usize;
+        for m in re.find_iter(&s) {
+            // Skip `t.name` column refs.
+            if m.start() > 0 && s.as_bytes()[m.start() - 1] == b'.' {
+                continue;
+            }
+            out.push_str(&s[last..m.start()]);
+            out.push_str(&format!("v_{}", n));
+            last = m.end();
+        }
+        out.push_str(&s[last..]);
+        s = out;
+    }
+    crate::generate::mapper::restore_sql_literals(&s, &spans)
+}
+
+/// Split `anchor%TYPE` / `anchor%ROWTYPE` (whitespace-insensitive) into
+/// (anchor, is_rowtype). Returns None for other `%…` constructs.
+fn split_percent_anchor(raw: &str) -> Option<(String, bool)> {
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let (anchor, kind) = compact.split_once('%')?;
+    let k = kind.to_ascii_lowercase();
+    let rowtype = k.contains("rowtype");
+    if !rowtype && !k.starts_with("type") {
+        return None;
+    }
+    if anchor.is_empty() {
+        return None;
+    }
+    Some((anchor.to_string(), rowtype))
+}
+
+/// Usage-based type inference for `%TYPE` anchors that miss the DDL schema.
+/// `code` is the comment-stripped body (literals intact). Returns None when
+/// usage is inconclusive.
+fn infer_decl_type_from_usage(var: &str, code: &str) -> Option<&'static str> {
+    let v = regex::escape(var);
+    let any = |pats: &[&str]| {
+        pats.iter().any(|p| {
+            let full = p.replace("@V@", &v);
+            Regex::new(&format!("(?i){full}")).map(|r| r.is_match(code)).unwrap_or(false)
+        })
+    };
+    if any(&[
+        r"\b@V@\s*::\s*(?:numeric|decimal|int|integer|bigint|smallint|float|double\s+precision|real)",
+        r"\b@V@\s*(?:=|<>|<=|>=|<|>)\s*\d",
+        r"\d\s*(?:=|<>|<=|>=|<|>)\s*\b@V@\b",
+        r"\b@V@\s*[-+*/]\s*(?:\d|\()",
+        r"\b(?:ROUND|TRUNC|ABS|FLOOR|CEIL|MOD|SIGN|POWER|SQRT|GREATEST|LEAST)\s*\([^()]*\b@V@\b",
+        r"\bTO_NUMBER\s*\([^()]*\b@V@\b",
+        r"\b@V@\s*,\s*[-+]?\d+(?:\.\d+)?\s*\)",
+    ]) {
+        return Some("numeric");
+    }
+    if any(&[
+        r"\b@V@\s*::\s*(?:timestamp|timestamptz|date|time)\b",
+        r"\b(?:TO_DATE|TO_TIMESTAMP|ADD_MONTHS|LAST_DAY|MONTHS_BETWEEN)\s*\([^()]*\b@V@\b",
+        r"\b@V@\s*[-+]\s*INTERVAL\b",
+    ]) {
+        return Some("timestamp");
+    }
+    if any(&[
+        r"\b@V@\s*::\s*(?:varchar|char|text|bpchar|character\s+varying)\b",
+        r"\b@V@\s*\|\||\|\|\s*\b@V@\b",
+        r"\b@V@\s+(?:NOT\s+)?(?:I?LIKE)\b",
+        r"\b@V@\s+(?:NOT\s+)?IN\s*\(\s*'",
+        r"\b@V@\s*:=\s*'",
+        r"\b@V@\s*(?:=|<>)\s*'",
+        r"'\s*(?:=|<>)\s*\b@V@\b",
+        r"\b@V@\s*=\s*TO_CHAR\b|\bTO_CHAR\s*\([^()]*\)\s*=\s*\b@V@\b",
+        r"\b(?:SUBSTR|SUBSTRB|INSTR|LENGTH|UPPER|LOWER|TRIM|LTRIM|RTRIM|REPLACE|LPAD|RPAD|TO_CHAR|INITCAP|SOUNDEX|POSITION|OVERLAY|TRANSLATE)\s*\([^()]*\b@V@\b",
+    ]) {
+        return Some("varchar");
+    }
+    None
+}
+
+/// Resolve an `%TYPE`/`%ROWTYPE` anchor to an openGauss type.
+/// %ROWTYPE → the anchor's last segment (composite type = table/view name).
+/// %TYPE → DDL schema hit → usage inference → column-name heuristic → text.
+fn resolve_percent_type(anchor: &str, is_rowtype: bool, ddl_schema: &FnTableSchema, var: &str, usage: &str) -> String {
+    if is_rowtype {
+        return anchor.rsplit('.').next().unwrap_or(anchor).to_string();
+    }
+    if let Some((tbl, col)) = anchor.rsplit_once('.') {
+        let tbl_last = tbl.rsplit('.').next().unwrap_or(tbl);
+        if let Some(cols) = ddl_schema.get(&tbl_last.to_lowercase()) {
+            if let Some(raw) = cols.get(&col.to_lowercase()) {
+                if let Some(t) = oracle_type_to_pg(raw) {
+                    return t;
+                }
+            }
+        }
+        if let Some(t) = infer_decl_type_from_usage(var, usage) {
+            return t.to_string();
+        }
+        return crate::type_map::infer_sql_type_from_column_name(col).to_string();
+    }
+    infer_decl_type_from_usage(var, usage).unwrap_or("text").to_string()
+}
+
+/// Decl-anchored `%TYPE`/`%ROWTYPE` → resolved openGauss types (B4).
+/// Runs on masked text; `usage` is the comment-stripped original body.
+fn resolve_percent_types(body: &str, ddl_schema: &FnTableSchema, usage: &str) -> String {
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    static DECL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = DECL_RE.get_or_init(|| {
+        Regex::new(
+            r"(?im)^([ \t]*[a-z_][\w$]*[ \t]+)((?:[a-z_][\w$]*[ \t]*\.[ \t]*)*[a-z_][\w$]*[ \t]*%(?:TYPE|ROWTYPE))",
+        )
+        .unwrap()
+    });
+    let mut out = String::with_capacity(masked.len());
+    let mut last = 0usize;
+    for m in re.find_iter(&masked) {
+        let caps = re.captures(m.as_str()).unwrap();
+        let g1 = caps.get(1).unwrap().as_str();
+        let ident = g1.trim();
+        if is_decl_blocked_ident(ident) {
+            continue;
+        }
+        // Decl tail on the same line: `:=`, `;`, `,` or EOL.
+        let rest = &masked[m.end()..];
+        let line_end = rest.find('\n').unwrap_or(rest.len());
+        let tail = rest[..line_end].trim_start();
+        if !(tail.starts_with(":=") || tail.starts_with(';') || tail.starts_with(',') || tail.is_empty()) {
+            continue;
+        }
+        let tyraw = caps.get(2).unwrap().as_str();
+        let Some((anchor, rowtype)) = split_percent_anchor(tyraw) else { continue };
+        let pg = resolve_percent_type(&anchor, rowtype, ddl_schema, ident, usage);
+        out.push_str(&masked[last..m.start()]);
+        out.push_str(g1);
+        out.push_str(&pg);
+        last = m.end();
+    }
+    out.push_str(&masked[last..]);
+    crate::generate::mapper::restore_sql_literals(&out, &spans)
+}
+
+/// Common SQL/builtin names that must not be treated as procedure calls.
+fn sql_builtin_name(n: &str) -> bool {
+    matches!(
+        n,
+        "count"
+            | "sum"
+            | "avg"
+            | "min"
+            | "max"
+            | "now"
+            | "current_date"
+            | "current_timestamp"
+            | "localtimestamp"
+            | "current_time"
+            | "current_user"
+            | "session_user"
+            | "user"
+            | "to_char"
+            | "to_date"
+            | "to_timestamp"
+            | "to_number"
+            | "coalesce"
+            | "nullif"
+            | "greatest"
+            | "least"
+            | "abs"
+            | "round"
+            | "trunc"
+            | "mod"
+            | "power"
+            | "sqrt"
+            | "exp"
+            | "ln"
+            | "log"
+            | "floor"
+            | "ceil"
+            | "ceiling"
+            | "sign"
+            | "width_bucket"
+            | "random"
+            | "upper"
+            | "lower"
+            | "initcap"
+            | "length"
+            | "char_length"
+            | "character_length"
+            | "octet_length"
+            | "bit_length"
+            | "substr"
+            | "substring"
+            | "left"
+            | "right"
+            | "lpad"
+            | "rpad"
+            | "repeat"
+            | "replace"
+            | "reverse"
+            | "translate"
+            | "position"
+            | "strpos"
+            | "split_part"
+            | "overlay"
+            | "trim"
+            | "btrim"
+            | "ltrim"
+            | "rtrim"
+            | "concat"
+            | "concat_ws"
+            | "format"
+            | "printf"
+            | "quote_literal"
+            | "quote_ident"
+            | "chr"
+            | "ascii"
+            | "md5"
+            | "encode"
+            | "decode"
+            | "convert"
+            | "convert_from"
+            | "convert_to"
+            | "string_agg"
+            | "array_agg"
+            | "json_agg"
+            | "jsonb_agg"
+            | "exists"
+            | "cast"
+            | "extract"
+            | "date_part"
+            | "date_trunc"
+            | "age"
+            | "justify_days"
+            | "justify_hours"
+            | "justify_interval"
+            | "make_date"
+            | "make_time"
+            | "make_timestamp"
+            | "make_timestamptz"
+            | "generate_series"
+            | "unnest"
+            | "row_number"
+            | "rank"
+            | "dense_rank"
+            | "ntile"
+            | "lag"
+            | "lead"
+            | "first_value"
+            | "last_value"
+            | "nth_value"
+            | "percent_rank"
+            | "cume_dist"
+            | "json_build_object"
+            | "jsonb_build_object"
+            | "to_json"
+            | "to_jsonb"
+            | "isfinite"
+            | "num_nonnulls"
+            | "num_nulls"
+            | "gcd"
+            | "lcm"
+            | "factorial"
+            | "cbrt"
+            | "degrees"
+            | "radians"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "atan2"
+            | "cot"
+            | "pi"
+            | "div"
+            | "bool_and"
+            | "bool_or"
+            | "every"
+            | "stddev"
+            | "stddev_pop"
+            | "stddev_samp"
+            | "var_pop"
+            | "var_samp"
+            | "variance"
+            | "corr"
+            | "covar_pop"
+            | "covar_samp"
+            | "regr_slope"
+            | "regr_intercept"
+            | "regr_count"
+            | "regr_r2"
+            | "regr_avgx"
+            | "regr_avgy"
+            | "regr_sxx"
+            | "regr_syy"
+            | "regr_sxy"
+            | "mode"
+            | "percentile_cont"
+            | "percentile_disc"
+            | "get_byte"
+            | "set_byte"
+            | "get_bit"
+            | "set_bit"
+            | "bit_count"
+            | "array_length"
+            | "cardinality"
+            | "array_to_string"
+            | "string_to_array"
+            | "regexp_replace"
+            | "regexp_match"
+            | "regexp_matches"
+            | "regexp_split_to_array"
+            | "regexp_split_to_table"
+            | "similar_to"
+            | "to_regclass"
+            | "pg_typeof"
+            | "txid_current"
+            | "nextval"
+            | "currval"
+            | "setval"
+            | "lastval"
+            | "format_type"
+            | "obj_description"
+            | "col_description"
+            | "has_table_privilege"
+            | "has_schema_privilege"
+            | "has_database_privilege"
+            | "pg_backend_pid"
+            | "pg_postmaster_start_time"
+            | "version"
+            | "current_setting"
+            | "set_config"
+            | "quote_nullable"
+            | "parse_ident"
+            | "to_regnamespace"
+            | "to_regproc"
+            | "to_regprocedure"
+            | "to_regoper"
+            | "to_regtype"
+            | "pg_get_expr"
+            | "pg_get_indexdef"
+            | "pg_get_constraintdef"
+            | "pg_get_viewdef"
+            | "pg_get_functiondef"
+            | "pg_get_triggerdef"
+            | "pg_get_ruledef"
+            | "pg_get_partkeydef"
+            | "pg_get_statisticsobjdef"
+            | "pg_get_statisticsobjdef_expressions"
+            | "pg_relation_size"
+            | "pg_total_relation_size"
+            | "pg_table_size"
+            | "pg_indexes_size"
+            | "pg_database_size"
+            | "pg_column_size"
+            | "pg_size_pretty"
+            | "pg_relation_filenode"
+            | "pg_filenode_relation"
+            | "pg_tablespace_location"
+            | "pg_ls_dir"
+            | "pg_read_file"
+            | "pg_read_binary_file"
+            | "pg_stat_file"
+            | "pg_ls_logdir"
+            | "pg_ls_waldir"
+            | "pg_ls_tmpdir"
+            | "pg_ls_archive_statusdir"
+            | "pg_ls_replslotdir"
+            | "pg_ls_logicalsnapdir"
+            | "pg_ls_logicalmapdir"
+            | "pg_ls_serialmapdir"
+            | "pg_ls_snapshots"
+            | "pg_current_logfile"
+            | "pg_conf_load_time"
+            | "inet_client_addr"
+            | "inet_client_port"
+            | "inet_server_addr"
+            | "inet_server_port"
+            | "pg_my_temp_schema"
+            | "pg_is_other_temp_schema"
+            | "pg_table_is_visible"
+            | "pg_function_is_visible"
+            | "pg_type_is_visible"
+            | "pg_operator_is_visible"
+            | "pg_opclass_is_visible"
+            | "pg_conversion_is_visible"
+            | "pg_collation_is_visible"
+            | "pg_ts_config_is_visible"
+            | "pg_ts_dict_is_visible"
+            | "pg_ts_parser_is_visible"
+            | "pg_ts_template_is_visible"
+            | "txid_current_snapshot"
+            | "pg_current_xact_id"
+            | "pg_current_xact_id_if_assigned"
+            | "pg_xact_commit_timestamp"
+            | "pg_xact_commit_timestamp_origin"
+            | "pg_last_xact_replay_timestamp"
+            | "pg_last_committed_xact"
+            | "pg_control_checkpoint"
+            | "pg_control_recovery"
+            | "pg_control_init"
+            | "pg_control_system"
+            | "pg_is_in_recovery"
+            | "pg_last_wal_receive_lsn"
+            | "pg_last_wal_replay_lsn"
+            | "pg_last_xlog_receive_location"
+            | "pg_last_xlog_replay_location"
+            | "pg_wal_lsn_diff"
+            | "pg_walfile_name"
+            | "pg_walfile_name_offset"
+    )
+}
+
+/// First in-body call that resolves to a non-function routine, if any —
+/// openGauss cannot deploy a function that calls a procedure (no procedure
+/// objects exist). Function-name hits and SQL builtins are ignored;
+/// `prc_*`/`proc_*` prefixes always block.
+fn blocked_proc_call(masked: &str, ctx: &FnTranslateCtx) -> Option<String> {
+    for caps in call_re().captures_iter(masked) {
+        let q = caps.get(1).map(|m| m.as_str());
+        let n = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        if n.is_empty() {
+            continue;
+        }
+        let nl = n.to_lowercase();
+        let ql = q.map(|x| x.to_lowercase());
+        let qkey = ql.as_ref().map(|qs| format!("{}.{}", qs, nl));
+        // Known function def (bare or qualified) → not a procedure call.
+        if ctx.fn_names.contains(&nl) || qkey.as_ref().is_some_and(|k| ctx.fn_names.contains(k)) {
+            continue;
+        }
+        if nl.starts_with("prc_") || nl.starts_with("proc_") {
+            return Some(n.to_string());
+        }
+        if qkey.as_ref().is_some_and(|k| ctx.proc_names.contains(k)) {
+            return Some(n.to_string());
+        }
+        if ctx.proc_names.contains(&nl) && !sql_builtin_name(&nl) {
+            return Some(n.to_string());
+        }
+    }
+    None
+}
+
+/// Resolve the function RETURN type, including `%TYPE`/`%ROWTYPE` anchors.
+fn resolve_return_type(raw: &str, ddl_schema: &FnTableSchema) -> Option<String> {
+    let t = raw.trim();
+    if t.contains('%') {
+        let (anchor, kind) = t.split_once('%')?;
+        let k = kind.trim().to_lowercase();
+        if k.contains("rowtype") {
+            let a: String = anchor.chars().filter(|c| !c.is_whitespace()).collect();
+            return Some(a.rsplit('.').next().unwrap_or(&a).to_string());
+        }
+        if k.starts_with("type") {
+            let a: String = anchor.chars().filter(|c| !c.is_whitespace()).collect();
+            if let Some((tbl, col)) = a.rsplit_once('.') {
+                let tbl_last = tbl.rsplit('.').next().unwrap_or(tbl);
+                if let Some(cols) = ddl_schema.get(&tbl_last.to_lowercase()) {
+                    if let Some(raw2) = cols.get(&col.to_lowercase()) {
+                        if let Some(t2) = oracle_type_to_pg(raw2) {
+                            return Some(t2);
+                        }
+                    }
+                }
+                return Some(crate::type_map::infer_sql_type_from_column_name(col).to_string());
+            }
+            return Some("text".to_string());
+        }
+        return None;
+    }
+    oracle_type_to_pg(t)
+}
+
+/// `translate_param` with `%TYPE`/`%ROWTYPE` resolution against the DDL
+/// schema and the function body (for usage inference).
+fn translate_param_ctx(p: &str, ddl_schema: &FnTableSchema, usage: &str) -> Option<String> {
+    let p = p.trim();
+    if p.is_empty() {
+        return None;
+    }
+    let (head, default) = match find_top_level_keyword(p, "DEFAULT") {
+        Some(i) => (&p[..i], Some(p[i + "DEFAULT".len()..].trim())),
+        None => (p, None),
+    };
+    let head = head.trim();
+    let mut rest = head;
+    let mut mode = "";
+    let first = rest.split_whitespace().next()?;
+    let fu = first.to_ascii_uppercase();
+    if fu == "IN" || fu == "OUT" || fu == "INOUT" || fu == "IN OUT" {
+        mode = match fu.as_str() {
+            "OUT" => "OUT",
+            "INOUT" => "INOUT",
+            _ => "IN",
+        };
+        rest = rest[first.len()..].trim_start();
+        if mode == "IN" && rest.to_ascii_uppercase().starts_with("OUT ") {
+            mode = "INOUT";
+            rest = rest[4..].trim_start();
+        }
+    }
+    let name_end = rest.find(|c: char| c.is_whitespace() || c == '(').unwrap_or(rest.len());
+    if name_end == 0 {
+        return None;
+    }
+    let name = &rest[..name_end];
+    if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+        return None;
+    }
+    let mut tail = rest[name_end..].trim();
+    for (kw, m) in [("IN OUT", "INOUT"), ("OUT", "OUT"), ("IN", "IN"), ("INOUT", "INOUT")] {
+        if tail.len() >= kw.len() && tail[..kw.len()].eq_ignore_ascii_case(kw) {
+            let after = tail[kw.len()..].chars().next();
+            if after.is_none() || after.is_some_and(|c| c.is_whitespace() || c == '(') {
+                mode = m;
+                tail = tail[kw.len()..].trim_start();
+                break;
+            }
+        }
+    }
+    let pg_type = if tail.contains('%') {
+        let (anchor, rowtype) = split_percent_anchor(tail)?;
+        resolve_percent_type(&anchor, rowtype, ddl_schema, name, usage)
+    } else {
+        oracle_type_to_pg(tail)?
+    };
+    let mut out = String::new();
+    if !mode.is_empty() && mode != "IN" {
+        out.push_str(mode);
+        out.push(' ');
+    }
+    out.push_str(name);
+    out.push(' ');
+    out.push_str(&pg_type);
+    if let Some(d) = default {
+        out.push_str(" DEFAULT ");
+        out.push_str(d);
+    }
+    Some(out)
+}
+
 /// Mechanically migrate an Oracle-dialect function definition to an
 /// openGauss-deployable `CREATE FUNCTION`. Accepts both standalone
 /// `CREATE [OR REPLACE] FUNCTION …` text and package-body member
@@ -967,64 +2077,131 @@ fn rewrite_add_months(body: &str) -> String {
 /// source-line slice in extract.rs). Returns None when the definition uses
 /// constructs with no openGauss plpgsql equivalent.
 pub fn translate_oracle_fn_ddl(ddl: &str) -> Option<String> {
+    let schema = FnTableSchema::new();
+    let fns = HashSet::new();
+    let procs = HashSet::new();
+    translate_oracle_fn_ddl_ctx(ddl, &FnTranslateCtx { ddl_schema: &schema, fn_names: &fns, proc_names: &procs })
+}
+
+/// Context-aware variant of [`translate_oracle_fn_ddl`].
+pub fn translate_oracle_fn_ddl_ctx(ddl: &str, ctx: &FnTranslateCtx) -> Option<String> {
+    translate_oracle_fn_ddl_diag(ddl, ctx).ok()
+}
+
+/// Byte length of leading whitespace + `--`/`/* */` comments — used to skip
+/// trivia before header keywords (`) --c\n RETURN …`).
+fn sql_trivia_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    let mut i = 0;
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if s[i..].starts_with("--") {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if s[i..].starts_with("/*") {
+            match s[i..].find("*/") {
+                Some(e) => {
+                    i += e + 2;
+                    continue;
+                }
+                None => return s.len(),
+            }
+        }
+        return i;
+    }
+}
+
+/// Diagnostic variant — `Err` carries a short tag naming the construct that
+/// blocked deployment (used for per-entry FUNCTION_DEPLOYMENT_GAP reasons).
+fn translate_oracle_fn_ddl_diag(ddl: &str, ctx: &FnTranslateCtx) -> Result<String, String> {
     let text = ddl.trim();
-    if text.is_empty() || untranslatable_re().is_match(text) {
-        return None;
+    if text.is_empty() {
+        return Err("空 DDL".to_string());
+    }
+    let (masked_head, _) = crate::generate::mapper::mask_sql_literals(text);
+    if let Some(tag) = hard_gap_tag(&masked_head) {
+        return Err(format!("Oracle 专有构造 — {tag}"));
     }
     // Locate `FUNCTION` keyword; tolerate optional CREATE [OR REPLACE]
-    // [EDITIONABLE|NONEDITIONABLE] prefix, or bare member form.
+    // [EDITIONABLE|NONEDITIONABLE] prefix, leading comments, or bare member
+    // form.
     let fn_kw = Regex::new(r"(?i)\bFUNCTION\b").unwrap();
-    let m = fn_kw.find(text)?;
+    let Some(m) = fn_kw.find(text) else { return Err("缺少 FUNCTION 关键字".to_string()) };
     let prefix = text[..m.start()].trim();
     if !prefix.is_empty() {
-        let ok =
+        let create_ok =
             Regex::new(r"(?i)^CREATE(\s+OR\s+REPLACE)?(\s+EDITIONABLE|\s+NONEDITIONABLE)?$").unwrap().is_match(prefix);
-        if !ok {
-            return None;
+        let comment_only = strip_sql_comments(prefix).trim().is_empty();
+        if !create_ok && !comment_only {
+            return Err("非 CREATE FUNCTION 头".to_string());
         }
     }
     let after_kw = &text[m.end()..];
-    // Name: `[schema.]name` up to `(`.
-    let open = after_kw.find('(')?;
-    let name_raw = after_kw[..open].trim();
+    // Header: `name[(params)] RETURN type IS|AS body END [name];` — the
+    // parameter list is optional (`FUNCTION f RETURN t IS …`).
+    let ret_m = Regex::new(r"(?i)\bRETURN\b").unwrap().find(after_kw);
+    let open = after_kw.find('(');
+    let (name_raw, params_raw, rest) = match (open, ret_m) {
+        // `RETURN` before any `(` → bare `FUNCTION name RETURN …` form.
+        (None, Some(r)) => (after_kw[..r.start()].trim().to_string(), String::new(), &after_kw[r.start()..]),
+        (Some(o), Some(r)) if r.start() < o => {
+            (after_kw[..r.start()].trim().to_string(), String::new(), &after_kw[r.start()..])
+        }
+        (Some(o), _) => {
+            let Some(close) = match_paren(after_kw, o) else {
+                return Err("参数表括号不配对".to_string());
+            };
+            (
+                after_kw[..o].trim().to_string(),
+                strip_sql_comments(&after_kw[o + 1..close]),
+                after_kw[close + 1..].trim_start(),
+            )
+        }
+        (None, None) => return Err("缺少参数表与 RETURN".to_string()),
+    };
     let name_re = Regex::new(r"(?i)^[a-z_][\w$]*(\s*\.\s*[a-z_][\w$]*)?$").unwrap();
-    if !name_re.is_match(name_raw) {
-        return None;
+    if !name_re.is_match(&name_raw) {
+        return Err("函数名非法".to_string());
     }
     // Bare name for CREATE (schema qualifier stripped — functions deploy
     // into the itest current schema so unqualified `fnc_*()` call sites
     // resolve via search_path).
     let bare_name = name_raw.rsplit('.').next().unwrap().trim().to_string();
-    let close = match_paren(after_kw, open)?;
-    let params_raw = strip_sql_comments(&after_kw[open + 1..close]);
-    let mut pg_params = Vec::new();
-    if !params_raw.trim().is_empty() {
-        for p in split_top_level_commas(&params_raw) {
-            pg_params.push(translate_param(&p)?);
-        }
-    }
-    // After `)`: `RETURN <type> [modifiers] IS|AS <body> END [name];`
-    let rest = after_kw[close + 1..].trim_start();
+    // After `)` (or bare name): `RETURN <type> [modifiers] IS|AS <body> END [name];`
+    // Oracle sources routinely put `--`/`/* */` comments between `)` and
+    // `RETURN` — skip leading trivia before anchoring on RETURN.
+    let trivia = sql_trivia_len(rest);
+    let rest_head = &rest[trivia..];
     let ret_kw = Regex::new(r"(?i)^RETURN\b").unwrap();
-    let rm = ret_kw.find(rest)?;
-    let after_return = rest[rm.end()..].trim_start();
+    let Some(rm) = ret_kw.find(rest_head) else { return Err("缺少 RETURN 子句".to_string()) };
+    let after_return = {
+        let off = trivia + rm.end();
+        let t2 = sql_trivia_len(&rest[off..]);
+        rest[off + t2..].trim_start()
+    };
     // Return type runs until the IS/AS body opener.
     let is_as = Regex::new(r"(?i)\b(IS|AS)\b").unwrap();
-    let im = is_as.find(after_return)?;
-    let ret_type_raw = after_return[..im.start()].trim();
+    let Some(im) = is_as.find(after_return) else { return Err("缺少 IS/AS 体分隔".to_string()) };
+    let ret_type_raw = strip_sql_comments(&after_return[..im.start()]).trim().to_string();
     // Strip trailing Oracle function modifiers (DETERMINISTIC etc.).
-    let ret_type = strip_return_modifiers(ret_type_raw)?;
-    let pg_ret = oracle_type_to_pg(&ret_type)?;
+    let Some(ret_type) = strip_return_modifiers(&ret_type_raw) else {
+        return Err("RETURN 类型为空或含非法修饰".to_string());
+    };
     let body_region = &after_return[im.end()..];
     // Body ends at the LAST top-level `END` keyword (function terminator);
     // inner `END IF;`/`END LOOP;` occur earlier. Require only an optional
     // routine name + `;` + `/` after it.
     let end_matches: Vec<_> = Regex::new(r"(?i)\bEND\b").unwrap().find_iter(body_region).collect();
-    let last_end = end_matches.last()?;
+    let Some(last_end) = end_matches.last() else { return Err("函数体缺少 END".to_string()) };
     let tail = body_region[last_end.end()..].trim();
     let tail_ok = Regex::new(r"(?i)^([a-z_][\w$]*)?\s*;?\s*/?\s*$").unwrap().is_match(tail);
     if !tail_ok {
-        return None;
+        return Err("END 之后存在多余内容".to_string());
     }
     let body = &body_region[..last_end.end()];
     // Custom/qualified types in declarations have no openGauss equivalent —
@@ -1032,14 +2209,57 @@ pub fn translate_oracle_fn_ddl(ddl: &str) -> Option<String> {
     // column qualifiers like `t.col` do not false-positive).
     let decl_end = first_begin_pos(body).unwrap_or(body.len());
     if qualified_decl_re().is_match(&body[..decl_end]) {
-        return None;
+        return Err("声明区使用限定自定义类型（schema.type）".to_string());
     }
+    // Usage code for %TYPE inference: comments stripped, literals intact.
+    let usage_code = strip_sql_comments(&rename_reserved_vars(body));
     // Declaration types must be openGauss-valid or CREATE FUNCTION fails at
     // deploy time; unmappable decl types keep the function in GAP.
-    let body = fix_declaration_types(body)?;
+    let body = rename_reserved_vars(body);
+    // B4: %TYPE/%ROWTYPE anchors → DDL schema / usage / column-name / text.
+    let body = resolve_percent_types(&body, ctx.ddl_schema, &usage_code);
+    // B3: CONSTANT modifier dropped — before decl-type mapping so the
+    // revealed Oracle type keyword is still rewritten.
+    let body = rewrite_constant(&body);
+    let Some(body) = fix_declaration_types(&body) else {
+        return Err("声明类型无法映射为 openGauss 类型".to_string());
+    };
     let body = rewrite_body_dialect(&body);
+    // B1: NVL2/DECODE → CASE.
+    let body = rewrite_case_fns(&body);
+    // Oracle '' ≡ NULL.
+    let body = rewrite_empty_strings(&body);
+    // B2: ROWNUM → LIMIT/OFFSET / row_number().
+    let Some(body) = rewrite_rownum(&body) else {
+        return Err("ROWNUM 谓词形态无法忠实翻译".to_string());
+    };
+    // B5: CURSOR … IS q → FOR .. IN q LOOP.
+    let body = rewrite_cursor_for(&body);
     let body = unwrap_intervaltonum(&body);
     let body = rewrite_add_months(&body);
+    let body = rewrite_todate_now(&body, &HashSet::new());
+    // Whatever Oracle-only surface remains (unrewritable ROWNUM shapes,
+    // FETCH/OPEN cursor ops, GOTO, procedure calls, …) keeps the function
+    // in FUNCTION_DEPLOYMENT_GAP.
+    let (res_masked, _) = crate::generate::mapper::mask_sql_literals(&body);
+    if let Some(tag) = residual_gap_tag(&res_masked) {
+        return Err(format!("重写后残留 Oracle 构造 — {tag}"));
+    }
+    if let Some(callee) = blocked_proc_call(&res_masked, ctx) {
+        return Err(format!("函数体调用存储过程/非常规函数 — {callee}"));
+    }
+    let mut pg_params = Vec::new();
+    if !params_raw.trim().is_empty() {
+        for p in split_top_level_commas(&params_raw) {
+            let Some(tp) = translate_param_ctx(&p, ctx.ddl_schema, &usage_code) else {
+                return Err("参数类型无法映射为 openGauss 类型".to_string());
+            };
+            pg_params.push(tp);
+        }
+    }
+    let Some(pg_ret) = resolve_return_type(&ret_type, ctx.ddl_schema) else {
+        return Err("RETURN 类型无法映射为 openGauss 类型".to_string());
+    };
     // openGauss plpgsql requires the DECLARE keyword before declarations
     // (Oracle IS-section decls have none) — inject it when the pre-BEGIN
     // section has real content beyond comments.
@@ -1054,7 +2274,7 @@ pub fn translate_oracle_fn_ddl(ddl: &str) -> Option<String> {
     out.push_str("\nLANGUAGE plpgsql\nAS $fn$\n");
     out.push_str(body.trim());
     out.push_str("\n$fn$;");
-    Some(out)
+    Ok(out)
 }
 
 /// Drop Oracle routine modifiers trailing the RETURN type
@@ -1149,11 +2369,11 @@ mod tests {
     fn oracle_dialect_fn_is_gap_not_deployed() {
         // #166: mechanically translatable Oracle DDL is no longer a GAP —
         // it is rewritten to openGauss plpgsql and deployed. This fixture
-        // uses `%TYPE`, which has no equivalent, so it must stay GAP.
-        let oracle_untranslatable = ORACLE_DDL.replace("RETURN VARCHAR2 IS", "RETURN t%ROWTYPE IS");
+        // uses DBMS_* (hard-reject surface), so it must stay GAP.
+        let oracle_untranslatable = ORACLE_DDL.replace("BEGIN", "BEGIN\n  DBMS_OUTPUT.PUT_LINE('x');");
         let func = fn_def("BIGFUND", "FNC_COM_GETDAY", &oracle_untranslatable, "/src/fnc_com_getday.sql");
         let caller = proc_with_dml("PKG_CSBS", "prc_x", "INSERT INTO t SELECT fnc_com_getday('001','20240101')");
-        let deps = analyze(&[pkg("PKG_CSBS", vec![caller]), pkg("BIGFUND", vec![func])], &[]);
+        let deps = analyze(&[pkg("PKG_CSBS", vec![caller]), pkg("BIGFUND", vec![func])], &[], &HashMap::new());
         assert_eq!(deps.deps.len(), 1);
         let d = &deps.deps[0];
         assert_eq!(d.function, "fnc_com_getday");
@@ -1166,7 +2386,7 @@ mod tests {
     fn issue_166_oracle_ddl_translates_to_opengauss() {
         let func = fn_def("BIGFUND", "FNC_COM_GETDAY", ORACLE_DDL, "/src/fnc_com_getday.sql");
         let caller = proc_with_dml("PKG_CSBS", "prc_x", "INSERT INTO t SELECT fnc_com_getday('001','20240101')");
-        let deps = analyze(&[pkg("PKG_CSBS", vec![caller]), pkg("BIGFUND", vec![func])], &[]);
+        let deps = analyze(&[pkg("PKG_CSBS", vec![caller]), pkg("BIGFUND", vec![func])], &[], &HashMap::new());
         assert_eq!(deps.deps.len(), 1);
         assert!(deps.deps[0].deployable, "{}", deps.deps[0].gap_reason);
         // Bare + schema-qualified variants (BIGFUND. qualifier → schema bigfund).
@@ -1221,11 +2441,15 @@ mod tests {
     #[test]
     fn issue_166_untranslatable_constructs_stay_gap() {
         for body in [
-            "v_x t%TYPE; BEGIN NULL; END;",
-            "BEGIN DBMS_OUTPUT.PUT_LINE('x'); END;",
-            "CURSOR c IS SELECT 1 FROM t; BEGIN NULL; END;",
             "BEGIN GOTO done; <<done>> NULL; END;",
             "BEGIN EXECUTE IMMEDIATE 'SELECT 1'; END;",
+            "BEGIN DBMS_OUTPUT.PUT_LINE('x'); END;",
+            // Explicit cursor ops have no mechanical equivalent.
+            "CURSOR c IS SELECT 1 FROM t; v_x NUMBER; BEGIN OPEN c; FETCH c INTO v_x; CLOSE c; END;",
+            // RETURN QUERY / SQL% attributes.
+            "BEGIN RETURN QUERY SELECT 1 FROM t; END;",
+            // Procedure call inside a function body.
+            "BEGIN prc_some_proc(1); END;",
         ] {
             let ddl = format!("CREATE OR REPLACE FUNCTION f(a VARCHAR2) RETURN VARCHAR2 IS\n{body}\n/");
             assert!(translate_oracle_fn_ddl(&ddl).is_none(), "should reject: {body}");
@@ -1236,7 +2460,7 @@ mod tests {
     fn pg_dialect_fn_is_deployed_to_both_artifacts() {
         let func = fn_def("UTIL", "FNC_NEXT_SEQ", PG_DDL, "/src/fnc_next_seq.sql");
         let caller = proc_with_dml("PKG_A", "prc_y", "SELECT fnc_next_seq() FROM dual");
-        let deps = analyze(&[pkg("PKG_A", vec![caller]), pkg("UTIL", vec![func])], &[]);
+        let deps = analyze(&[pkg("PKG_A", vec![caller]), pkg("UTIL", vec![func])], &[], &HashMap::new());
         assert_eq!(deps.deps.len(), 1);
         assert!(deps.deps[0].deployable);
         assert_eq!(deps.deployable_ddls.len(), 1);
@@ -1251,7 +2475,7 @@ mod tests {
     #[test]
     fn missing_fn_prefixed_callee_is_gap() {
         let caller = proc_with_dml("PKG_B", "prc_z", "SELECT fnc_totally_missing(1) FROM t");
-        let deps = analyze(&[pkg("PKG_B", vec![caller])], &[]);
+        let deps = analyze(&[pkg("PKG_B", vec![caller])], &[], &HashMap::new());
         assert_eq!(deps.deps.len(), 1);
         assert!(!deps.deps[0].deployable);
         assert_eq!(deps.deps[0].source_file, "-");
@@ -1265,7 +2489,7 @@ mod tests {
             "prc_w",
             "SELECT to_char(now(),'yyyymmdd'), count(*), sum(x), coalesce(a,b) FROM t WHERE upper(s) = 'A'",
         );
-        let deps = analyze(&[pkg("PKG_C", vec![caller])], &[]);
+        let deps = analyze(&[pkg("PKG_C", vec![caller])], &[], &HashMap::new());
         assert!(deps.deps.is_empty(), "{:?}", deps.deps.iter().map(|d| &d.function).collect::<Vec<_>>());
     }
 
@@ -1279,7 +2503,7 @@ mod tests {
         );
         pm.is_function = true;
         let caller = proc_with_dml("PKG_D", "prc_v", "SELECT fnc_com_getday('001','20240101') FROM t");
-        let deps = analyze(&[pkg("PKG_D", vec![caller]), pkg("PKG_UTIL_RATE", vec![pm])], &[]);
+        let deps = analyze(&[pkg("PKG_D", vec![caller]), pkg("PKG_UTIL_RATE", vec![pm])], &[], &HashMap::new());
         assert_eq!(deps.deps.len(), 1);
         assert!(!deps.deps[0].deployable);
         assert!(deps.deps[0].gap_reason.contains("package member"), "{}", deps.deps[0].gap_reason);
@@ -1288,8 +2512,8 @@ mod tests {
     #[test]
     fn proc_sql_fn_gaps_reports_only_gap_fns() {
         // #166: translatable Oracle DDL deploys, so the GAP fixture needs an
-        // untranslatable construct (%ROWTYPE) to remain a gap.
-        let oracle_gap = ORACLE_DDL.replace("RETURN VARCHAR2 IS", "RETURN t%ROWTYPE IS");
+        // untranslatable construct (DBMS_*) to remain a gap.
+        let oracle_gap = ORACLE_DDL.replace("BEGIN", "BEGIN\n  DBMS_OUTPUT.PUT_LINE('x');");
         let func = fn_def("BIGFUND", "FNC_COM_GETDAY", &oracle_gap, "/src/f.sql");
         let pg = fn_def("UTIL", "FNC_NEXT_SEQ", PG_DDL, "/src/g.sql");
         let caller = proc_with_dml(
@@ -1297,8 +2521,11 @@ mod tests {
             "prc_u",
             "SELECT fnc_com_getday('001','20240101'), fnc_next_seq(), to_char(now(),'yyyymmdd') FROM t",
         );
-        let deps =
-            analyze(&[pkg("PKG_E", vec![caller.clone()]), pkg("BIGFUND", vec![func]), pkg("UTIL", vec![pg])], &[]);
+        let deps = analyze(
+            &[pkg("PKG_E", vec![caller.clone()]), pkg("BIGFUND", vec![func]), pkg("UTIL", vec![pg])],
+            &[],
+            &HashMap::new(),
+        );
         let gaps = proc_sql_fn_gaps(&caller, &deps);
         assert_eq!(gaps, vec!["BIGFUND.FNC_COM_GETDAY".to_string()]);
     }
@@ -1312,23 +2539,23 @@ mod tests {
             "write_mt_content",
             "SELECT instr(#{pCode}, pkg_mt_constant.bound_left_char, -1) FROM sys_dummy",
         );
-        let deps = analyze(&[pkg("PKG_MT_HANDLE", vec![caller.clone()])], &[]);
+        let deps = analyze(&[pkg("PKG_MT_HANDLE", vec![caller.clone()])], &[], &HashMap::new());
         assert_eq!(proc_sql_external_refs(&caller, &deps), vec!["pkg_mt_constant.bound_left_char".to_string()]);
 
         // `pkg.fn(` calls belong to proc_sql_fn_gaps — not external refs.
         let caller2 = proc_with_dml("PKG_G", "prc_c", "SELECT pkg_util.fnc_com_getday('a','b') FROM t");
-        let deps2 = analyze(&[pkg("PKG_G", vec![caller2.clone()])], &[]);
+        let deps2 = analyze(&[pkg("PKG_G", vec![caller2.clone()])], &[], &HashMap::new());
         assert!(proc_sql_external_refs(&caller2, &deps2).is_empty());
 
         // Table-alias column refs and string literals never match.
         let caller3 =
             proc_with_dml("PKG_H", "prc_d", "SELECT t.inst_num, 'pkg_fake.const' FROM t WHERE t.x = pkg_fake.y");
-        let deps3 = analyze(&[pkg("PKG_H", vec![caller3.clone()])], &[]);
+        let deps3 = analyze(&[pkg("PKG_H", vec![caller3.clone()])], &[], &HashMap::new());
         assert_eq!(proc_sql_external_refs(&caller3, &deps3), vec!["pkg_fake.y".to_string()]);
 
         // Non-`pkg_` package qualifier (BIGFUND is a known package name).
         let caller4 = proc_with_dml("PKG_I", "prc_e", "SELECT bigfund.SUCC_INFO FROM t");
-        let deps4 = analyze(&[pkg("PKG_I", vec![caller4.clone()]), pkg("BIGFUND", vec![])], &[]);
+        let deps4 = analyze(&[pkg("PKG_I", vec![caller4.clone()]), pkg("BIGFUND", vec![])], &[], &HashMap::new());
         assert_eq!(proc_sql_external_refs(&caller4, &deps4), vec!["bigfund.SUCC_INFO".to_string()]);
     }
 
@@ -1338,9 +2565,160 @@ mod tests {
         let caller = proc_with_dml("PKG_F", "prc_t", "SELECT fnc_com_getday('001','20240101') FROM t");
         // Function lives only in the dropped set — the dep must still resolve
         // (#166: this Oracle DDL is mechanically translatable → deployable).
-        let deps = analyze(&[pkg("PKG_F", vec![caller])], &[pkg("BIGFUND", vec![func])]);
+        let deps = analyze(&[pkg("PKG_F", vec![caller])], &[pkg("BIGFUND", vec![func])], &HashMap::new());
         assert_eq!(deps.deps.len(), 1);
         assert!(deps.deps[0].deployable);
         assert!(deps.deps[0].source_file.ends_with("fnc_com_getday.sql"));
+    }
+
+    // ── #166 Phase 1/2 bucket fixtures ──
+
+    fn translate(body: &str) -> Option<String> {
+        let ddl = format!("CREATE OR REPLACE FUNCTION f(a VARCHAR2) RETURN VARCHAR2 IS\n{body}\n/");
+        translate_oracle_fn_ddl(&ddl)
+    }
+
+    #[test]
+    fn issue_166_b1_nvl2_decode_become_case() {
+        let sql = translate("BEGIN RETURN NVL2(a, 'x', DECODE(b, '1', 'y', 'z')); END;")
+            .expect("NVL2/DECODE should translate");
+        assert!(sql.contains("CASE WHEN a IS NOT NULL THEN 'x'"), "{sql}");
+        // DECODE(b,'1','y','z') → CASE b WHEN '1' THEN 'y' ELSE 'z' END
+        assert!(sql.contains("CASE b WHEN '1' THEN 'y' ELSE 'z' END"), "{sql}");
+        assert!(!sql.contains("NVL2"), "{sql}");
+        assert!(!sql.contains("DECODE("), "{sql}");
+    }
+
+    #[test]
+    fn issue_166_b2_rownum_becomes_limit() {
+        // `AND rownum = 1` inside a subquery → LIMIT 1 on that query.
+        let sql =
+            translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM (SELECT a FROM t WHERE a = 1 AND rownum = 1); END;")
+                .expect("rownum predicate should translate");
+        assert!(sql.contains("LIMIT 1"), "{sql}");
+        assert!(!sql.contains("rownum"), "{sql}");
+        // `WHERE rownum <= 1` sole condition → WHERE dropped, LIMIT added.
+        let sql2 = translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum <= 1; END;")
+            .expect("rownum<=1 should translate");
+        assert!(sql2.contains("LIMIT 1"), "{sql2}");
+        assert!(!sql2.contains("WHERE rownum"), "{sql2}");
+        // Bare ROWNUM in SELECT list → row_number() over ().
+        let sql3 = translate("BEGIN RETURN rownum; END;").expect("bare rownum should translate");
+        assert!(sql3.contains("row_number() over ()"), "{sql3}");
+        // `rownum > 5` → OFFSET 5.
+        let sql4 = translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum > 5; END;")
+            .expect("rownum>n should translate");
+        assert!(sql4.contains("OFFSET 5"), "{sql4}");
+    }
+
+    #[test]
+    fn issue_166_b3_constant_modifier_dropped() {
+        let sql = translate("k1 CONSTANT NUMBER := 5;\nv_x NUMBER;\nBEGIN\nv_x := k1;\nEND;")
+            .expect("CONSTANT should translate");
+        assert!(!sql.contains("CONSTANT"), "{sql}");
+        assert!(sql.contains("k1  numeric"), "{sql}");
+        assert!(sql.contains("v_x numeric"), "{sql}");
+    }
+
+    #[test]
+    fn issue_166_b4_percent_type_resolves_via_ddl_schema() {
+        // %TYPE anchor resolved through the CREATE TABLE schema map.
+        let mut schema = FnTableSchema::new();
+        schema.insert(
+            "par_sys_securities".to_string(),
+            HashMap::from([("stock_kind".to_string(), "character varying(2)".to_string())]),
+        );
+        let ddl = "CREATE OR REPLACE FUNCTION f(p_x VARCHAR2) RETURN VARCHAR2 IS\n  v_kind par_sys_securities.stock_kind%TYPE;\nBEGIN\n  RETURN v_kind;\nEND;\n/";
+        let schema_ref = &schema;
+        let fns = HashSet::new();
+        let procs = HashSet::new();
+        let sql = translate_oracle_fn_ddl_ctx(
+            ddl,
+            &FnTranslateCtx { ddl_schema: schema_ref, fn_names: &fns, proc_names: &procs },
+        )
+        .expect("%TYPE should resolve via ddl schema");
+        assert!(sql.contains("v_kind varchar(2)"), "{sql}");
+        // %ROWTYPE → composite type = anchor's last segment.
+        let ddl2 =
+            "CREATE OR REPLACE FUNCTION f() RETURN par_sys_securities%ROWTYPE IS\nBEGIN\n  RETURN NULL;\nEND;\n/";
+        let sql2 = translate_oracle_fn_ddl_ctx(
+            ddl2,
+            &FnTranslateCtx { ddl_schema: schema_ref, fn_names: &fns, proc_names: &procs },
+        )
+        .expect("%ROWTYPE return should resolve to composite type");
+        assert!(sql2.contains("RETURNS par_sys_securities"), "{sql2}");
+    }
+
+    #[test]
+    fn issue_166_b4_percent_type_usage_fallback() {
+        // No DDL schema hit → usage inference (`:= '…'` → varchar).
+        let ddl = "CREATE OR REPLACE FUNCTION f() RETURN VARCHAR2 IS\n  v_flag missing_tbl.col%TYPE := '1';\nBEGIN\n  RETURN v_flag;\nEND;\n/";
+        let sql = translate_oracle_fn_ddl(ddl).expect("%TYPE usage fallback should translate");
+        assert!(sql.contains("v_flag varchar"), "{sql}");
+    }
+
+    #[test]
+    fn issue_166_b5_cursor_for_inlined() {
+        let sql = translate(
+            "v_x NUMBER; CURSOR c IS SELECT a FROM t WHERE a > 0; BEGIN FOR r IN c LOOP v_x := v_x + 1; END LOOP; END;",
+        )
+        .expect("cursor FOR..IN should inline the query");
+        assert!(!sql.contains("CURSOR"), "{sql}");
+        assert!(sql.contains("FOR r IN SELECT a FROM t WHERE a > 0 LOOP"), "{sql}");
+    }
+
+    #[test]
+    fn issue_166_empty_string_is_null() {
+        let sql = translate("v_x VARCHAR2(10) := ''; BEGIN IF v_x = '' THEN RETURN 'e'; END IF; END;")
+            .expect("empty strings should translate");
+        assert!(sql.contains(":= NULL"), "{sql}");
+        assert!(sql.contains("v_x = NULL"), "{sql}");
+        // Non-empty literals untouched.
+        assert!(sql.contains("RETURN 'e'"), "{sql}");
+    }
+
+    #[test]
+    fn issue_166_proc_call_blocks_deploy() {
+        // A call to a known non-function routine can never deploy.
+        let mut schema = FnTableSchema::new();
+        let _ = &mut schema;
+        let fns = HashSet::from(["fnc_ok".to_string()]);
+        let procs = HashSet::from(["prc_bad".to_string(), "pkg_x.prc_bad".to_string()]);
+        let ddl = "CREATE OR REPLACE FUNCTION f() RETURN NUMBER IS\nBEGIN\n  prc_bad(1);\n  RETURN 1;\nEND;\n/";
+        let ctx = FnTranslateCtx { ddl_schema: &schema, fn_names: &fns, proc_names: &procs };
+        assert!(translate_oracle_fn_ddl_ctx(ddl, &ctx).is_none());
+        // Same call to a *function* name is fine.
+        let ddl2 = "CREATE OR REPLACE FUNCTION f() RETURN NUMBER IS\nBEGIN\n  RETURN fnc_ok();\nEND;\n/";
+        let sql2 = translate_oracle_fn_ddl_ctx(ddl2, &ctx).expect("function call should pass");
+        assert!(sql2.contains("fnc_ok()"), "{sql2}");
+    }
+
+    #[test]
+    fn issue_166_comment_between_paren_and_return() {
+        // Real corpus shape: `) --comment\n RETURN type IS …` must not be
+        // rejected as "missing RETURN".
+        let ddl = "FUNCTION f(p_x IN VARCHAR2) --尾注释\n  RETURN NUMBER IS\nBEGIN\n  RETURN 1;\nEND f;";
+        let sql = translate_oracle_fn_ddl(ddl).expect("comment before RETURN should translate");
+        assert!(sql.contains("RETURNS numeric"), "{sql}");
+        // And the diagnostic names a real blocker, not a phantom header error.
+        let ddl2 = "FUNCTION g(p_x IN VARCHAR2) --c\n RETURN NUMBER IS\nBEGIN\n  prc_helper(1);\n  RETURN 1;\nEND g;";
+        let schema = FnTableSchema::new();
+        let fns = HashSet::new();
+        let procs = HashSet::from(["prc_helper".to_string()]);
+        let ctx = FnTranslateCtx { ddl_schema: &schema, fn_names: &fns, proc_names: &procs };
+        assert!(translate_oracle_fn_ddl_ctx(ddl2, &ctx).is_none());
+        assert_eq!(
+            translate_oracle_fn_ddl_diag(ddl2, &ctx).unwrap_err(),
+            "函数体调用存储过程/非常规函数 — prc_helper"
+        );
+    }
+
+    #[test]
+    fn issue_166_no_paren_member_form() {
+        // `FUNCTION f RETURN t IS …` without a parameter list.
+        let member = "FUNCTION getflag RETURN NUMBER IS\nBEGIN\n  RETURN 1;\nEND getflag;";
+        let sql = translate_oracle_fn_ddl(member).expect("no-paren member should translate");
+        assert!(sql.contains("CREATE OR REPLACE FUNCTION getflag()"), "{sql}");
+        assert!(sql.contains("RETURNS numeric"), "{sql}");
     }
 }
