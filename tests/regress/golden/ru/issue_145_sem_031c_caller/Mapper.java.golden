@@ -1,0 +1,9 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Sem031cCallerMapper {
+
+    // No direct DML operations for pkg_sem031c_caller
+}

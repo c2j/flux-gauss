@@ -1,0 +1,86 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue165fragMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql
+public class Issue165fragService {
+    private static final Logger log = LoggerFactory.getLogger(Issue165fragService.class);
+
+    private final Issue165fragMapper issue165fragMapper;
+
+    public Issue165fragService(Issue165fragMapper issue165fragMapper) {
+        this.issue165fragMapper = issue165fragMapper;
+    }
+
+    // Source: pkg_issue165frag.branch_val (PROCEDURE) — {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:21-31
+    @Transactional
+    public void branchVal(String pFlag) {
+        String vSql = null;
+        String vVal = null;
+        vSql = "DELETE FROM issue165_t WHERE 1=1";
+        if (java.util.Objects.equals(pFlag, "Y")) {
+            vVal = "Y";
+            vSql = String.valueOf(String.valueOf(vSql).concat(String.valueOf(" AND code = "))).concat(String.valueOf(vVal));
+        }
+        issue165fragMapper.deleteBranchVal(pFlag);
+    }
+
+    // Source: pkg_issue165frag.top_val (PROCEDURE) — {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:33-41
+    @Transactional
+    public void topVal(String pFlag) {
+        String vSql = null;
+        String vVal = null;
+        vSql = "DELETE FROM issue165_t WHERE 1=1";
+        vVal = "X";
+        vSql = String.valueOf(String.valueOf(vSql).concat(String.valueOf(" AND code = "))).concat(String.valueOf(vVal));
+        issue165fragMapper.deleteTopVal(pFlag);
+    }
+
+    // Source: pkg_issue165frag.frag_lit (PROCEDURE) — {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:43-51
+    @Transactional
+    public void fragLit(String pFlag) {
+        String vFrag = null;
+        String vSql = null;
+        vSql = "DELETE FROM issue165_t WHERE 1=1";
+        vFrag = " AND usage = 'T'";
+        vSql = String.valueOf(vSql).concat(String.valueOf(vFrag));
+        issue165fragMapper.deleteFragLit(pFlag);
+    }
+
+    // Source: pkg_issue165frag.mixed_bind (PROCEDURE) — {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:53-58
+    @Transactional
+    public void mixedBind(String pA, String pB) {
+        String vSql = null;
+        vSql = "UPDATE issue165_t SET a = :1, b = :b WHERE id = :2";
+        issue165fragMapper.updateMixedBind(pA,  pB);
+    }
+
+    // Source: pkg_issue165frag.builtin_bind (PROCEDURE) — {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:60-65
+    @Transactional
+    public void builtinBind(long pId) {
+        String vSql = null;
+        vSql = "UPDATE issue165_t SET ts = SYSTIMESTAMP WHERE id = :p_id";
+        issue165fragMapper.updateBuiltinBind(pId);
+    }
+
+    // Source: pkg_issue165frag.ddl_literal (PROCEDURE) — {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:67-73
+    @Transactional
+    public void ddlLiteral(String pName) {
+        String vSql = null;
+        vSql = "CREATE TABLE issue165_fake (id NUMBER)";
+        issue165fragMapper.updateDdlLiteral(pName);
+    }
+
+    // Source: pkg_issue165frag.cursor_param (PROCEDURE) — {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:77-85
+    public void cursorParam(String pFlag) {
+        String vCode = "C1";
+        Object cCur = null;
+        // CLOSE c_cur;
+    }
+}

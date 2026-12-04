@@ -1,0 +1,96 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Sem031Mapper;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_145_sem_031.sql
+public class Sem031Service {
+    private static final Logger log = LoggerFactory.getLogger(Sem031Service.class);
+
+    private final Sem031Mapper sem031Mapper;
+
+    public Sem031Service(Sem031Mapper sem031Mapper) {
+        this.sem031Mapper = sem031Mapper;
+    }
+
+    // Source: pkg_sem031.prc_goto_row (PROCEDURE) — {FIXTURES_ROOT}/issue_145_sem_031.sql:13-42
+    public void prcGotoRow(String pIDate, AtomicReference<String> pOSucceed) {
+        Map<String, Object> rGetData = new HashMap<>();
+        String vStepNo = "";
+        List<Map<String, Object>> cGetDataResult = null;
+        int cGetDataIdx = 0;
+        boolean found = false;
+        Object cGetData = null;
+        Object c_get_data = null;
+        pOSucceed.set("0");
+        vStepNo = "1";
+        cGetDataResult = sem031Mapper.selectPrcGotoRow_1(pIDate);
+        if (cGetDataResult == null) cGetDataResult = new java.util.ArrayList<>();
+        cGetDataIdx = 0;
+        while (true) {
+            found = cGetDataIdx < cGetDataResult.size();
+            if (found) {
+                Map<String, Object> _row = cGetDataResult.get(cGetDataIdx);
+                cGetDataIdx++;
+                rGetData = (Map<String, Object>) _row;
+            }
+            if (!found) { break; }
+            if (java.util.Objects.equals(rGetData.get("a"), "x")) {
+                vStepNo = "bad";
+                continue;
+            }
+            if (java.util.Objects.equals(rGetData.get("b"), "y")) {
+                vStepNo = "skip";
+                continue;
+            }
+            if (java.util.Objects.equals(rGetData.get("a"), "z")) {
+                continue;
+            }
+            vStepNo = String.valueOf(rGetData.get("a"));
+        }
+        // CLOSE c_get_data;
+        pOSucceed.set(String.valueOf(vStepNo));
+    }
+
+    // Source: pkg_sem031.prc_unresolved_cond (PROCEDURE) — {FIXTURES_ROOT}/issue_145_sem_031.sql:44-56
+    @Transactional
+    public void prcUnresolvedCond(String pIDate, AtomicReference<String> pOSucceed) {
+        String vFlag = "0";
+        pOSucceed.set("0");
+        if ((Boolean) (java.util.Objects.equals(/* TOBEFIX: unresolved fn fnc_missing(pIDate) - pkg=pkg_missing, caller={FIXTURES_ROOT}/issue_145_sem_031.sql:prc_unresolved_cond */ fluxgaussUnresolvedFn("fnc_missing", "prc_unresolved_cond", 44), "1"))) {
+            sem031Mapper.updateSomeTable(pIDate);
+            vFlag = "1";
+        } else {
+            vFlag = "0";
+        }
+        pOSucceed.set(String.valueOf(vFlag));
+    }
+
+    // Source: pkg_sem031.prc_searched_case (PROCEDURE) — {FIXTURES_ROOT}/issue_145_sem_031.sql:58-72
+    public void prcSearchedCase(String pAccrualType, AtomicReference<String> pOSucceed) {
+        String vStartDate = "20240101";
+        pOSucceed.set("0");
+        if (java.util.Objects.equals(pAccrualType, "1")) {
+            vStartDate = "20240102";
+        } else if (Arrays.asList("4", "5", "6").contains(pAccrualType)) {
+            vStartDate = "20240103";
+        } else {
+            vStartDate = "20240104";
+        }
+        pOSucceed.set(String.valueOf(vStartDate));
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+}

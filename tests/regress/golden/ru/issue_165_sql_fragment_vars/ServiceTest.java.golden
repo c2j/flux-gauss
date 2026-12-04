@@ -1,0 +1,131 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue165fragMapper;
+import com.example.demo.service.Issue165fragService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql
+class Issue165fragServiceTest {
+
+    @Mock
+    private Issue165fragMapper issue165fragMapper;
+
+    @InjectMocks
+    private Issue165fragService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_branchVal_success() {
+        String pFlag = "Y";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165fragMapper.deleteBranchVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteTopVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteFragLit(any())).thenReturn(1);
+        when(issue165fragMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165fragMapper.updateBuiltinBind(any())).thenReturn(1);
+        when(issue165fragMapper.updateDdlLiteral(any())).thenReturn(1);
+        service.branchVal(pFlag);
+        verify(issue165fragMapper, atLeast(1)).deleteBranchVal(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_topVal_success() {
+        String pFlag = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165fragMapper.deleteBranchVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteTopVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteFragLit(any())).thenReturn(1);
+        when(issue165fragMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165fragMapper.updateBuiltinBind(any())).thenReturn(1);
+        when(issue165fragMapper.updateDdlLiteral(any())).thenReturn(1);
+        service.topVal(pFlag);
+        verify(issue165fragMapper, atLeast(1)).deleteTopVal(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fragLit_success() {
+        String pFlag = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165fragMapper.deleteBranchVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteTopVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteFragLit(any())).thenReturn(1);
+        when(issue165fragMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165fragMapper.updateBuiltinBind(any())).thenReturn(1);
+        when(issue165fragMapper.updateDdlLiteral(any())).thenReturn(1);
+        service.fragLit(pFlag);
+        verify(issue165fragMapper, atLeast(1)).deleteFragLit(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_mixedBind_success() {
+        String pA = "test_pA";
+        String pB = "test_pB";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165fragMapper.deleteBranchVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteTopVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteFragLit(any())).thenReturn(1);
+        when(issue165fragMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165fragMapper.updateBuiltinBind(any())).thenReturn(1);
+        when(issue165fragMapper.updateDdlLiteral(any())).thenReturn(1);
+        service.mixedBind(pA, pB);
+        verify(issue165fragMapper, atLeast(1)).updateMixedBind(any(), any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_builtinBind_success() {
+        Long pId = 1L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165fragMapper.deleteBranchVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteTopVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteFragLit(any())).thenReturn(1);
+        when(issue165fragMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165fragMapper.updateBuiltinBind(any())).thenReturn(1);
+        when(issue165fragMapper.updateDdlLiteral(any())).thenReturn(1);
+        service.builtinBind(pId);
+        verify(issue165fragMapper, atLeast(1)).updateBuiltinBind(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_ddlLiteral_success() {
+        String pName = "test_pName";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165fragMapper.deleteBranchVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteTopVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteFragLit(any())).thenReturn(1);
+        when(issue165fragMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165fragMapper.updateBuiltinBind(any())).thenReturn(1);
+        when(issue165fragMapper.updateDdlLiteral(any())).thenReturn(1);
+        service.ddlLiteral(pName);
+        verify(issue165fragMapper, atLeast(1)).updateDdlLiteral(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_cursorParam_success() {
+        String pFlag = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue165fragMapper.deleteBranchVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteTopVal(any())).thenReturn(1);
+        when(issue165fragMapper.deleteFragLit(any())).thenReturn(1);
+        when(issue165fragMapper.updateMixedBind(any(), any())).thenReturn(1);
+        when(issue165fragMapper.updateBuiltinBind(any())).thenReturn(1);
+        when(issue165fragMapper.updateDdlLiteral(any())).thenReturn(1);
+        service.cursorParam(pFlag);
+    }
+}

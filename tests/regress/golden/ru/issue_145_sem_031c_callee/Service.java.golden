@@ -1,0 +1,26 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.BigfundMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_145_sem_031c_callee.sql
+public class BigfundService {
+    private static final Logger log = LoggerFactory.getLogger(BigfundService.class);
+
+    private final BigfundMapper bigfundMapper;
+
+    public BigfundService(BigfundMapper bigfundMapper) {
+        this.bigfundMapper = bigfundMapper;
+    }
+
+    // Source: BIGFUND.PRC_SEM031C_CJQS_ALL (PROCEDURE) — {FIXTURES_ROOT}/issue_145_sem_031c_callee.sql:4-9
+    public void prcSem031cCjqsAll(String pIDate, AtomicReference<String> pOSucceed) {
+        pOSucceed.set("0");
+    }
+}

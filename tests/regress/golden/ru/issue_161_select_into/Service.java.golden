@@ -1,0 +1,51 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue161Mapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_161_select_into.sql
+public class Issue161Service {
+    private static final Logger log = LoggerFactory.getLogger(Issue161Service.class);
+
+    private final Issue161Mapper issue161Mapper;
+
+    public Issue161Service(Issue161Mapper issue161Mapper) {
+        this.issue161Mapper = issue161Mapper;
+    }
+
+    // Source: pkg_issue161.fnc_get_instseq (FUNCTION) — {FIXTURES_ROOT}/issue_161_select_into.sql:14-21
+    public Long fncGetInstseq() {
+        Long vDataSeq = ((Number)(0L)).longValue();
+        { Object _strResult = issue161Mapper.selectSysDummy(); if (_strResult != null) { vDataSeq = _toLong(_strResult); } }
+        return vDataSeq;
+    }
+
+    // Source: pkg_issue161.fnc_get_seq2 (FUNCTION) — {FIXTURES_ROOT}/issue_161_select_into.sql:23-31
+    public Long fncGetSeq2(String pDFmt) {
+        String vTxt = null;
+        Long vCnt = ((Number)(0L)).longValue();
+        { Object _val = issue161Mapper.selectSysDummy_1(pDFmt); if (_val != null) vCnt = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        vTxt = _strOrNull(issue161Mapper.selectSysDummy_2(pDFmt));
+        vCnt = vCnt + 1;
+        return vCnt;
+    }
+
+    private static String _strOrNull(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
+    }
+}

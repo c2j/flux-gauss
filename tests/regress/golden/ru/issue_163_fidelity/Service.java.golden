@@ -1,0 +1,86 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue163FidelityMapper;
+import java.sql.Date;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_163_fidelity.sql
+public class Issue163FidelityService {
+    private static final Logger log = LoggerFactory.getLogger(Issue163FidelityService.class);
+
+    private final Issue163FidelityMapper issue163FidelityMapper;
+
+    public Issue163FidelityService(Issue163FidelityMapper issue163FidelityMapper) {
+        this.issue163FidelityMapper = issue163FidelityMapper;
+    }
+
+    // Source: pkg_issue163_fidelity.prc_date_diff (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:22-25
+    public void prcDateDiff(java.sql.Date pStart, java.sql.Date pEnd, AtomicReference<Long> pDays) {
+        pDays.set((long)(((pEnd).getTime() - (pStart).getTime()) / (24 * 60 * 60 * 1000)));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_dec_out (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:27-30
+    public void prcDecOut(AtomicReference<Long> pAmt) {
+        pAmt.set((long)(123.45));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_rollback_handler (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:32-38
+    @Transactional
+    public void prcRollbackHandler() {
+        String __SQLERRM__ = "";
+        int __SQLCODE__ = 0;
+        try {
+            issue163FidelityMapper.updateAcctBal();
+        } catch (Exception __e1) {
+            __SQLERRM__ = __e1.getMessage();
+            __SQLCODE__ = -1;
+            try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (Exception _tx) {}
+        }
+    }
+
+    // Source: pkg_issue163_fidelity.prc_substrb (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:40-45
+    public void prcSubstrb(String pS, AtomicReference<Long> pPos) {
+        String vB = null;
+        vB = String.valueOf(/* TOBEFIX: unresolved fn SUBSTRB(pS, 2, 3) - pkg=?, caller={FIXTURES_ROOT}/issue_163_fidelity.sql:prc_substrb */ fluxgaussUnresolvedFn("SUBSTRB", "prc_substrb", 40));
+        pPos.set((long)(/* TOBEFIX: unresolved fn LENGTHB(vB) - pkg=?, caller={FIXTURES_ROOT}/issue_163_fidelity.sql:prc_substrb */ fluxgaussUnresolvedFn("LENGTHB", "prc_substrb", 40)));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_named_raise (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:47-51
+    public void prcNamedRaise() {
+        String __SQLERRM__ = "";
+        Throwable myExc = null;
+        throw new BusinessException(__SQLERRM__);
+    }
+
+    // Source: pkg_issue163_fidelity.prc_substrb2 (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:58-63
+    public void prcSubstrb2(String pS, AtomicReference<String> pOut) {
+        String vB = null;
+        vB = String.valueOf(/* TOBEFIX: unresolved fn SUBSTRB(pS, 2) - pkg=?, caller={FIXTURES_ROOT}/issue_163_fidelity.sql:prc_substrb2 */ fluxgaussUnresolvedFn("SUBSTRB", "prc_substrb2", 58));
+        pOut.set(String.valueOf(vB));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_dst_diff (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:65-72
+    public void prcDstDiff(AtomicReference<Long> pOut) {
+        java.sql.Date vA = null;
+        java.sql.Date vB = null;
+        vA = java.sql.Date.valueOf("2024-03-09");
+        vB = java.sql.Date.valueOf("2024-03-11");
+        pOut.set((long)(((vB).getTime() - (vA).getTime()) / (24 * 60 * 60 * 1000)));
+    }
+
+    // Source: pkg_issue163_fidelity.prc_select_into_out (PROCEDURE) — {FIXTURES_ROOT}/issue_163_fidelity.sql:74-77
+    public void prcSelectIntoOut(AtomicReference<Long> pOut) {
+        pOut.set((Long) issue163FidelityMapper.selectAcctBal());
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+}
