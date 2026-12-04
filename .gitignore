@@ -39,3 +39,10 @@ __pycache__/
 
 # Machine-local tooling state
 .github/hooks/workmux-status/
+
+# Oink docs build outputs
+docs/public/
+docs/resources/
+docs/*.zip
+docs/.hugo_build.lock
+docs/.hugo_cache/
