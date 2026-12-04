@@ -94,7 +94,7 @@ fn run_conversion(sql_file: &Path, out_dir: &Path) -> GeneratedFiles {
         output_dir: Some(out_dir.to_string_lossy().into()),
         base_package: Some(BASE_PACKAGE.to_string()),
         sources: Some(vec![sql_file.to_string_lossy().into()]),
-        integration_test: fn_dep_fixture.then(|| IntegrationTestConfig {
+        integration_test: fn_dep_fixture.then_some(IntegrationTestConfig {
             enabled: Some(true),
             mode: None,
             url: None,

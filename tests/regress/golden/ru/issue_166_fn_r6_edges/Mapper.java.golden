@@ -11,14 +11,30 @@ public interface Issue166FnR6EdgesMapper {
     Long selectR6T_1(@Param("pA") Long pA);
     // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:48 — fnc_r6_reserved_col
     String selectR6T_2(@Param("result") String result);
-    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57 — prc_r6_main
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:60 — fnc_r7_rownum_between
+    Long selectR6T_3();
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:69 — fnc_r7_rownum_in
+    Long selectR6T_4();
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:78 — fnc_r7_rownum_pred
+    Long selectR6T_5();
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:90 — fnc_r7_reserved_unknown
+    String selectR7UnknownT(@Param("result") String result);
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
     String selectDual();
-    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57 — prc_r6_main
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
     String selectDual_1(@Param("vX") String vX);
-    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57 — prc_r6_main
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
     Long selectDual_2();
-    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57 — prc_r6_main
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
     Long selectDual_3();
-    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:57 — prc_r6_main
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
     String selectDual_4();
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
+    Long selectDual_5();
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
+    Long selectDual_6();
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
+    Long selectDual_7();
+    // {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql:99 — prc_r6_main
+    String selectDual_8();
 }

@@ -54,6 +54,48 @@ BEGIN
 END;
 /
 
+-- r7: non-comparison ROWNUM predicate forms must all fail closed —
+-- BETWEEN / IN / bare ROWNUM in predicate position have no faithful
+-- row_number()/LIMIT form.
+CREATE OR REPLACE FUNCTION fnc_r7_rownum_between
+  RETURN NUMBER IS
+  v_x NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO v_x FROM r6_t WHERE rownum BETWEEN 1 AND 5;
+  RETURN v_x;
+END;
+/
+
+CREATE OR REPLACE FUNCTION fnc_r7_rownum_in
+  RETURN NUMBER IS
+  v_x NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO v_x FROM r6_t WHERE rownum IN (1, 2);
+  RETURN v_x;
+END;
+/
+
+CREATE OR REPLACE FUNCTION fnc_r7_rownum_pred
+  RETURN NUMBER IS
+  v_x NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO v_x FROM r6_t WHERE a = rownum;
+  RETURN v_x;
+END;
+/
+
+-- r7: `result` variable vs a table absent from the DDL schema — the
+-- region's columns are unknowable, so bare refs keep their names and a
+-- manual-review note is emitted instead of guessing.
+CREATE OR REPLACE FUNCTION fnc_r7_reserved_unknown
+  RETURN VARCHAR2 IS
+  result VARCHAR2(10);
+BEGIN
+  SELECT result INTO result FROM r7_unknown_t WHERE result = 'x';
+  RETURN result;
+END;
+/
+
 CREATE OR REPLACE PROCEDURE prc_r6_main IS
   v_x VARCHAR2(100);
   v_n NUMBER;
@@ -63,5 +105,9 @@ BEGIN
   SELECT fnc_r6_rownum_lit() INTO v_n FROM dual;
   SELECT fnc_r6_rownum_dyn(3) INTO v_n FROM dual;
   SELECT fnc_r6_reserved_col() INTO v_x FROM dual;
+  SELECT fnc_r7_rownum_between() INTO v_n FROM dual;
+  SELECT fnc_r7_rownum_in() INTO v_n FROM dual;
+  SELECT fnc_r7_rownum_pred() INTO v_n FROM dual;
+  SELECT fnc_r7_reserved_unknown() INTO v_x FROM dual;
 END;
 /

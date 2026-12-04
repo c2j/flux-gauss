@@ -1257,14 +1257,90 @@ fn rownum_err(detail: &str) -> String {
     format!("rownum_dynamic — {detail}")
 }
 
+/// Non-comparison predicate keywords that may directly follow `ROWNUM`
+/// (`BETWEEN 1 AND 5`, `IN (1)`, `LIKE …`, `IS NULL`, …). None of them
+/// has a faithful `LIMIT`/`row_number()` form — `row_number() over ()
+/// BETWEEN …` is illegal in WHERE — so they fail closed.
+fn rownum_noncmp_pred(after: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^\s*(?:BETWEEN|IN|LIKE|ILIKE|REGEXP|SIMILAR|IS)\b").unwrap()).is_match(after)
+}
+
+/// Clause keywords that put a bare `ROWNUM` into predicate/table
+/// position when they are the nearest governing keyword scanning
+/// backwards — a `row_number() over ()` there is illegal SQL.
+fn rownum_ctx_word(w: &str) -> Option<bool> {
+    // Some(true) = restricted (predicate/table position → GAP),
+    // Some(false) = value boundary (SELECT-list/expression → allow),
+    // None = not a clause keyword, keep scanning.
+    Some(match w {
+        "where" | "and" | "or" | "having" | "on" | "not" | "when" | "values" | "set" | "into" | "from" | "join"
+        | "update" | "insert" | "delete" | "merge" | "check" | "using" | "for" | "in" => true,
+        "select" | "by" | "distinct" | "all" | "return" | "then" | "else" | "case" | "limit" | "offset" | "union"
+        | "intersect" | "except" | "group" | "order" => false,
+        _ => return None,
+    })
+}
+
+/// Backward clause-context scan for a bare `ROWNUM` at `pos`: the nearest
+/// governing keyword at the same-or-enclosing paren level decides whether
+/// the occurrence sits in predicate position (`WHERE x = rownum`,
+/// `VALUES (rownum)`, `UPDATE … SET c = rownum`) where `row_number()`
+/// would be illegal. `;`/start-of-body means PL/pgSQL expression context
+/// (`RETURN rownum`, `v := rownum`) → allowed.
+fn rownum_in_restricted_ctx(s: &str, pos: usize) -> bool {
+    let b = s.as_bytes();
+    let mut i = pos;
+    let mut depth = 0i32;
+    while i > 0 {
+        let c = b[i - 1];
+        match c {
+            b')' => {
+                depth += 1;
+                i -= 1;
+                continue;
+            }
+            b'(' => {
+                depth -= 1;
+                i -= 1;
+                continue;
+            }
+            b';' => return false,
+            _ if is_ident_byte(c) && (i == 1 || !is_ident_byte(b[i - 2])) => {
+                // b[i-1] is the FIRST byte of an identifier word (scanning
+                // backward we reach it last); extend forward to the end.
+                if depth <= 0 {
+                    let wstart = i - 1;
+                    let mut wend = i;
+                    while wend < b.len() && is_ident_byte(b[wend]) {
+                        wend += 1;
+                    }
+                    if let Some(restricted) = rownum_ctx_word(&s[wstart..wend].to_lowercase()) {
+                        return restricted;
+                    }
+                }
+                i -= 1;
+                continue;
+            }
+            _ => {
+                i -= 1;
+                continue;
+            }
+        }
+    }
+    false
+}
+
 /// B2: `ROWNUM` predicates (`AND rownum <= 1`, `WHERE rownum = 1`) become
-/// `LIMIT`/`OFFSET` on the enclosing query; bare `ROWNUM` (SELECT list,
-/// ORDER BY) becomes `row_number() over ()`. Fails closed (`Err` with a
-/// `rownum_dynamic` grade) on shapes with no faithful translation: OR-ed
-/// predicates, `rownum <> n`, non-numeric-literal comparisons
+/// `LIMIT`/`OFFSET` on the enclosing query; bare `ROWNUM` in value
+/// position (SELECT list, ORDER BY, PL/pgSQL expressions) becomes
+/// `row_number() over ()`. Fails closed (`Err` with a `rownum_dynamic`
+/// grade) on every other shape: non-literal comparisons
 /// (`rownum <= a`, `rownum <= '1'` — a window function is illegal in
-/// WHERE), ROWNUM inside UNION branches where LIMIT would bind the wrong
-/// query.
+/// WHERE), non-comparison predicate forms (`BETWEEN`/`IN`/`LIKE`/`IS`),
+/// bare `ROWNUM` in predicate/table position, OR-ed predicates, `rownum
+/// <> n`, and ROWNUM inside UNION branches where LIMIT would bind the
+/// wrong query.
 fn rewrite_rownum(body: &str) -> Result<String, String> {
     let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
     let mut s = masked;
@@ -1297,7 +1373,13 @@ fn rewrite_rownum(body: &str) -> Result<String, String> {
             return Err(rownum_err("比较右值非常量"));
         }
         let Some(caps) = cmp_re.captures(after) else {
-            // Bare ROWNUM → window function equivalent.
+            // Non-comparison predicate forms (`BETWEEN`/`IN`/`LIKE`/`IS`)
+            // and bare ROWNUM in predicate/table position have no
+            // faithful `row_number()` form → fail closed.
+            if rownum_noncmp_pred(after) || rownum_in_restricted_ctx(&s, rs) {
+                return Err(rownum_err("非单比较谓词形态"));
+            }
+            // Bare ROWNUM in value position → window function equivalent.
             s.replace_range(rs..re_, "row_number() over ()");
             continue;
         };
@@ -1403,7 +1485,9 @@ fn rewrite_rownum(body: &str) -> Result<String, String> {
             return Err(rownum_err("谓词化简后无 LIMIT/OFFSET 可生成"));
         }
         if annotate_semantics {
-            clause.push_str(" /* Oracle ROWNUM 先赋行号再过滤，与 LIMIT 语义近似但不等价 */");
+            // NB: the comment must not contain the ROWNUM keyword — the
+            // rewrite loop would re-match it and corrupt the comment.
+            clause.push_str(" /* Oracle 先赋行号再过滤，与 LIMIT 语义近似但不等价 */");
         }
         clause.push(' ');
         s.insert_str(ip, &clause);
@@ -1711,6 +1795,13 @@ struct SqlRegion {
     /// Lowercased column names of tables referenced by this statement
     /// (resolved through `ddl_schema`).
     cols: HashSet<String>,
+    /// Lowercased table names referenced by this statement (whether or
+    /// not they resolved through `ddl_schema`) — `t.col` qualifiers.
+    tables: HashSet<String>,
+    /// True when the statement references at least one table that
+    /// `ddl_schema` cannot resolve — bare identifiers may be columns of
+    /// the unknown table, so renaming must stay conservative.
+    unknown_table: bool,
     /// Lowercased table aliases declared in this statement.
     aliases: HashSet<String>,
     /// SELECT … INTO target spans (absolute positions) — always variables.
@@ -1835,25 +1926,42 @@ fn analyze_sql_region(
     // Table-name capture only — the alias is scanned manually afterwards
     // because a regex alias group would swallow the next clause keyword
     // (`INTO result FROM t` would eat `FROM` as the "alias" of `result`).
-    // `,` covers comma-separated FROM lists (`FROM a, b`).
+    // `,` covers comma-separated FROM lists (`FROM a, b`). For SELECT
+    // regions `INTO` introduces the INTO-target list, not a table, so it
+    // is excluded there (INSERT/MERGE keep it for `INTO t`).
     static TABLE_RE: OnceLock<Regex> = OnceLock::new();
     let table_re = TABLE_RE.get_or_init(|| {
         Regex::new(r"(?i)(?:\b(?:FROM|JOIN|UPDATE|INTO)\s+|,\s*)((?:[a-z_][\w$]*\s*\.\s*)*[a-z_][\w$]*)").unwrap()
     });
+    static TABLE_RE_SELECT: OnceLock<Regex> = OnceLock::new();
+    let table_re_select = TABLE_RE_SELECT.get_or_init(|| {
+        Regex::new(r"(?i)(?:\b(?:FROM|JOIN|UPDATE)\s+|,\s*)((?:[a-z_][\w$]*\s*\.\s*)*[a-z_][\w$]*)").unwrap()
+    });
+    let active_re = if kind == SqlRegionKind::Select { table_re_select } else { table_re };
     static PAREN_ALIAS_RE: OnceLock<Regex> = OnceLock::new();
     let paren_alias_re = PAREN_ALIAS_RE.get_or_init(|| Regex::new(r"(?i)\)\s+(?:AS\s+)?([a-z_][\w$]*)").unwrap());
     let mut cols: HashSet<String> = HashSet::new();
+    let mut tables: HashSet<String> = HashSet::new();
+    let mut unknown_table = false;
     let mut aliases: HashSet<String> = HashSet::new();
     let text = &masked[start..end];
     let tb = text.as_bytes();
-    for caps in table_re.captures_iter(text) {
+    for caps in active_re.captures_iter(text) {
         let whole = caps.get(0).unwrap();
         let tbl = caps.get(1).unwrap().as_str();
         let last = tbl.rsplit('.').next().unwrap_or(tbl).trim().to_lowercase();
-        if let Some(cmap) = schema.get(&last) {
-            for c in cmap.keys() {
-                cols.insert(c.to_lowercase());
+        tables.insert(last.clone());
+        match schema.get(&last) {
+            Some(cmap) => {
+                for c in cmap.keys() {
+                    cols.insert(c.to_lowercase());
+                }
             }
+            // `dual` is a pseudo-table with no user columns — a bare
+            // identifier can never be its column, so it does not make
+            // the region's column set unknowable.
+            None if last == "dual" => {}
+            None => unknown_table = true,
         }
         // Optional alias: `[AS] ident` where ident is not a clause keyword.
         let mut j = whole.end();
@@ -1891,7 +1999,7 @@ fn analyze_sql_region(
         if kind == SqlRegionKind::Select { select_into_spans(masked, start, end, depth0) } else { Vec::new() };
     let values_spans =
         if kind == SqlRegionKind::Insert { insert_values_spans(masked, start, end, depth0) } else { Vec::new() };
-    SqlRegion { start, end, cols, aliases, into_spans, values_spans }
+    SqlRegion { start, end, cols, tables, unknown_table, aliases, into_spans, values_spans }
 }
 
 /// Span(s) of `SELECT … INTO <targets>` inside a SELECT region — the
@@ -2083,6 +2191,9 @@ fn rename_reserved_vars(body: &str, ddl_schema: &FnTableSchema) -> String {
         regions.iter().filter(|r| pos >= r.start && pos < r.end).min_by_key(|r| r.end - r.start)
     };
     let mut s = masked;
+    // Identifiers kept verbatim because the region's table set is
+    // unknowable (DDL schema miss) — flagged in a trailing comment.
+    let mut kept: Vec<String> = Vec::new();
     for n in names {
         let re = Regex::new(&format!("(?i)\\b{}\\b", regex::escape(&n))).unwrap();
         let mut out = String::with_capacity(s.len());
@@ -2094,11 +2205,11 @@ fn rename_reserved_vars(body: &str, ddl_schema: &FnTableSchema) -> String {
             if ms > 0 && (b[ms - 1] == b'.' || b[ms - 1] == b'%') {
                 continue;
             }
-            // `name.` qualifier position: keep only when `name` is a table
-            // alias in scope; otherwise it's a record-var/field qualifier →
-            // rename with the variable.
+            // `name.` qualifier position: keep when `name` is a table
+            // alias or table name in scope; otherwise it's a
+            // record-var/field qualifier → rename with the variable.
             if me < b.len() && b[me] == b'.' {
-                let keep = region_at(ms).is_some_and(|r| r.aliases.contains(&n));
+                let keep = region_at(ms).is_some_and(|r| r.aliases.contains(&n) || r.tables.contains(&n));
                 if keep {
                     continue;
                 }
@@ -2118,6 +2229,16 @@ fn rename_reserved_vars(body: &str, ddl_schema: &FnTableSchema) -> String {
                     {
                         continue;
                     }
+                    // Schema cannot prove this isn't a same-named column
+                    // of an unresolved table — keep the identifier
+                    // verbatim and flag it for manual review rather than
+                    // risk renaming a column reference.
+                    if r.unknown_table {
+                        if !kept.contains(&n) {
+                            kept.push(n.clone());
+                        }
+                        continue;
+                    }
                 }
             }
             out.push_str(&s[last..ms]);
@@ -2126,6 +2247,14 @@ fn rename_reserved_vars(body: &str, ddl_schema: &FnTableSchema) -> String {
         }
         out.push_str(&s[last..]);
         s = out;
+    }
+    if !kept.is_empty() {
+        let list = kept.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
+        let note = format!("\n  -- {list} 保留原名——DDL schema 未命中，疑似与表列同名，需人工确认\n");
+        // Insert before the trailing END keyword so the note stays inside
+        // the routine body.
+        let pos = Regex::new(r"(?i)\bEND\s*$").unwrap().find(&s).map(|m| m.start()).unwrap_or(s.len());
+        s.insert_str(pos, &note);
     }
     crate::generate::mapper::restore_sql_literals(&s, &spans)
 }
@@ -3436,5 +3565,54 @@ mod tests {
         .expect("qualified ref should translate");
         assert!(sql2.contains("SELECT t.result INTO v_result FROM t"), "{sql2}");
         assert!(sql2.contains("v_result := v_result || 'x'"), "{sql2}");
+    }
+
+    // ── r7 review items ──
+
+    #[test]
+    fn issue_166_r7_rownum_forms_fail_closed() {
+        // Only `rownum <op> <数字字面量>` single comparisons may rewrite;
+        // BETWEEN/IN and every other non-comparison shape fail closed.
+        for body in [
+            "v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum BETWEEN 1 AND 5; END;",
+            "v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum IN (1, 2); END;",
+            "v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum IS NOT NULL; END;",
+            "v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum = a; END;",
+        ] {
+            assert!(translate(body).is_none(), "should GAP: {body}");
+        }
+        // Numeric-literal single comparison still becomes LIMIT.
+        let sql = translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE rownum <= 5; END;")
+            .expect("literal rownum comparison should translate");
+        assert!(sql.contains("LIMIT 5"), "{sql}");
+        assert!(!sql.contains("row_number() over () BETWEEN"), "{sql}");
+        assert!(!sql.contains("row_number() over () IN"), "{sql}");
+        // Bare ROWNUM in predicate position (`WHERE x = rownum`) must not
+        // emit a window function into WHERE either.
+        assert!(translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t WHERE a = rownum; END;").is_none());
+        // …while value positions still translate.
+        let sql2 = translate("BEGIN RETURN rownum; END;").expect("bare rownum in RETURN should translate");
+        assert!(sql2.contains("row_number() over ()"), "{sql2}");
+        let sql3 = translate("v_x NUMBER; BEGIN SELECT 1 INTO v_x FROM t ORDER BY rownum; END;")
+            .expect("ORDER BY rownum should translate");
+        assert!(sql3.contains("row_number() over ()"), "{sql3}");
+    }
+
+    #[test]
+    fn issue_166_r7_reserved_var_no_schema_is_conservative() {
+        // Empty DDL schema: the region's tables are unknowable, so bare
+        // identifiers that are not confirmed variable positions (INTO
+        // target / VALUES expr) must keep their names and be flagged —
+        // never renamed on a guess.
+        let ddl = "CREATE OR REPLACE FUNCTION f() RETURN VARCHAR2 IS\n  result VARCHAR2(10);\nBEGIN\n  SELECT result INTO result FROM t WHERE result = 'x';\n  RETURN result;\nEND;\n/";
+        let sql = translate_oracle_fn_ddl(ddl).expect("no-schema reserved var should still translate");
+        // Declaration + non-SQL references rename; INTO target renames;
+        // SELECT-list and WHERE bare refs keep `result` verbatim.
+        assert!(sql.contains("v_result varchar"), "{sql}");
+        assert!(sql.contains("SELECT result INTO v_result FROM t WHERE result = 'x'"), "{sql}");
+        assert!(sql.contains("RETURN v_result"), "{sql}");
+        // Manual-review note is emitted for the kept identifiers.
+        assert!(sql.contains("需人工确认"), "{sql}");
+        assert!(sql.contains("'result'"), "{sql}");
     }
 }
