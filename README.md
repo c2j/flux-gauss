@@ -4,6 +4,8 @@
 
 [![Version](https://img.shields.io/badge/version-0.6.27-blue)](crates/fluxgauss/Cargo.toml)
 
+📄 文档站点：https://c2j.github.io/flux-gauss/（含离线包 flux-gauss-docs-offline.zip 下载）
+
 ## 功能亮点
 
 - **AST 驱动的语义转换** — 基于 Rust SQL 解析器（ogsql-parser）生成完整抽象语法树，逐节点转换为 Java 代码
