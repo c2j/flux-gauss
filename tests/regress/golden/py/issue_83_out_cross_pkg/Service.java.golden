@@ -44,7 +44,7 @@ public class Issue83OutCrossPkgService {
         java.math.BigDecimal vMonths = java.math.BigDecimal.ZERO;
         _unresolvedProcCall("pkg_callee.build_incremental");
         if (vRows.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
-            // [EMPTY-BRANCH] then 体在源→Java 转换中整体丢失
+            // [EMPTY-BRANCH:empty-src 源分支本就为空（NULL;/仅注释，良性）]
         }
         _unresolvedProcCall("pkg_callee.plan_increment");
     }
