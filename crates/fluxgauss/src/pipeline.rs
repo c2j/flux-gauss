@@ -1198,7 +1198,8 @@ fn phase3_generate(
     // deployable DDL is emitted into itest-functions.sql / db/functions.sql and
     // non-deployable callees disable the owning ITs (FUNCTION_DEPLOYMENT_GAP).
     let sql_fn_deps = if config.integration_test.as_ref().and_then(|it| it.enabled).unwrap_or(false) {
-        crate::sql_fn_dep::analyze(&analyzed.packages, &analyzed.filter_dropped)
+        let ddl_schema = crate::generate::itest::parse_table_ddl(sql_files);
+        crate::sql_fn_dep::analyze(&analyzed.packages, &analyzed.filter_dropped, &ddl_schema)
     } else {
         crate::sql_fn_dep::SqlFnDeps::default()
     };

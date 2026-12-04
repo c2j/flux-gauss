@@ -3,7 +3,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fluxgauss::config::AppConfig;
+use fluxgauss::config::{AppConfig, IntegrationTestConfig};
 use fluxgauss::incremental::IncrementalState;
 use fluxgauss::naming::package_to_classname;
 use fluxgauss::pipeline::run_pipeline;
@@ -86,10 +86,21 @@ fn run_conversion(sql_file: &Path, out_dir: &Path) -> GeneratedFiles {
     let pkg_name = pkg_name_from_path(sql_file);
     let _class_name = package_to_classname(&pkg_name);
 
+    // `issue_166_fn_*` fixtures exercise the SQL-function dependency
+    // pipeline (deployable DDL → db/functions.sql + itest-functions.sql),
+    // which only runs when integration_test is enabled.
+    let fn_dep_fixture = sql_file.file_stem().is_some_and(|s| s.to_string_lossy().starts_with("issue_166_fn_"));
     let config = AppConfig {
         output_dir: Some(out_dir.to_string_lossy().into()),
         base_package: Some(BASE_PACKAGE.to_string()),
         sources: Some(vec![sql_file.to_string_lossy().into()]),
+        integration_test: fn_dep_fixture.then_some(IntegrationTestConfig {
+            enabled: Some(true),
+            mode: None,
+            url: None,
+            username: None,
+            password: None,
+        }),
         ..Default::default()
     };
 
@@ -133,6 +144,17 @@ fn run_conversion(sql_file: &Path, out_dir: &Path) -> GeneratedFiles {
                     .join("\n");
                 files.insert(ft.to_string(), content);
             }
+        }
+    }
+    // SQL-function deploy artifacts (only present for issue_166_fn_*
+    // fixtures with integration_test enabled) — golden-locked verbatim.
+    for (key, rel) in [
+        ("functions.sql", Path::new("db").join("functions.sql")),
+        ("itest-functions.sql", Path::new("src/test/resources").join("itest-functions.sql")),
+    ] {
+        let p = base.join(&rel);
+        if let Ok(content) = fs::read_to_string(&p) {
+            files.insert(key.to_string(), content);
         }
     }
 

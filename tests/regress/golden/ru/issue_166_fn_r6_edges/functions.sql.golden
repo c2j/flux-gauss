@@ -1,0 +1,56 @@
+-- Deployable SQL function dependencies extracted from mapper SQL.
+-- Identical CREATE FUNCTION statements also shipped as src/test/resources/itest-functions.sql.
+CREATE OR REPLACE FUNCTION fnc_r6_concat(p_a varchar)
+RETURNS varchar
+LANGUAGE plpgsql
+AS $fn$
+BEGIN
+  RETURN p_a || '';
+END
+$fn$;
+CREATE OR REPLACE FUNCTION fnc_r6_decode(p_a varchar)
+RETURNS varchar
+LANGUAGE plpgsql
+AS $fn$
+BEGIN
+  RETURN CASE WHEN (p_a) IS NULL THEN 'x' ELSE 'y' END;
+END
+$fn$;
+CREATE OR REPLACE FUNCTION fnc_r6_reserved_col()
+RETURNS varchar
+LANGUAGE plpgsql
+AS $fn$
+DECLARE
+
+  v_result varchar(10);
+BEGIN
+  SELECT result INTO v_result FROM r6_t;
+  RETURN v_result;
+END
+$fn$;
+CREATE OR REPLACE FUNCTION fnc_r6_rownum_lit()
+RETURNS numeric
+LANGUAGE plpgsql
+AS $fn$
+DECLARE
+
+  v_x numeric;
+BEGIN
+  SELECT COUNT(*) INTO v_x FROM r6_t WHERE a = 1  LIMIT 1 /* Oracle 先赋行号再过滤，与 LIMIT 语义近似但不等价 */ ;
+  RETURN v_x;
+END
+$fn$;
+CREATE OR REPLACE FUNCTION fnc_r7_reserved_unknown()
+RETURNS varchar
+LANGUAGE plpgsql
+AS $fn$
+DECLARE
+
+  v_result varchar(10);
+BEGIN
+  SELECT result INTO v_result FROM r7_unknown_t WHERE result = 'x';
+  RETURN v_result;
+
+  -- 'result' 保留原名——DDL schema 未命中，疑似与表列同名，需人工确认
+END
+$fn$;
