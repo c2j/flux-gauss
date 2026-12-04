@@ -1,0 +1,64 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue155ConcatFragmentsMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue155ConcatFragmentsService {
+    private static final Logger log = LoggerFactory.getLogger(Issue155ConcatFragmentsService.class);
+
+    private final Issue155ConcatFragmentsMapper issue155ConcatFragmentsMapper;
+
+    public Issue155ConcatFragmentsService(Issue155ConcatFragmentsMapper issue155ConcatFragmentsMapper) {
+        this.issue155ConcatFragmentsMapper = issue155ConcatFragmentsMapper;
+    }
+    // Source: pkg_issue155.prc_dyn_frag (PROCEDURE) — issue_155_concat_fragments.sql:19-37
+    @Transactional
+    public void prcDynFrag(String pIOperationNo, String pIUsage, String pIValue) {
+        String vTableName = null;
+        String vSqlUsage = "";
+        String vSqlDiff = "";
+        String vSql = "";
+        String vFuncExpr0 = null;
+        int _sqlRowCount = 0;
+        vTableName = "t_issue155";
+        vSqlUsage = " AND usage = 'T'";
+        vSqlDiff = " AND grp = 'B'";
+        vSql = "delete from " + vTableName + " where id = :1" + vSqlUsage + vSqlDiff;
+        _sqlRowCount = issue155ConcatFragmentsMapper.deletePrcDynFrag(String.valueOf(pIValue).toUpperCase());
+        _sqlRowCount = issue155ConcatFragmentsMapper.updatePrcDynFrag(pIOperationNo, pIValue, ((pIValue).trim()).toUpperCase());
+    }
+
+    // Source: pkg_issue155.prc_branch_val_frag (PROCEDURE) — issue_155_concat_fragments.sql:42-55
+    public void prcBranchValFrag(Boolean pFlag, String pId) {
+        String vVal = "X";
+        String vFrag = "";
+        String vSql = "";
+        if (pFlag) {
+            vVal = "Y";
+            vFrag = " AND grp = 'B'";
+        }
+        vSql = "select * from t_issue155 where code = " + vVal + vFrag + " and id = :1";
+        issue155ConcatFragmentsMapper.selectPrcBranchValFrag(pId, vFrag);
+    }
+
+    // Source: pkg_issue155.prc_mixed_bind (PROCEDURE) — issue_155_concat_fragments.sql:60-66
+    public void prcMixedBind(String pA, String pId) {
+        String vSql = "";
+        vSql = "select * from t_issue155 where id = :1 and tag = :p_id";
+        issue155ConcatFragmentsMapper.selectPrcMixedBind_1(pA, pId);
+    }
+
+    // Source: pkg_issue155.prc_lit_value (PROCEDURE) — issue_155_concat_fragments.sql:70-77
+    public void prcLitValue() {
+        String vVal = "";
+        String vSql = "";
+        vVal = "X";
+        vSql = "select * from t_issue155 where code = " + vVal;
+        issue155ConcatFragmentsMapper.selectPrcLitValue_2();
+    }
+}

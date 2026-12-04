@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_155_concat_fragments.sql",
+  "package_name": "issue_155_concat_fragments",
+  "files": {
+    "Service.java": "0dfbe924e0c7c862",
+    "Mapper.java": "816bf78cacc654b1",
+    "Mapper.xml": "985e5d9da21f3d14",
+    "ServiceTest.java": "d43a710605f79351"
+  }
+}

@@ -3,9 +3,9 @@
   "fixture": "gauss_complete_examples.sql",
   "package_name": "gauss_complete_examples",
   "files": {
-    "Service.java": "23b8d5cd4b566161",
+    "Service.java": "9b84fbcba8fd0d09",
     "Mapper.java": "31b720f080ced3c0",
-    "Mapper.xml": "470b5c4f00f53f06",
+    "Mapper.xml": "7b2fd0fc83b21443",
     "ServiceTest.java": "b682ae4e8466cd48"
   }
 }

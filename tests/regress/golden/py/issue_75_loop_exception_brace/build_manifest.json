@@ -3,7 +3,7 @@
   "fixture": "issue_75_loop_exception_brace.sql",
   "package_name": "issue_75_loop_exception_brace",
   "files": {
-    "Service.java": "d161d7bcc131f6df",
+    "Service.java": "4c3a1d3c2d0c0091",
     "Mapper.java": "ce58ac0946d3c6ff",
     "Mapper.xml": "b2fad99f14a3b242",
     "ServiceTest.java": "3dbb55bf83e8ec6e"

@@ -38,6 +38,11 @@ PARITY_FIXTURES = [
     "issue_72b_math_string_args.sql",
     "issue_63_varchar2_return.sql",
     "issue_60_instr_case_when.sql",
+    # r13/P1-B：动态 SQL / sql_fragment_vars 族 —— 「对齐 PR#170」须由
+    # 门禁断言而非 commit message。issue_155 覆盖 IF 内分量变量条件
+    # 赋值 → IF 外 concat 的折叠形状（${vFrag} 运行时替换）。
+    "issue_155_concat_fragments.sql",
+    "issue_165_sql_fragment_vars.sql",
 ]
 
 MULTI_PACKAGE_FIXTURES = [

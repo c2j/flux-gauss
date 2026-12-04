@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_169_lengthb_cmp.sql",
+  "package_name": "issue_169_lengthb_cmp",
+  "files": {
+    "Service.java": "d8b7d20ca13acdbf",
+    "Mapper.java": "9351f872ddbc1586",
+    "Mapper.xml": "e6a823693b622f79",
+    "ServiceTest.java": "d52ad15ca0522272"
+  }
+}

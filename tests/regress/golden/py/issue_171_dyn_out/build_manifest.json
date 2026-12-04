@@ -3,7 +3,7 @@
   "fixture": "issue_171_dyn_out.sql",
   "package_name": "issue_171_dyn_out",
   "files": {
-    "Service.java": "ab672b8970552f2b",
+    "Service.java": "8b31c91bedc0ef77",
     "Mapper.java": "28aaff0c2e46dae8",
     "Mapper.xml": "ec635c9af831881e",
     "ServiceTest.java": "fe65dd31c6c40771"

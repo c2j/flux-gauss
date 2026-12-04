@@ -3,7 +3,7 @@
   "fixture": "pkg_string_helper_coercion.sql",
   "package_name": "string_helper_coercion",
   "files": {
-    "Service.java": "718a1e8c9eaf2a04",
+    "Service.java": "806f18999abc2784",
     "Mapper.java": "8d38b4243c1393d5",
     "Mapper.xml": "c6f2718b6428d2f0",
     "ServiceTest.java": "f276616c7f885085"

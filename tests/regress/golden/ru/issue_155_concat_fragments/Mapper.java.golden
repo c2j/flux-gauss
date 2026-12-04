@@ -1,0 +1,19 @@
+package com.example.demo.mapper;
+
+import java.util.Map;
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue155Mapper {
+
+    // {FIXTURES_ROOT}/issue_155_concat_fragments.sql:19 — pkg_issue155.prc_dyn_frag
+    int deletePrcDynFrag(@Param("pIOperationNo") String pIOperationNo, @Param("pIUsage") String pIUsage, @Param("pIValue") String pIValue, @Param("argx1") Object argx1);
+    // {FIXTURES_ROOT}/issue_155_concat_fragments.sql:19 — pkg_issue155.prc_dyn_frag
+    int updatePrcDynFrag(@Param("pIOperationNo") String pIOperationNo, @Param("pIUsage") String pIUsage, @Param("pIValue") String pIValue, @Param("expr_2") Object expr_2);
+    // {FIXTURES_ROOT}/issue_155_concat_fragments.sql:42 — pkg_issue155.prc_branch_val_frag
+    Map<String, Object> selectPrcBranchValFrag(@Param("pFlag") Boolean pFlag, @Param("pId") String pId, @Param("vFrag") Object vFrag);
+    // {FIXTURES_ROOT}/issue_155_concat_fragments.sql:60 — pkg_issue155.prc_mixed_bind
+    Map<String, Object> selectPrcMixedBind(@Param("pA") String pA, @Param("pId") String pId);
+    // {FIXTURES_ROOT}/issue_155_concat_fragments.sql:70 — pkg_issue155.prc_lit_value
+    Map<String, Object> selectPrcLitValue();
+}

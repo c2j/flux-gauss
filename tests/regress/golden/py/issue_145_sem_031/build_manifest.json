@@ -3,9 +3,9 @@
   "fixture": "issue_145_sem_031.sql",
   "package_name": "issue_145_sem_031",
   "files": {
-    "Service.java": "fe0bc3d2e972b40e",
+    "Service.java": "80dc0a407b7948f6",
     "Mapper.java": "bf4d04a1f08ca3b3",
     "Mapper.xml": "22030ee3b3d6b4ff",
-    "ServiceTest.java": "6e07b446b3948d2a"
+    "ServiceTest.java": "9203f973dbc833aa"
   }
 }

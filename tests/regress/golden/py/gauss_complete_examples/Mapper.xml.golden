@@ -226,7 +226,7 @@
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
                           FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
-                          WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
+                          WHERE t.status IN (${vInClause})
                             AND t.amount &gt;= :
                             AND t.create_time &gt;= :
                           ORDER BY t.amount DESC
@@ -247,7 +247,7 @@
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
                           FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
-                          WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
+                          WHERE t.status IN (${vInClause})
                             AND t.amount &gt;= :
                             AND t.create_time &gt;= :
                           ORDER BY t.amount DESC
@@ -268,7 +268,7 @@
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
                           FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
-                          WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
+                          WHERE t.status IN (${vInClause})
                             AND t.amount &gt;= :
                             AND t.create_time &gt;= :
                           ORDER BY t.amount DESC
@@ -289,7 +289,7 @@
                             EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :)) AS days_elapsed
                           FROM ${pTableName} t
                           LEFT JOIN customers c ON t.customer_id = c.customer_id
-                          WHERE t.status IN (#{vInClause, jdbcType=VARCHAR, javaType=String} || ',')
+                          WHERE t.status IN (${vInClause})
                             AND t.amount &gt;= :
                             AND t.create_time &gt;= :
                           ORDER BY t.amount DESC
