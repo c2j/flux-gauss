@@ -543,6 +543,49 @@ pub fn write_service_class(
         w.line("    return v == null ? null : String.valueOf(v);");
         w.line("}");
     }
+    // `substrb` byte semantics: slice the UTF-8 encoding so multi-byte
+    // characters can be split (matching the target DB, which returns the
+    // raw trailing bytes — Java decodes them as U+FFFD instead).
+    if all_body.contains("_substrb(") {
+        w.blank();
+        w.line("private static String _substrb(Object s, int start, Integer len) {");
+        w.line("    if (s == null) return null;");
+        w.line("    if (len != null && len <= 0) return null;");
+        w.line("    byte[] b = String.valueOf(s).getBytes(java.nio.charset.StandardCharsets.UTF_8);");
+        w.line("    int from = Math.max(0, start - 1);");
+        w.line("    if (from >= b.length) return \"\";");
+        w.line("    int to = len == null || len > b.length - from ? b.length : from + len;");
+        w.line("    return new String(b, from, Math.max(0, to - from), java.nio.charset.StandardCharsets.UTF_8);");
+        w.line("}");
+    }
+    // map_object ADT helpers (#177): receivers may be a plain Map or an
+    // AtomicReference-wrapped OUT/INOUT param whose referent is still null —
+    // lazily seed an empty map on write, read null/0 on read.
+    if all_body.contains("_adItem(") || all_body.contains("_adMap(") || all_body.contains("_adCount(") {
+        w.blank();
+        w.line("@SuppressWarnings(\"unchecked\")");
+        w.line("private static java.util.Map<Object, Object> _adMap(Object mapOrRef) {");
+        w.line("    Object m = mapOrRef instanceof java.util.concurrent.atomic.AtomicReference");
+        w.line("        ? ((java.util.concurrent.atomic.AtomicReference<?>) mapOrRef).get() : mapOrRef;");
+        w.line("    return m instanceof java.util.Map ? (java.util.Map<Object, Object>) m : null;");
+        w.line("}");
+        w.line("private static void _adItem(Object mapOrRef, Object k, Object v) {");
+        w.line("    if (mapOrRef instanceof java.util.concurrent.atomic.AtomicReference) {");
+        w.line("        java.util.concurrent.atomic.AtomicReference<Object> ref =");
+        w.line("            (java.util.concurrent.atomic.AtomicReference<Object>) mapOrRef;");
+        w.line("        Object m = ref.get();");
+        w.line("        if (!(m instanceof java.util.Map)) { m = new java.util.HashMap<>(); ref.set(m); }");
+        w.line("        ((java.util.Map<Object, Object>) m).put(k, v);");
+        w.line("        return;");
+        w.line("    }");
+        w.line("    java.util.Map<Object, Object> m = _adMap(mapOrRef);");
+        w.line("    if (m != null) m.put(k, v);");
+        w.line("}");
+        w.line("private static int _adCount(Object mapOrRef) {");
+        w.line("    java.util.Map<Object, Object> m = _adMap(mapOrRef);");
+        w.line("    return m == null ? 0 : m.size();");
+        w.line("}");
+    }
     // Issue #156: Object→numeric coercion helpers for SELECT INTO targets
     // whose declared type differs from the mapper scalar's runtime type.
     // null 透传；解析失败抛 BusinessException（INVALID_NUMBER）。
@@ -1765,10 +1808,38 @@ pub(crate) fn segment_transaction_commits(
         if let Some(c) = DECL_RE.captures(l) {
             let ty = c[1].trim().to_string();
             let nm = c[2].to_string();
-            if !ty.is_empty() && !ty.contains('(') && !name_types.contains_key(&nm) {
+            // Control-flow keywords (`break mainLoop;`, `return foo;`,
+            // `continue;`) match the `type name;` shape but are not
+            // declarations — treating them as such poisons decl_of and can
+            // drop the statement entirely (issue #176).
+            const CONTROL_WORDS: &[&str] = &[
+                "break",
+                "continue",
+                "return",
+                "throw",
+                "goto",
+                "case",
+                "else",
+                "do",
+                "while",
+                "for",
+                "if",
+                "switch",
+                "try",
+                "catch",
+                "finally",
+                "new",
+                "synchronized",
+                "assert",
+                "yield",
+            ];
+            let is_control = CONTROL_WORDS.contains(&ty.to_lowercase().as_str());
+            if !is_control && !ty.is_empty() && !ty.contains('(') && !name_types.contains_key(&nm) {
                 name_types.insert(nm.clone(), ty);
             }
-            decl_of.entry(nm).or_insert(i);
+            if !is_control {
+                decl_of.entry(nm).or_insert(i);
+            }
         }
     }
 
@@ -1786,7 +1857,6 @@ pub(crate) fn segment_transaction_commits(
         }
     }
     promoted.sort();
-    let promoted_set: std::collections::HashSet<String> = promoted.iter().cloned().collect();
 
     // Names declared as for-loop vars inside chunks must not be promoted
     // (they are lambda-local). Detect `for (... name :=` / `for (... name :`.
@@ -1816,6 +1886,11 @@ pub(crate) fn segment_transaction_commits(
             }
         }
     }
+
+    // Snapshot AFTER the loop-local/label retains — a stale set would keep
+    // dropped names in `promoted_decl_lines` and let xform's decl path
+    // silently discard their lines (issue #176).
+    let promoted_set: std::collections::HashSet<String> = promoted.iter().cloned().collect();
 
     // ── Return lowering inside segments ──
     // Any `return`/`return expr;` inside a chunk is rewritten to flags.

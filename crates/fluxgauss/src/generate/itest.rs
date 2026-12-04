@@ -231,30 +231,67 @@ pub fn write_itest_class(
             let has_text_subst = sql.contains("${");
             let has_bind_using = sql.contains("} using ");
             let is_single_bind = sql.starts_with("#{") && sql.ends_with('}') && !sql[2..sql.len() - 1].contains("#{");
+            // Statement-leading keywords mean the text is a static SQL
+            // statement, not a runtime-constructed `v_sql := ...` dynamic
+            // statement. `||` inside such text is the SQL concat operator
+            // (e.g. static `MERGE ... SELECT a || b`), not template
+            // concatenation — dynamic templates are marker-ized (`${}`/`#{}`)
+            // by flatten_concat before reaching sql_text, so a literal `||`
+            // here is always intra-statement (review #175 C-4).
+            let lower_sql = sql.to_lowercase();
+            let first_word = lower_sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+            const SQL_STMT_STARTERS: &[&str] = &[
+                "select",
+                "insert",
+                "update",
+                "delete",
+                "merge",
+                "with",
+                "create",
+                "alter",
+                "drop",
+                "truncate",
+                "call",
+                "begin",
+                "declare",
+                "do",
+                "execute",
+                "prepare",
+                "deallocate",
+                "start",
+                "commit",
+                "rollback",
+                "savepoint",
+                "release",
+                "lock",
+                "comment",
+                "grant",
+                "revoke",
+                "vacuum",
+                "analyze",
+                "explain",
+                "show",
+                "set",
+                "reset",
+                "listen",
+                "notify",
+                "unlisten",
+                "copy",
+                "fetch",
+                "move",
+                "close",
+                "values",
+                "table",
+            ];
+            let keyword_led = SQL_STMT_STARTERS.contains(&first_word);
             let starts_with_var_using = {
-                let lower = sql.to_lowercase();
                 let looks_like_var = sql.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-                let has_using = lower.contains(" using ");
-                // `merge` must be excluded alongside DML keywords: MERGE
-                // INTO ... USING (...) is static SQL, not a runtime-constructed
-                // `v_sql := '...' || var` dynamic statement (issue #167 —
-                // prc_pre_deal_zqhq_001 false positive).
-                looks_like_var
-                    && has_using
-                    && !lower.starts_with("select")
-                    && !lower.starts_with("insert")
-                    && !lower.starts_with("update")
-                    && !lower.starts_with("delete")
-                    && !lower.starts_with("merge")
+                let has_using = lower_sql.contains(" using ");
+                looks_like_var && has_using && !keyword_led
             };
             let is_just_var = {
                 let looks_like_var = sql.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-                let no_sql_keywords = !sql.to_lowercase().starts_with("select")
-                    && !sql.to_lowercase().starts_with("insert")
-                    && !sql.to_lowercase().starts_with("update")
-                    && !sql.to_lowercase().starts_with("delete")
-                    && !sql.to_lowercase().starts_with("truncate")
-                    && !sql.to_lowercase().starts_with("merge");
+                let no_sql_keywords = !keyword_led;
                 looks_like_var && no_sql_keywords && !sql.contains(' ') && !sql.contains('(')
             };
             let has_dynamic_cond_subst = dml

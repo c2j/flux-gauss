@@ -332,6 +332,12 @@ cargo clippy --all --all-targets
 >
 > ⚠️ 跑 Python 转换前先离开仓库根目录（见 §4 的 ogsql 二进制解析顺序陷阱），
 > 否则会静默命中根目录的旧 `./ogsql`。
+>
+> ⚠️ 生成物 `mvn test` 复算口径：`-Dtest=...` 会**覆盖** POM 的
+> `<exclude>**/itest/**</exclude>`，单类复算必须写成
+> `-Dtest='!WarpdriverStressTestServiceTest,!**/itest/**'`（同时排除 itest），
+> 否则会把需真实 DB 的 itest 拉进 unit 阶段产生 `CannotCreateTransactionException`
+> 假错误，与全量 `mvn test` 数字不可比。
 
 ### 11. 接缝与测试分层
 

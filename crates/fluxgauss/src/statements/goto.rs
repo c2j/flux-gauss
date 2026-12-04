@@ -1342,12 +1342,21 @@ fn generate_state_machine_goto(
                 proc.java_logic_lines.push("            break;".to_string());
             }
         }
-        let last_meaningful = proc.java_logic_lines.iter().rev().find(|l| {
+        // The terminator must sit at the case body's own depth — a `break;`
+        // closing an inner `while`/`for` does NOT exit the switch, and
+        // treating it as terminal lets the case fall through into the next
+        // label (issue #176: process_data fell into Cleanup → 'Aborted').
+        let mut case_depth = 0i32;
+        let mut last_top: Option<String> = None;
+        for l in &proc.java_logic_lines[case_body_start..] {
             let t = l.trim();
-            !t.is_empty() && t != "}" && !t.starts_with("//")
-        });
-        let needs_break = !last_meaningful.is_some_and(|l| {
-            let t = l.trim();
+            let meaningful = !t.is_empty() && t != "}" && !t.starts_with("//");
+            if meaningful && case_depth == 0 {
+                last_top = Some(t.to_string());
+            }
+            case_depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+        }
+        let needs_break = !last_top.as_deref().is_some_and(|t| {
             t == "break;"
                 || t == "continue;"
                 || t.starts_with("return ")

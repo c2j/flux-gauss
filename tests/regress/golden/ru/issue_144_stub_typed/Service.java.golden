@@ -61,10 +61,6 @@ public class Issue144StubTypedService {
         throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
     }
 
-    private static String _strOrNull(Object v) {
-        return v == null ? null : String.valueOf(v);
-    }
-
     private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();

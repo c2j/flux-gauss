@@ -52,7 +52,7 @@ public class GaussCompleteExamplesService {
         vEnd = String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1;
         while (vEnd > 0) {
             while (vArray.size() < (int)(long)(vIdx)) { vArray.add(null); }
-            vArray.set((int)(long)(vIdx) - 1, String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1)), Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1) + Math.max(0, (vEnd - vStart)))).trim());
+            vArray.set((int)(long)(vIdx) - 1, (((vEnd - vStart)) <= 0 ? null : String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1)), Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1) + (vEnd - vStart)))).trim());
             vIdx = vIdx + 1;
             vStart = vEnd + pDelimiter.length();
             vEnd = String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1;
@@ -444,8 +444,8 @@ public class GaussCompleteExamplesService {
         String vName = null;
         while (true) {
             if (++_loopGuard1 > 1000) { break; }
-            ((java.util.Map<String, Object>) pMap.get()).put(_strOrNull(/* TOBEFIX: unresolved name Date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ null), /* TOBEFIX: unresolved name func_get_frame_date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ null);
-            ((java.util.Map<String, Object>) pMap.get()).put(_strOrNull(/* TOBEFIX: unresolved name Date-1(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ null), String.valueOf(/* TOBEFIX: unresolved name func_get_frame_date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ (Object) null).concat(String.valueOf("-sss")));
+            _adItem(pMap, _strOrNull(/* TOBEFIX: unresolved name Date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ null), /* TOBEFIX: unresolved name func_get_frame_date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ null);
+            _adItem(pMap, _strOrNull(/* TOBEFIX: unresolved name Date-1(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ null), String.valueOf(/* TOBEFIX: unresolved name func_get_frame_date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ (Object) null).concat(String.valueOf("-sss")));
             vLevel = /* TOBEFIX: unresolved name func_get_frame_date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ null;
             vLevel = String.valueOf(/* TOBEFIX: unresolved name func_get_frame_date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ (Object) null).concat(String.valueOf("-sss"));
             found = false; // FETCH pCursor — cursor not materialized
@@ -478,5 +478,28 @@ public class GaussCompleteExamplesService {
 
     private static String _strOrNull(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<Object, Object> _adMap(Object mapOrRef) {
+        Object m = mapOrRef instanceof java.util.concurrent.atomic.AtomicReference
+            ? ((java.util.concurrent.atomic.AtomicReference<?>) mapOrRef).get() : mapOrRef;
+        return m instanceof java.util.Map ? (java.util.Map<Object, Object>) m : null;
+    }
+    private static void _adItem(Object mapOrRef, Object k, Object v) {
+        if (mapOrRef instanceof java.util.concurrent.atomic.AtomicReference) {
+            java.util.concurrent.atomic.AtomicReference<Object> ref =
+                (java.util.concurrent.atomic.AtomicReference<Object>) mapOrRef;
+            Object m = ref.get();
+            if (!(m instanceof java.util.Map)) { m = new java.util.HashMap<>(); ref.set(m); }
+            ((java.util.Map<Object, Object>) m).put(k, v);
+            return;
+        }
+        java.util.Map<Object, Object> m = _adMap(mapOrRef);
+        if (m != null) m.put(k, v);
+    }
+    private static int _adCount(Object mapOrRef) {
+        java.util.Map<Object, Object> m = _adMap(mapOrRef);
+        return m == null ? 0 : m.size();
     }
 }

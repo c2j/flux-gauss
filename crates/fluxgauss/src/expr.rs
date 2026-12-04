@@ -4268,10 +4268,28 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             let margs: Vec<String> = args.iter().map(|a| expr_to_java(a, proc)).collect();
             let lowered = match func.as_str() {
                 "MAP_OBJECT" if margs.is_empty() => Some("new java.util.HashMap<String, Object>()".to_string()),
+                // OUT/INOUT map params render `<ref>.get()`; hand the helper
+                // the AtomicReference itself so a null referent reads as
+                // null/0 instead of NPE (#177). The `.get(` suffix is kept
+                // verbatim so downstream type-coercion patterns
+                // (`BigDecimal.valueOf(((Number) …).longValue())` etc.)
+                // still recognize the expression shape.
                 "MAP_VALUE" if margs.len() >= 2 => {
-                    Some(format!("((java.util.Map<String, Object>) {}).get({})", margs[0], margs[1]))
+                    let recv = margs[0]
+                        .trim()
+                        .strip_suffix(".get()")
+                        .map(|s| s.trim_end().to_string())
+                        .unwrap_or_else(|| margs[0].clone());
+                    Some(format!("(_adMap({}) == null ? null : _adMap({}).get({}))", recv, recv, margs[1]))
                 }
-                "COUNT" if !margs.is_empty() => Some(format!("((java.util.Map<String, Object>) {}).size()", margs[0])),
+                "COUNT" if !margs.is_empty() => {
+                    let recv = margs[0]
+                        .trim()
+                        .strip_suffix(".get()")
+                        .map(|s| s.trim_end().to_string())
+                        .unwrap_or_else(|| margs[0].clone());
+                    Some(format!("_adCount({})", recv))
+                }
                 _ => None,
             };
             if let Some(out) = lowered {
@@ -4452,12 +4470,6 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             jargs.get(1).map(|s| s.as_str()).unwrap_or("null")
         ),
         "XMLCONCAT" if !jargs.is_empty() => format!("_xmlConcat({})", jargs.join(", ")),
-        // Oracle GETCLOBVAL(clob) → CLOB contents as VARCHAR2; Java CLOB columns
-        // map to String, so the identity-with-null-preservation suffices.
-        "GETCLOBVAL" => format!(
-            "_strOrNull({})",
-            jargs.first().map(|s| s.as_str()).unwrap_or("null")
-        ),
         // #112: `quote_literal(x)` must not degrade to a TOBEFIX null placeholder
         // (callers concat it into SQL strings — a null NPEs at runtime).
         "QUOTE_LITERAL" => format!(
@@ -4612,7 +4624,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 format!("{}.replace({}, {})", recv, w1, w2)
             }
         }
-        "SUBSTRING" | "SUBSTR" | "SUBSTRB" => {
+        "SUBSTRING" | "SUBSTR" => {
             let wrap_s = |s: &str| -> String {
                 if s.starts_with('"') || s.starts_with('\'') {
                     s.to_string()
@@ -4631,10 +4643,11 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 let len = &jargs[2];
                 let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
-                // Clamp the length term: `instr()`-derived lengths can go
-                // negative (substring end < start → StringIndexOutOfBounds);
-                // Oracle treats length <= 0 as empty — `max(0, len)` matches.
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + Math.max(0, {})))", s, s, start_cast, s, start_cast, len_cast)
+                // Oracle/openGauss: substr(s, start, len<=0) is NULL (verified
+                // on the target instance via `is null`), not "". Emit the
+                // null branch explicitly — clamping to "" would change
+                // downstream `is null` / `=` three-valued logic.
+                format!("(({}) <= 0 ? null : {}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {})))", len_cast, s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
@@ -4642,6 +4655,20 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast)
             } else {
                 "null".into()
+            }
+        }
+        // `substrb` is a real target-DB function with BYTE semantics — slice
+        // UTF-8 bytes via the `_substrb` helper (len<=0 → NULL, same rule).
+        "SUBSTRB" if jargs.len() >= 2 => {
+            let s = &jargs[0];
+            let start = &jargs[1];
+            let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
+            if jargs.len() >= 3 {
+                let len = &jargs[2];
+                let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
+                format!("_substrb({}, {}, {})", s, start_cast, len_cast)
+            } else {
+                format!("_substrb({}, {}, null)", s, start_cast)
             }
         }
         "SPLIT_PART" if jargs.len() >= 3 => format!("((String[]){}.split({}))[{} - 1]", jargs[0], jargs[1], jargs[2]),
@@ -4973,14 +5000,14 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 format!("new java.math.BigDecimal({})", arg)
             }
         },
-        "INSTR" | "INSTRB" if jargs.len() >= 3 => {
+        "INSTR" if jargs.len() >= 3 => {
             let s = if jargs[0].starts_with('"') || jargs[0].starts_with('\'') { jargs[0].clone() } else { format!("String.valueOf({})", jargs[0]) };
             let sub = if jargs[1].starts_with('"') || jargs[1].starts_with('\'') { jargs[1].clone() } else { format!("String.valueOf({})", jargs[1]) };
             let start = &jargs[2];
             let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
             format!("{}.indexOf({}, Math.max(0, {} - 1)) + 1", s, sub, start_cast)
         }
-        "INSTR" | "INSTRB" if jargs.len() >= 2 => {
+        "INSTR" if jargs.len() >= 2 => {
             let s = if jargs[0].starts_with('"') || jargs[0].starts_with('\'') { jargs[0].clone() } else { format!("String.valueOf({})", jargs[0]) };
             let sub = if jargs[1].starts_with('"') || jargs[1].starts_with('\'') { jargs[1].clone() } else { format!("String.valueOf({})", jargs[1]) };
             format!("{}.indexOf({}) + 1", s, sub)
@@ -5345,10 +5372,9 @@ fn special_function_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: 
                 let start_cast =
                     if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
                 let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
-                // Clamp the length term: `instr()`-derived lengths can go
-                // negative (substring end < start → StringIndexOutOfBounds);
-                // Oracle treats length <= 0 as empty — `max(0, len)` matches.
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + Math.max(0, {})))", s, s, start_cast, s, start_cast, len_cast)
+                // Oracle/openGauss: substr(s, start, len<=0) is NULL (verified
+                // on the target instance via `is null`), not "".
+                format!("(({}) <= 0 ? null : {}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {})))", len_cast, s, s, start_cast, s, start_cast, len_cast)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
@@ -5948,7 +5974,7 @@ fn batch4d_operand_type(ast: &ogsql_parser::ast::Expr, java: &str, proc: &Proced
             let f = name.last().map(|s| s.to_lowercase()).unwrap_or_default();
             if matches!(
                 f.as_str(),
-                "length" | "lengthb" | "instr" | "instrb" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length"
+                "length" | "lengthb" | "instr" | "ascii" | "sign" | "mod" | "trunc" | "jsonb_array_length"
             ) {
                 return "Integer".to_string();
             }

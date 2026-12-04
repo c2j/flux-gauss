@@ -2634,13 +2634,14 @@ fn process_procedure_call(
         // The key must be String for `Map<String, Object>.put` — arg exprs
         // like `row.getOrDefault(...)` render Object. `_strOrNull` keeps
         // SQL NULL → Java null (its marker also triggers helper emission).
-        push_logic_line(
-            proc,
-            format!(
-                "((java.util.Map<String, Object>) {}).put(_strOrNull({}), {});",
-                raw_args[0], raw_args[1], raw_args[2]
-            ),
-        );
+        // OUT/INOUT map params render as `<ref>.get()`; strip the `.get()`
+        // so `_adItem` sees the AtomicReference and can lazily seed an empty
+        // map — a bare `(Map) ref.get()` NPEs on a null referent (#177).
+        let mut recv = raw_args[0].trim().to_string();
+        if let Some(base) = recv.strip_suffix(".get()") {
+            recv = base.trim_end().to_string();
+        }
+        push_logic_line(proc, format!("_adItem({}, _strOrNull({}), {});", recv, raw_args[1], raw_args[2]));
         return;
     }
 

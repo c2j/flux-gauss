@@ -331,6 +331,20 @@ class TestL03UnitTest:
         r = demo_results[engine]
         if "skipped" in r:
             pytest.skip(r["skipped"])
+        # A timeout/hang surfaces as exit -1 and an empty summary
+        # ({"tests":0,"failures":-1,"errors":-1}) — report it explicitly
+        # instead of letting the sentinel parse look like "0 tests".
+        test_exit = r.get("test_exit")
+        if test_exit == -1:
+            pytest.fail(
+                f"{engine}: mvn test timed out after {MVN_TIMEOUT}s — "
+                f"likely an unbounded loop in generated code. "
+                f"Dest: {r['dest_dir']}"
+            )
+        assert test_exit == 0, (
+            f"{engine}: mvn test exited {test_exit}. "
+            f"Run: cd {r['dest_dir']} && mvn test  for details"
+        )
         ts = r["test_summary"]
         assert ts["failures"] == 0 and ts["errors"] == 0, (
             f"{engine}: mvn test has {ts['failures']} failures, {ts['errors']} errors "

@@ -423,7 +423,12 @@ fn test_param_setup(
             // 集合型 OUT 参（PL/SQL 表/嵌套表 → List/Map）须以空集合初始化——
             // 过程体会 `p.get().add/.set(i,…)` 原地写入，null 种子必 NPE
             // （mtGenSerials pOMtSerials 族）。
-            let seed = if inner_type.contains("List<") || inner_type.contains("java.util.List") {
+            let seed = if p.sql_type.eq_ignore_ascii_case("map_object") {
+                // GaussDB map ADT OUT/INOUT param lowers to AtomicReference —
+                // seed an empty map so ad_item/map_value don't hit a null
+                // referent (#177).
+                "new java.util.HashMap<>()".to_string()
+            } else if inner_type.contains("List<") || inner_type.contains("java.util.List") {
                 "new java.util.ArrayList<>()".to_string()
             } else if inner_type.contains("Map<") || inner_type.contains("java.util.Map") {
                 "new java.util.HashMap<>()".to_string()
