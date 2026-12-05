@@ -448,7 +448,7 @@ public class WarpdriverStressTestService {
                     warpdriverStressTestMapper.updateBulkOrders_7(__st.pBatchId,  __st.mainRec);
                 }
                 __st.pInvalidCnt.set(__st.vInvalid);
-                // COMMIT → tx segment
+                // [TRANSACTION_BOUNDARY: unsegmented] COMMIT;
                 break mainLoop;
             }
         });
@@ -595,7 +595,7 @@ public class WarpdriverStressTestService {
                     case StateDone:
                     __st.pFinalState.set(String.valueOf(__st.vState));
                     warpdriverStressTestMapper.insertStateTransitions_1(__st.pOrderId,  __st.pEvent,  __st.vState);
-                    // COMMIT → tx segment
+                    // [TRANSACTION_BOUNDARY: unsegmented] COMMIT;
                     __st.running = false;
                     break;
                     default:

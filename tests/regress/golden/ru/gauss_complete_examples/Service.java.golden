@@ -146,15 +146,15 @@ public class GaussCompleteExamplesService {
                         continue;
                     }
                 }
-                // COMMIT → tx segment
+                // [TRANSACTION_BOUNDARY: unsegmented] COMMIT;
                 gaussCompleteExamplesMapper.updateBatchLog(__st.vLogId,  __st.vProcessed,  __st.vTotalBonus);
-                // COMMIT → tx segment
+                // [TRANSACTION_BOUNDARY: unsegmented] COMMIT;
             } catch (Exception __e3) {
                 __st.__SQLERRM__ = __e3.getMessage();
                 __st.__SQLCODE__ = -1;
                 try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (Exception _tx) {}
                 gaussCompleteExamplesMapper.updateBatchLog_1(__st.vLogId);
-                // COMMIT → tx segment
+                // [TRANSACTION_BOUNDARY: unsegmented] COMMIT;
                 throw new BusinessException(__st.__SQLERRM__, __e3);
             }
         });
@@ -268,7 +268,7 @@ public class GaussCompleteExamplesService {
                         continue;
                     }
                 }
-                // COMMIT → tx segment
+                // [TRANSACTION_BOUNDARY: unsegmented] COMMIT;
                 // CLOSE __st.v_cursor;
                 gaussCompleteExamplesMapper.insertPerformanceLog(__st.pTableName,  __st.pWhereClause,  __st.pOrderBy,  __st.vRowCount,  __st.vStartTime);
             } catch (Exception __e2) {

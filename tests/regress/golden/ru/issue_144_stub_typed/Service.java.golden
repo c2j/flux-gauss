@@ -40,7 +40,7 @@ public class Issue144StubTypedService {
     public void prcStubTyped() {
         Long vCnt = 0L;
         String vIn = "x";
-        AtomicReference<Object> vMap = new AtomicReference<>(null);
+        AtomicReference<Object> vMap = new AtomicReference<>(new java.util.HashMap<String, Object>());
         AtomicReference<Long> vNum = new AtomicReference<>(1L);
         AtomicReference<String> vTxt = new AtomicReference<>(null);
         Object vMap2 = new java.util.HashMap<String, Object>();

@@ -1,0 +1,129 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.I176177Mapper;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_176_177_ru.sql
+public class I176177Service {
+    private static final Logger log = LoggerFactory.getLogger(I176177Service.class);
+
+    private final I176177Mapper i176177Mapper;
+    private final TransactionTemplate transactionTemplate;
+
+    public I176177Service(I176177Mapper i176177Mapper, TransactionTemplate transactionTemplate) {
+        this.i176177Mapper = i176177Mapper;
+        this.transactionTemplate = transactionTemplate;
+    }
+
+    // Source: pkg_i176_177.prc_map_fill (PROCEDURE) — {FIXTURES_ROOT}/issue_176_177_ru.sql:13-20
+    public void prcMapFill(long pId, AtomicReference<Object> pM) {
+        String vK = null;
+        _adItem(pM, _strOrNull("k1"), "direct");
+        _adItem(pM, _strOrNull("k2"), "v2");
+        vK = String.valueOf((_adMap(pM) == null ? null : _adMap(pM).get("k1")));
+        pId = pId + 1;
+    }
+
+    // Source: pkg_i176_177.prc_map_local (PROCEDURE) — {FIXTURES_ROOT}/issue_176_177_ru.sql:24-37
+    public void prcMapLocal(long pId) {
+        class __TxState_prcMapLocal {
+            Long pId;
+            AtomicReference<Object> vMap;
+            Long vN;
+            String vX;
+            boolean txDone;
+            Object txRet;
+        }
+        __TxState_prcMapLocal __st = new __TxState_prcMapLocal();
+        __st.pId = pId;
+        transactionTemplate.executeWithoutResult(txStatus -> {
+            __st.vMap = new AtomicReference<>(new java.util.HashMap<String, Object>());
+            __st.vX = null;
+            __st.vN = ((Number)(0L)).longValue();
+            _adItem(__st.vMap, _strOrNull("a"), "1");
+            this.prcMapFill(Long.valueOf(__st.pId), __st.vMap);
+            __st.vX = String.valueOf((_adMap(__st.vMap) == null ? null : _adMap(__st.vMap).get("k1")));
+            __st.vN = ((Number)(_adCount(__st.vMap))).longValue();
+            _adItem(__st.vMap, _strOrNull("k9"), "tail");
+            i176177Mapper.insertTI176177(__st.pId,  __st.vX);
+        });
+        if (__st.txDone) { return; }
+        transactionTemplate.executeWithoutResult(txStatus -> {
+            // COMMIT → tx segment boundary
+            _adItem(__st.vMap, _strOrNull("b"), "2");
+        });
+        if (__st.txDone) { return; }
+    }
+
+    // Source: pkg_i176_177.prc_loop_escape (PROCEDURE) — {FIXTURES_ROOT}/issue_176_177_ru.sql:42-59
+    public void prcLoopEscape(long pId) {
+        class __TxState_prcLoopEscape {
+            int _loopGuard1;
+            Long pId;
+            Long vHit;
+            Long vI;
+            boolean txDone;
+            Object txRet;
+        }
+        __TxState_prcLoopEscape __st = new __TxState_prcLoopEscape();
+        __st.pId = pId;
+        transactionTemplate.executeWithoutResult(txStatus -> {
+            __st.vHit = 0L;
+            __st.vI = 0L;
+            __st._loopGuard1 = 0;
+            main_loop: while (true) {
+                if (++__st._loopGuard1 > 1000) { break; }
+                __st.vI = __st.vI + 1;
+                if (__st.vI > 3) {
+                    break main_loop;
+                }
+                i176177Mapper.insertTI176177_1(__st.pId,  __st.vI);
+                transactionTemplate.executeWithoutResult(txStatus1 -> {
+                    if (java.util.Objects.equals(__st.vI, 2L)) {
+                        // COMMIT → tx segment
+                    }
+                });
+                if (__st.txDone) { return; }
+            }
+            { Object _val = i176177Mapper.selectTI176177(__st.pId); if (_val != null) __st.vHit = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+            __st.pId = __st.vHit;
+        });
+        if (__st.txDone) { return; }
+    }
+
+    private static String _strOrNull(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<Object, Object> _adMap(Object mapOrRef) {
+        Object m = mapOrRef instanceof java.util.concurrent.atomic.AtomicReference
+            ? ((java.util.concurrent.atomic.AtomicReference<?>) mapOrRef).get() : mapOrRef;
+        return m instanceof java.util.Map ? (java.util.Map<Object, Object>) m : null;
+    }
+    private static void _adItem(Object mapOrRef, Object k, Object v) {
+        if (mapOrRef instanceof java.util.concurrent.atomic.AtomicReference) {
+            java.util.concurrent.atomic.AtomicReference<Object> ref =
+                (java.util.concurrent.atomic.AtomicReference<Object>) mapOrRef;
+            Object m = ref.get();
+            if (!(m instanceof java.util.Map)) { m = new java.util.HashMap<>(); ref.set(m); }
+            ((java.util.Map<Object, Object>) m).put(k, v);
+            return;
+        }
+        java.util.Map<Object, Object> m = _adMap(mapOrRef);
+        if (m != null) m.put(k, v);
+    }
+    private static int _adCount(Object mapOrRef) {
+        java.util.Map<Object, Object> m = _adMap(mapOrRef);
+        return m == null ? 0 : m.size();
+    }
+}

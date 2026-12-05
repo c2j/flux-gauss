@@ -896,6 +896,27 @@ fn patch_promoted_line(line: &str, var: &str, string_inner: bool, bd_rebox: bool
 /// 通用裸读改写：`\bvar\b` 后不是 `=`/`.set`/`.get`/`(` 且前字符非 `.` 时
 /// 替换为 `var.get()`（Python `(?<!\.)\bvar\b(?!\s*=)(?!\s*\.set)
 /// (?!\s*\.get\b)(?!\s*\()` 对偶，手工实现负向 lookaround）。
+/// `_adItem`/`_adMap`/`_adCount` receiver helpers accept EITHER the map
+/// itself or its `AtomicReference` carrier (they lazily seed a null
+/// referent — issue #177). Unwrapping the carrier arg to `.get()` here
+/// would hand the helper the null referent instead of the ref, silently
+/// dropping the put / reading null. Skip a bare-var match when it is the
+/// first argument of one of these helpers.
+const AD_HELPER_PREFIXES: &[&str] = &["_adItem(", "_adMap(", "_adCount("];
+
+fn is_ad_helper_receiver(s: &str, vs: usize) -> bool {
+    let before = s[..vs].trim_end();
+    AD_HELPER_PREFIXES.iter().any(|p| {
+        if !before.ends_with(p) {
+            return false;
+        }
+        // The helper name must not be the tail of a longer identifier
+        // (`my_adItem(` must not match).
+        let head = &before[..before.len() - p.len()];
+        head.chars().last().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+    })
+}
+
 fn deref_bare_promoted(s: &str, var: &str, var_re: Option<&regex::Regex>) -> String {
     let var_re = match var_re {
         Some(re) => re,
@@ -912,6 +933,9 @@ fn deref_bare_promoted(s: &str, var: &str, var_re: Option<&regex::Regex>) -> Str
             continue;
         }
         if vs > 0 && bytes[vs - 1] == b'.' {
+            continue;
+        }
+        if is_ad_helper_receiver(s, vs) {
             continue;
         }
         // lookahead：跳过空白，拒绝 `=`、`.set`、`.get`（词边界）、`(`。
@@ -1491,6 +1515,23 @@ mod tests {
         );
         assert!(out.contains(".subtract("), "subtract must survive: {out}");
         assert!(!out.contains("multiplynew"), "paren-eating regression: {out}");
+    }
+
+    #[test]
+    fn test_deref_bare_promoted_skips_ad_helper_receiver() {
+        // Issue #177: `_adItem/__st.vMap` carriers take the AtomicReference
+        // itself — appending `.get()` unwraps the referent and silently
+        // drops the write / NPEs on a null seed.
+        let re = regex::Regex::new(r"\bvMap\b").unwrap();
+        let out = deref_bare_promoted("_adItem(vMap, _strOrNull(\"k\"), v); x = vMap.get();", "vMap", Some(&re));
+        assert!(out.contains("_adItem(vMap,"), "helper arg must stay boxed: {out}");
+        assert!(out.contains("x = vMap.get().get();") || out.contains("x = vMap.get()"), "got: {out}");
+        // A bare promoted read elsewhere still dereferences.
+        let out2 = deref_bare_promoted("foo(vMap, other);", "vMap", Some(&re));
+        assert!(out2.contains("foo(vMap.get(), other);"), "got: {out2}");
+        // Helper-name tail of a longer identifier must not match.
+        let out3 = deref_bare_promoted("my_adItem(vMap);", "vMap", Some(&re));
+        assert!(out3.contains("my_adItem(vMap.get());"), "got: {out3}");
     }
 
     #[test]

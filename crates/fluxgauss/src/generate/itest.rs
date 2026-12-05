@@ -225,7 +225,12 @@ pub fn write_itest_class(
         // materialization emits `_loopGuard`/`found`-break termination, and
         // GOTO state machines carry `_smGuard`; `loop_is_bounded` proves
         // escape via break/return/throw at non-inner-loop depth.
-        let has_while_loop = crate::generate::loops::has_unbounded_loop(&proc.java_logic_lines);
+        // Issue #176: scan the FINAL emitted body when available — the IR
+        // can prove a loop bounded via `break <label>` that tx-segmentation
+        // dropped or rebound across a lambda boundary (fail-closed).
+        let bounded_scan: &[String] =
+            if proc.emitted_body_lines.is_empty() { &proc.java_logic_lines } else { &proc.emitted_body_lines };
+        let has_while_loop = crate::generate::loops::has_unbounded_loop(bounded_scan);
         let has_dynamic_sql = proc.dml_statements.iter().any(|dml| {
             let sql = dml.sql_text.trim();
             let has_text_subst = sql.contains("${");

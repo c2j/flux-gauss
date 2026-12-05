@@ -299,6 +299,23 @@ pub fn assignment_to_java(
                 return composite_list_assign(base, field, &list_ty, value, proc);
             }
 
+            // Issue #177: map-ADT carriers (`AtomicReference` OUT params /
+            // OUT-promoted locals) must receive the REFERENCE, not
+            // `.get()` — `_adItem` lazily seeds a null referent, while
+            // `ref.get().put(...)` NPEs. Covers `p_map.k := v` on
+            // `map_object` IN OUT params and promoted locals alike.
+            let is_ad_carrier = is_out_param(base, proc)
+                || proc.out_local_vars.contains_key(&base.to_lowercase())
+                || proc
+                    .local_vars
+                    .get(&base.to_lowercase())
+                    .is_some_and(|t| t.trim_start().starts_with("AtomicReference<"))
+                || has_pending_out_promotion(&base_camel);
+            if is_ad_carrier {
+                let val = expr_to_java(value, proc);
+                return format!("_adItem({}, _strOrNull(\"{}\"), {});", base_camel, field_camel, val);
+            }
+
             if is_out_param(base, proc) {
                 let val = expr_to_java(value, proc);
                 return format!("{}.get().put(\"{}\", {});", base_camel, field_camel, val);
@@ -4256,6 +4273,23 @@ fn collection_expr_method(method: &str, obj: &str, jargs: &[String], proc: &Proc
 fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &ProcedureInfo) -> String {
     {
         let name_parts: Vec<&str> = name.split('.').collect();
+        // ogsql parses `map_object.count(m)` — COUNT is a SQL keyword — as
+        // `count(map_object, m)`: the ADT qualifier lands in arg position
+        // and the aggregate fallback would silently emit `/* aggregate:COUNT */ 0`.
+        // Recover the map_object builtin before that path (#177).
+        if name_parts.len() == 1
+            && name_parts[0].eq_ignore_ascii_case("count")
+            && args.len() >= 2
+            && matches!(
+                &args[0],
+                ogsql_parser::ast::Expr::ColumnRef(parts)
+                    if parts.last().is_some_and(|p| p.eq_ignore_ascii_case("map_object"))
+            )
+        {
+            let recv = expr_to_java(&args[1], proc);
+            let recv = recv.trim().strip_suffix(".get()").map(|s| s.trim_end().to_string()).unwrap_or(recv);
+            return format!("_adCount({})", recv);
+        }
         // GaussDB `map_object` map ADT builtins (issue #167): the type's
         // package functions have no Java callee — lower them onto the
         // `Map<String, Object>` representation directly instead of emitting

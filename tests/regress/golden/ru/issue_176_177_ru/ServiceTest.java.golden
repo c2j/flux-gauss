@@ -1,0 +1,77 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.I176177Mapper;
+import com.example.demo.service.I176177Service;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.transaction.support.TransactionTemplate;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_176_177_ru.sql
+class I176177ServiceTest {
+
+    @Mock
+    private I176177Mapper i176177Mapper;
+
+    @InjectMocks
+    private I176177Service service;
+
+    @Mock
+    private TransactionTemplate transactionTemplate;
+
+    @BeforeEach
+    void stubTransactionTemplate() {
+        doAnswer(inv -> {
+            ((java.util.function.Consumer<org.springframework.transaction.TransactionStatus>) inv.getArgument(0)).accept(null);
+            return null;
+        }).when(transactionTemplate).executeWithoutResult(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcMapFill_success() {
+        Long pId = 1L;
+        AtomicReference<Object> pM = new AtomicReference<>(new java.util.HashMap<>());
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("k1", 1);
+        when(i176177Mapper.insertTI176177(any(), any())).thenReturn(1);
+        when(i176177Mapper.insertTI176177_1(any(), any())).thenReturn(1);
+        when(i176177Mapper.selectTI176177(any())).thenReturn(0L);
+        service.prcMapFill(pId, pM);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pM.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pM");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcMapLocal_success() {
+        Long pId = 1L;
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("k1", 1);
+        when(i176177Mapper.insertTI176177(any(), any())).thenReturn(1);
+        when(i176177Mapper.insertTI176177_1(any(), any())).thenReturn(1);
+        when(i176177Mapper.selectTI176177(any())).thenReturn(0L);
+        service.prcMapLocal(pId);
+        verify(i176177Mapper, atLeast(1)).insertTI176177(any(), any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcLoopEscape_success() {
+        Long pId = 1L;
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("k1", 1);
+        when(i176177Mapper.insertTI176177(any(), any())).thenReturn(1);
+        when(i176177Mapper.insertTI176177_1(any(), any())).thenReturn(1);
+        when(i176177Mapper.selectTI176177(any())).thenReturn(0L);
+        service.prcLoopEscape(pId);
+        verify(i176177Mapper, atLeast(1)).insertTI176177_1(any(), any());
+    }
+}

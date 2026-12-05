@@ -1048,7 +1048,13 @@ fn proc_has_unterminated_loop(proc: &crate::types::ProcedureInfo, pkg: &PackageI
     // test when `loop_is_bounded` cannot prove an escaping
     // break/return/throw — LOOP `_loopGuard`, cursor `found` breaks and
     // `_smGuard` state machines all terminate by construction.
-    if crate::generate::loops::has_unbounded_loop(&proc.java_logic_lines) {
+    // Issue #176: prefer the FINAL emitted body — the IR can prove a loop
+    // bounded via `break <label>` that tx-segmentation dropped or rebound
+    // across a lambda boundary. Emitted-unbounded ⇒ gate the test even
+    // when the IR looked bounded (fail-closed).
+    let bounded_scan: &[String] =
+        if proc.emitted_body_lines.is_empty() { &proc.java_logic_lines } else { &proc.emitted_body_lines };
+    if crate::generate::loops::has_unbounded_loop(bounded_scan) {
         return true;
     }
     let has_recursive_call = proc
