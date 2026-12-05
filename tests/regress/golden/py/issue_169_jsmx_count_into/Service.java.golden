@@ -1,0 +1,96 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue169JsmxCountIntoMapper;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue169JsmxCountIntoService {
+    private static final Logger log = LoggerFactory.getLogger(Issue169JsmxCountIntoService.class);
+
+    private final Issue169JsmxCountIntoMapper issue169JsmxCountIntoMapper;
+
+    public Issue169JsmxCountIntoService(Issue169JsmxCountIntoMapper issue169JsmxCountIntoMapper) {
+        this.issue169JsmxCountIntoMapper = issue169JsmxCountIntoMapper;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
+    }
+    // Source: pkg_issue169.p_jsmx (PROCEDURE) — issue_169_jsmx_count_into.sql:10-38
+    @Transactional
+    public void pJsmx() {
+        // Source SQL: issue_169_jsmx_count_into.sql (lines 10-38)
+        // TODO: Auto-generated stub — complex PL/pgSQL pattern requires manual implementation
+        //   Reason: GOTO 模式无法识别，需要手动重构
+    }
+}

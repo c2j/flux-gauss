@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue169JsmxCountIntoMapper">
+
+    <!-- Source: issue_169_jsmx_count_into.sql:16-16 — pkg_issue169.p_jsmx.selectPJsmx -->
+    <select id="selectPJsmx" resultType="java.util.LinkedHashMap">
+        select
+          a,
+          b,
+          c
+        from t_jsmx_src
+    </select>
+
+    <!-- Source: issue_169_jsmx_count_into.sql:29-29 — pkg_issue169.p_jsmx.selectPJsmx_1 -->
+    <select id="selectPJsmx_1" resultType="java.math.BigDecimal">
+        select count(1) from t_jsmx_his t where
+        <if test="r1.get(&quot;a&quot;) != null">t.A = #{r1.a} and</if>
+        <if test="r1.get(&quot;b&quot;) != null">t.B = #{r1.b} and</if>
+        <if test="true">t.C = '0'</if>
+    </select>
+
+    <!-- Source: issue_169_jsmx_count_into.sql:31-31 — pkg_issue169.p_jsmx.insertTJsmxHis -->
+    <insert id="insertTJsmxHis">
+        insert into t_jsmx_his (a, b, c) values (#{r1.a}, #{r1.b}, #{r1.c})
+    </insert>
+
+</mapper>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue171PkgStateVarMapper">
+
+    <!-- Source: issue_171_pkg_state_var.sql:18-18 — pkg_issue171.p_rpt.selectPRpt -->
+    <select id="selectPRpt" resultType="java.util.LinkedHashMap">
+        select
+          deposit_type,
+          begin_date,
+          end_date,
+          inst_num
+        from t_date_src
+        where status = '1'
+    </select>
+
+    <!-- Source: issue_171_pkg_state_var.sql:26-26 — pkg_issue171.p_rpt.insertTDateDst -->
+    <insert id="insertTDateDst">
+        insert into t_date_dst (inst_num, cnt) values (r_date.inst_num, #{vCnt, jdbcType=NUMERIC, javaType=java.math.BigDecimal})
+    </insert>
+
+</mapper>
