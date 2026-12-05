@@ -1,0 +1,207 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue176177RuMapper;
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
+
+@Service
+public class Issue176177RuService {
+    private static final Logger log = LoggerFactory.getLogger(Issue176177RuService.class);
+
+    private final Issue176177RuMapper issue176177RuMapper;
+    private final PlatformTransactionManager transactionManager;
+
+    public Issue176177RuService(Issue176177RuMapper issue176177RuMapper, PlatformTransactionManager transactionManager) {
+        this.issue176177RuMapper = issue176177RuMapper;
+        this.transactionManager = transactionManager;
+    }
+
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
+
+    private static boolean _sqlNullish(Object v) {
+        if (v == null) return true;
+        if (v instanceof String) { String s = (String) v; return s.isEmpty() || "null".equals(s); }
+        return false;
+    }
+    private static java.math.BigDecimal _sqlToBd(Object v) {
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Double || v instanceof Float) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        if (v instanceof Number) return new java.math.BigDecimal(v.toString());
+        try { return new java.math.BigDecimal(String.valueOf(v)); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Integer _sqlNumCmp(Object a, Object b) {
+        if (_sqlNullish(a) || _sqlNullish(b)) return null;
+        java.math.BigDecimal _ba = _sqlToBd(a), _bb = _sqlToBd(b);
+        return (_ba == null || _bb == null) ? null : _ba.compareTo(_bb);
+    }
+    private static boolean _sqlNumEq(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c == 0;
+    }
+    private static boolean _sqlEq3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNe3(Object a, Object b) {
+        Object x = a, y = b;
+        return !_sqlNullish(x) && !_sqlNullish(y) && !java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlEq3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : java.util.Objects.equals(x, y);
+    }
+    private static Boolean _sqlNe3v(Object a, Object b) {
+        Object x = a, y = b;
+        return (_sqlNullish(x) || _sqlNullish(y)) ? null : !java.util.Objects.equals(x, y);
+    }
+    private static boolean _sqlNumEq3(Object a, Object b) {
+        return _sqlNumEq(a, b);
+    }
+    private static boolean _sqlNumNe3(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c != null && _c != 0;
+    }
+    private static Boolean _sqlNumEq3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c == 0;
+    }
+    private static Boolean _sqlNumNe3v(Object a, Object b) {
+        Integer _c = _sqlNumCmp(a, b);
+        return _c == null ? null : _c != 0;
+    }
+    // Source: pkg_i176_177.prc_map_fill (PROCEDURE) — issue_176_177_ru.sql:13-20
+    // TODO: Complex PL/pgSQL pattern requires manual review
+    public void prcMapFill(java.math.BigDecimal pId, AtomicReference<Map<String, Object>> pM) {
+        // Source SQL: issue_176_177_ru.sql (lines 13-20)
+        // TODO: Auto-generated stub — complex PL/pgSQL pattern requires manual implementation
+        //   Reason: 编译检查失败: OUT 参数 'pM' 未通过 .get()/.set() 访问
+    }
+
+    // Source: pkg_i176_177.prc_map_local (PROCEDURE) — issue_176_177_ru.sql:24-37
+    public void prcMapLocal(java.math.BigDecimal pId) {
+        String vX;
+        java.math.BigDecimal vN;
+        int _sqlRowCount = 0;
+        Map<String, Object> vMap;
+        TransactionStatus _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        boolean _txErr0 = false;
+        try {
+            vX = null;
+            vN = java.math.BigDecimal.ZERO;
+            _sqlRowCount = 0;
+            vMap = /* TODO: implement map_object() — pkg=map_object, ret=?, args=[], caller=issue_176_177_ru.sql:prc_map_local */ new java.util.HashMap<String, Object>();
+            _unresolvedProcCall("map_object.ad_item");
+            _unresolvedProcCall("prc_map_fill");
+            vX = "";
+            vN = java.math.BigDecimal.valueOf(0L);
+            vMap.put("k9", "tail");
+            _sqlRowCount = issue176177RuMapper.insertTI176177(pId, vX);
+        } catch (RuntimeException | Error _txEx0) {
+            _txErr0 = true;
+            transactionManager.rollback(_txSt0);
+            throw _txEx0;
+        } finally {
+            if (!_txErr0) {
+                transactionManager.commit(_txSt0);
+            }
+        }
+        TransactionStatus _txSt1 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        boolean _txErr1 = false;
+        try {
+            _unresolvedProcCall("map_object.ad_item");
+        } catch (RuntimeException | Error _txEx1) {
+            _txErr1 = true;
+            transactionManager.rollback(_txSt1);
+            throw _txEx1;
+        } finally {
+            if (!_txErr1) {
+                transactionManager.commit(_txSt1);
+            }
+        }
+    }
+
+    // Source: pkg_i176_177.prc_loop_escape (PROCEDURE) — issue_176_177_ru.sql:42-59
+    public void prcLoopEscape(java.math.BigDecimal pId) {
+        java.math.BigDecimal vI;
+        java.math.BigDecimal vHit;
+        int _sqlRowCount = 0;
+        int _loopGuard1 = 0;
+        TransactionStatus _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        boolean _txErr0 = false;
+        try {
+            vI = java.math.BigDecimal.valueOf(0);
+            vHit = java.math.BigDecimal.valueOf(0);
+            _sqlRowCount = 0;
+            _loopGuard1 = 0;
+            while (true) {
+                if (++_loopGuard1 > 1000) { break; }
+                vI = _bdAdd(vI, java.math.BigDecimal.valueOf(1));
+                if (vI.compareTo(java.math.BigDecimal.valueOf(3)) > 0) {
+                    break;
+                }
+                _sqlRowCount = issue176177RuMapper.insertTI176177_1(pId, vI);
+                if (_sqlNumEq3(vI, 2)) {
+                    // __TXN_INPLACE__ COMMIT
+                    transactionManager.commit(_txSt0);
+                    _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                }
+            }
+            vHit = _toBigDecimal(issue176177RuMapper.selectTI176177Count(pId));
+            if (vHit == null) vHit = java.math.BigDecimal.ZERO;
+            pId = _toBigDecimal(vHit);
+        } catch (RuntimeException | Error _txEx0) {
+            _txErr0 = true;
+            transactionManager.rollback(_txSt0);
+            throw _txEx0;
+        } finally {
+            if (!_txErr0) {
+                transactionManager.commit(_txSt0);
+            }
+        }
+    }
+}

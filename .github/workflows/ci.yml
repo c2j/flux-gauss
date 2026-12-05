@@ -182,11 +182,52 @@ jobs:
       - name: Build fluxgauss release binary
         run: cargo build --release --bin fluxgauss
 
-      - name: Run cross-engine parity guard
-        run: python3 -m pytest tests/regress/test_parity.py -v --tb=short -m parity
-
       - name: Run demo migration guard (L0)
         run: python3 -m pytest tests/regress/test_demo_migration.py -v --tb=short -m demo_migration
+
+  # ── Cross-engine parity guard ──────────────────────────────────
+  # tests/regress/test_parity.py converts each PARITY_FIXTURES fixture with
+  # BOTH engines and asserts engine-independent facts (service class sets,
+  # resolved/unresolved cross-call counts). Requires target/release/fluxgauss
+  # — without the build below every parity test would silently skip
+  # (issue #183); _require_tools also fails loud under GITHUB_ACTIONS.
+  parity:
+    name: Cross-engine parity
+    runs-on: ubuntu-22.04
+    needs: [build-ogsql-linux]
+    steps:
+      - name: Checkout flux-gauss
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Download ogsql
+        uses: actions/download-artifact@v4
+        with:
+          name: ogsql-linux
+          path: ogsql-artifact
+
+      - name: Prepare ogsql
+        run: |
+          chmod +x ogsql-artifact/ogsql
+          echo "OGSQL_BIN=$PWD/ogsql-artifact/ogsql" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml pytest
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build fluxgauss release binary
+        run: cargo build --release --bin fluxgauss
+
+      - name: Run cross-engine parity guard
+        run: python3 -m pytest tests/regress/test_parity.py -v --tb=short -m parity
 
   # ── Dual-engine divergence diff (issue_144 fixtures) ──────────
   # scripts/dual_engine_diff.sh converts every issue_144 fixture with both
@@ -232,18 +273,21 @@ jobs:
         run: bash scripts/test_dual_engine_diff.sh
 
       - name: Run dual-engine diff on issue_144 fixtures
-        # budget = known semantic divergence backlog（020 residual 分类，
-        # devin-issue144-020/022 报告）。engine_fails / file_set_divs 永远
-        # 必红，预算只覆盖 content diff_lines。ratchet：每轮同步/修复轮后
-        # 应下调该值。
-        # r14 显式 ratchet：main 实测 1532（56 文件/24 fixtures）→ 本 PR head
-        # 实测 1841（58 文件/24 fixtures，+309 行；逐 fixture 20 条变差 +341 /
-        # 4 条变好 -32，最大 issue_144_bind_index +54、arith_null_prop +50、
-        # boxed_num_compare +35）—— 归因：py 侧动态 SQL/片段变量语义改动而
-        # ru 侧（pre-PR#170 crates）未跟进；承接 issue #171 / Rust 语义同步轮。
-        # 待 crates 合入 PR#170 后应大幅回落并继续 ratchet 下调。
+        # issue #183 ratchet 显式化：预算不再内联在本文件，而由仓库基线文件
+        # .dual-diff-baseline 提供（scripts/dual_engine_diff.sh 在
+        # DUAL_DIFF_MAX_LINES 缺省时读取）。engine_fails / file_set_divs
+        # 永远必红，预算只覆盖 content diff_lines；基线每次变动必须在 PR
+        # 中显式归因（+N/-N fixture 清单），ratchet 只减不增。
+        # 归因沿革：
+        #  - 1400→1841（PR#154 r14）：py 侧动态 SQL/片段变量语义改动而 ru 侧
+        #    （pre-PR#170 crates）未跟进；逐 fixture 20 条变差 +341 / 4 条
+        #    变好 -32，最大 issue_144_bind_index +54、arith_null_prop +50、
+        #    boxed_num_compare +35 —— 承接 issue #171 / Rust 语义同步轮。
+        #  - 1841→基线值（本 PR，issue #183）：PR#179（#176/#177）合入后
+        #    main 实测回落；assertNotNull 消息版本差异纳入归一化（装饰性，
+        #    双引擎测试文本对齐），PARITY_FIXTURES 扩容开始把 content
+        #    分歧转成 parity 断言。
         run: |
           PYTHON_BIN=python3 \
           RUST_BIN=target/release/fluxgauss \
-          DUAL_DIFF_MAX_LINES=1841 \
           bash scripts/dual_engine_diff.sh --all-issue144

@@ -1,0 +1,16 @@
+package com.example.demo.mapper;
+
+import java.math.BigDecimal;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue176177RuMapper {
+
+        // issue_176_177_ru.sql:24 — pkg_i176_177.prc_map_local
+int insertTI176177(@Param("pId") java.math.BigDecimal pId, @Param("vX") String vX);
+// issue_176_177_ru.sql:42 — pkg_i176_177.prc_loop_escape
+int insertTI176177_1(@Param("pId") java.math.BigDecimal pId, @Param("vI") java.math.BigDecimal vI);
+// issue_176_177_ru.sql:42 — pkg_i176_177.prc_loop_escape
+java.math.BigDecimal selectTI176177Count(@Param("pId") java.math.BigDecimal pId);
+}

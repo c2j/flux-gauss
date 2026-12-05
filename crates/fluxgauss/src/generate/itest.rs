@@ -1614,7 +1614,7 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
     let mut stack: Vec<Frame> = Vec::new();
     let mut root_wrote = false;
     let mut uncovered_exit = false;
-    fn merge_into(stack: &mut Vec<Frame>, root_wrote: &mut bool, w: bool) {
+    fn merge_into(stack: &mut [Frame], root_wrote: &mut bool, w: bool) {
         if let Some(p) = stack.last_mut() {
             p.wrote |= w;
         } else {

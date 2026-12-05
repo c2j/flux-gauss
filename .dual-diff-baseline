@@ -1,0 +1,26 @@
+# dual_engine_diff ratchet baseline — issue #183
+#
+# scripts/dual_engine_diff.sh reads the FIRST non-comment line below as
+# DUAL_DIFF_MAX_LINES when the env var is unset. CI（.github/workflows/ci.yml
+# dual-engine-diff job）依赖本文件；engine_fails / file_set_divs 永远必红，
+# 预算只覆盖 content diff_lines。
+#
+# 规则：ratchet 只减不增；每次变动必须在对应 PR 中显式归因
+# （+N/-N 的 fixture 级清单 + 原因），禁止"顺手调大"。
+#
+# 沿革：
+#   1400 → 1841  PR#154 r14：py 侧动态 SQL/片段变量语义改动、ru 侧
+#                （pre-PR#170 crates）未跟进；24 fixtures 中 20 条变差
+#                +341 / 4 条变好 -32（最大 issue_144_bind_index +54、
+#                arith_null_prop +50、boxed_num_compare +35）。
+#                承接 issue #171 / Rust 语义同步轮。
+#   1841 → 1759  本 PR（issue #183）：PR#179（#176/#177 map_object ADT
+#                初值保留 + tx fail-closed）合入后 main 侧实测回落；
+#                assertNotNull 消息版本差异纳入归一化（装饰性，-60 行）；
+#                PARITY_FIXTURES 扩至 11 个 issue_144 高差异族 fixture，
+#                content 分歧开始向 parity 断言迁移。
+#                测量口径：本地 ogsql 0.11.0 + Cargo.lock 钉版 parser；
+#                CI（ogsql@main zigbuild）口径可能有小幅偏差，超限时按
+#                归因流程调整本文件而非绕过。
+#
+1759
