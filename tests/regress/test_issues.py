@@ -2873,3 +2873,45 @@ class TestIssue171R9_DynamicCallOut:
                              capture_output=True, text=True, timeout=30)
         assert run.returncode == 0 and "OK" in run.stdout + run.stderr, \
             f"runtime call-out check failed:\n{run.stdout}{run.stderr}"
+
+
+class TestIssue169R12_JsmxCountInto:
+    """#169 B4 r12: EXECUTE IMMEDIATE str INTO v_count —— INTO 目标为裸
+    PlVariable AST；concat 条件片段引用 %ROWTYPE 记录字段绑定；
+    goto 重写路径内联 If 须补 concat 预扫描；INTO 结果必须赋回
+    标量（vCount 恒 0 → 确定性重复插入）。"""
+
+    def test_count_into_assigned_and_fragments_kept(self, tmp_path):
+        out_dir = _run_cli_pipeline(["issue_169_jsmx_count_into.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue169"))
+        xml = _read_generated(out_dir, _xml_path(out_dir, "Issue169"))
+        assert svc and xml, "service/mapper not generated"
+        # INTO 结果赋回 vCount（不得裸调用丢弃结果）
+        assert re.search(r"vCount\s*=\s*_to\w+\(\w*[Mm]apper\.select\w+\(", svc), \
+            "EXECUTE INTO result not assigned to vCount"
+        # 条件片段保留且绑定记录字段（无重复 <if>）
+        assert 't.A = #{r1.a}' in xml, xml
+        assert 't.B = #{r1.b}' in xml, xml
+        assert xml.count('t.A = #{r1.a}') == 1, "duplicate conditional fragment"
+        assert '<if test="r1.get(&quot;a&quot;) != null">' in xml, xml
+        # scalar INTO → resultType 为标量而非 LinkedHashMap
+        m = re.search(r'<select id="select\w*"[^>]*resultType="java\.math\.BigDecimal"[^>]*>\s*select count', xml)
+        assert m, "count select must return scalar BigDecimal"
+
+
+class TestIssue171R12_PkgStateVar:
+    """#171 r12: %ROWTYPE 记录作 FOR..IN 游标循环变量 → for (Map) 循环
+    变量须登记为合法记录变量，.get()/.put() 不得误报未声明包状态变量
+    打成桩；日期字段比较需 Timestamp 强转。"""
+
+    def test_loop_record_not_stubbed(self, tmp_path):
+        out_dir = _run_cli_pipeline(["issue_171_pkg_state_var.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue171"))
+        assert svc, "service not generated"
+        # 夹具注释会被复制进产物 —— 仅检查代码行（非 // 注释）
+        code_lines = [l for l in svc.splitlines() if not l.strip().startswith("//")]
+        assert not any("未声明的包状态变量" in l for l in code_lines), svc[:3000]
+        assert "for (Map<String, Object> rDate : rDateList)" in svc, \
+            "FOR..IN cursor loop record iteration missing"
+        # 日期字段比较 Timestamp 强转（.get() 返回 Object 不可直接 before/after）
+        assert "((java.sql.Timestamp)" in svc, "temporal comparison missing Timestamp cast"

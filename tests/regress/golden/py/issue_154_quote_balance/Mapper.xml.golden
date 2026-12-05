@@ -4,7 +4,7 @@
 <mapper namespace="com.example.demo.mapper.Issue154QuoteBalanceMapper">
 
     <!-- Source: issue_154_quote_balance.sql:21-21 — pkg_quote_balance.prc_stub_frag.selectPrcStubFrag -->
-    <select id="selectPrcStubFrag" resultType="java.util.LinkedHashMap">
+    <select id="selectPrcStubFrag" resultType="string">
         select f('op','dt'
         <if test="true">,NULL /* fidelityStub */</if>
         <if test="true">) from sys_dummy</if>

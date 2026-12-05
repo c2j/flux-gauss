@@ -69,6 +69,8 @@ public class Issue144BindIndexService {
         Integer _c = _sqlNumCmp(a, b);
         return _c == null ? null : _c != 0;
     }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: issue_144_bind_index.prc_bind_index (PROCEDURE) — issue_144_bind_index.sql:13-37
     public void prcBindIndex(String pSeqno, String pFundId) {
         String vSql = null;
@@ -78,9 +80,9 @@ public class Issue144BindIndexService {
         vCol = "pk_id";
         vParaNum = java.math.BigDecimal.valueOf(2);
         if (_sqlNumEq3(vParaNum, 1)) {
-            issue144BindIndexMapper.selectPrcBindIndex(pSeqno);
+            vXmlTmp = _strOrNull(issue144BindIndexMapper.selectPrcBindIndex(pSeqno));
         } else {
-            issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno, pFundId);
+            vXmlTmp = _strOrNull(issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno, pFundId));
         }
     }
 }

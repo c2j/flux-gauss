@@ -1,0 +1,16 @@
+        package com.example.demo.mapper;
+
+        import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+        import org.apache.ibatis.annotations.*;
+
+        @Mapper
+        public interface Issue171PkgStateVarMapper {
+
+                // issue_171_pkg_state_var.sql:10 — pkg_issue171.p_rpt
+        List<Map<String, Object>> selectPRpt();
+        // issue_171_pkg_state_var.sql:10 — pkg_issue171.p_rpt
+        int insertTDateDst(@Param("vCnt") java.math.BigDecimal vCnt);
+        }
