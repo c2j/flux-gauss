@@ -3,9 +3,9 @@
   "fixture": "issue_154_quote_balance.sql",
   "package_name": "issue_154_quote_balance",
   "files": {
-    "Service.java": "c582cc85e79e1aa8",
-    "Mapper.java": "44c32216ab42aacd",
-    "Mapper.xml": "dd6dc5480d21ce82",
-    "ServiceTest.java": "66a2f31150d59ed2"
+    "Service.java": "0a30f7bb29208bde",
+    "Mapper.java": "be010fe79e455392",
+    "Mapper.xml": "5d29ea10c9ebbccf",
+    "ServiceTest.java": "3ac792107a002a82"
   }
 }

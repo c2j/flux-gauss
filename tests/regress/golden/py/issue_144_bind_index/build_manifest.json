@@ -3,9 +3,9 @@
   "fixture": "issue_144_bind_index.sql",
   "package_name": "issue_144_bind_index",
   "files": {
-    "Service.java": "ed2f836364540ec7",
-    "Mapper.java": "d64f75ab086ec537",
-    "Mapper.xml": "3eb3968c260a6818",
-    "ServiceTest.java": "992e26c1751651fc"
+    "Service.java": "ba3b0dbd4e291492",
+    "Mapper.java": "0a4d44c7bf642141",
+    "Mapper.xml": "b473337c63900e8d",
+    "ServiceTest.java": "9a8fdc868d618f61"
   }
 }

@@ -37,8 +37,10 @@ public class Issue75ExceptionInLoopService {
             vStepNo = "1";
             return;
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {

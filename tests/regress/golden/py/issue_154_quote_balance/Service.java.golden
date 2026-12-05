@@ -18,12 +18,14 @@ public class Issue154QuoteBalanceService {
     public Issue154QuoteBalanceService(Issue154QuoteBalanceMapper issue154QuoteBalanceMapper) {
         this.issue154QuoteBalanceMapper = issue154QuoteBalanceMapper;
     }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: pkg_quote_balance.prc_stub_frag (PROCEDURE) — issue_154_quote_balance.sql:11-22
     public void prcStubFrag() {
         String vSql = "";
         String vResult = "";
         Map<String, Object> vParamlist = new HashMap<>();
-        issue154QuoteBalanceMapper.selectPrcStubFrag();
+        vResult = _strOrNull(issue154QuoteBalanceMapper.selectPrcStubFrag());
     }
 
     // Source: pkg_quote_balance.prc_func_frag (PROCEDURE) — issue_154_quote_balance.sql:24-31

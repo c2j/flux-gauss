@@ -1,0 +1,44 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue174IdentKwSuffixMapper;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue174IdentKwSuffixService {
+    private static final Logger log = LoggerFactory.getLogger(Issue174IdentKwSuffixService.class);
+
+    private final Issue174IdentKwSuffixMapper issue174IdentKwSuffixMapper;
+
+    public Issue174IdentKwSuffixService(Issue174IdentKwSuffixMapper issue174IdentKwSuffixMapper) {
+        this.issue174IdentKwSuffixMapper = issue174IdentKwSuffixMapper;
+    }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
+    // Source: pkg_issue174ik.prc_ident_kw (PROCEDURE) — issue_174_ident_kw_suffix.sql:18-31
+    public void prcIdentKw(String pInFundCode) {
+        java.math.BigDecimal vCnt = java.math.BigDecimal.valueOf(0);
+        List<Map<String, Object>> rIdentList = issue174IdentKwSuffixMapper.selectPrcIdentKw(pInFundCode);
+        if (rIdentList == null) rIdentList = new ArrayList<>();
+        for (Map<String, Object> rIdent : rIdentList) {
+            vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(1));
+        }
+    }
+}

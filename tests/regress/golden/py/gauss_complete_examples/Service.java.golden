@@ -268,8 +268,10 @@ public class GaussCompleteExamplesService {
                         }
                     }
                 } catch (RuntimeException | Error _txEx1) {
-                    _txErr1 = true;
-                    transactionManager.rollback(_txSt1);
+                    if (!_txErr1) {
+                        _txErr1 = true;
+                        transactionManager.rollback(_txSt1);
+                    }
                     throw _txEx1;
                 } finally {
                     if (!_txErr1) {
@@ -281,8 +283,10 @@ public class GaussCompleteExamplesService {
                 try {
                     _sqlRowCount = gaussCompleteExamplesMapper.updateBatchLog(vTotalBonus, vProcessed, vLogId);
                 } catch (RuntimeException | Error _txEx2) {
-                    _txErr2 = true;
-                    transactionManager.rollback(_txSt2);
+                    if (!_txErr2) {
+                        _txErr2 = true;
+                        transactionManager.rollback(_txSt2);
+                    }
                     throw _txEx2;
                 } finally {
                     if (!_txErr2) {
@@ -297,8 +301,10 @@ public class GaussCompleteExamplesService {
                 throw e2;
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -402,8 +408,10 @@ public class GaussCompleteExamplesService {
                         }
                     }
                 } catch (RuntimeException | Error _txEx1) {
-                    _txErr1 = true;
-                    transactionManager.rollback(_txSt1);
+                    if (!_txErr1) {
+                        _txErr1 = true;
+                        transactionManager.rollback(_txSt1);
+                    }
                     throw _txEx1;
                 } finally {
                     if (!_txErr1) {
@@ -416,8 +424,10 @@ public class GaussCompleteExamplesService {
                     // cursor v_cursor closed
                     _sqlRowCount = gaussCompleteExamplesMapper.insertPerformanceLog(pTableName, pWhereClause, pOrderBy, vRowCount, vStartTime);
                 } catch (RuntimeException | Error _txEx2) {
-                    _txErr2 = true;
-                    transactionManager.rollback(_txSt2);
+                    if (!_txErr2) {
+                        _txErr2 = true;
+                        transactionManager.rollback(_txSt2);
+                    }
                     throw _txEx2;
                 } finally {
                     if (!_txErr2) {
@@ -434,8 +444,10 @@ public class GaussCompleteExamplesService {
                 throw e2;
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -525,8 +537,10 @@ public class GaussCompleteExamplesService {
                         }
                     }
                 } catch (RuntimeException | Error _txEx1) {
-                    _txErr1 = true;
-                    transactionManager.rollback(_txSt1);
+                    if (!_txErr1) {
+                        _txErr1 = true;
+                        transactionManager.rollback(_txSt1);
+                    }
                     throw _txEx1;
                 } finally {
                     if (!_txErr1) {
@@ -538,8 +552,10 @@ public class GaussCompleteExamplesService {
                 try {
                     _sqlRowCount = gaussCompleteExamplesMapper.insertPerformanceLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vRowCount, vStartTime);
                 } catch (RuntimeException | Error _txEx2) {
-                    _txErr2 = true;
-                    transactionManager.rollback(_txSt2);
+                    if (!_txErr2) {
+                        _txErr2 = true;
+                        transactionManager.rollback(_txSt2);
+                    }
                     throw _txEx2;
                 } finally {
                     if (!_txErr2) {
@@ -553,8 +569,10 @@ public class GaussCompleteExamplesService {
                 throw e;
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
