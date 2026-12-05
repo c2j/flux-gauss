@@ -10551,8 +10551,11 @@ def _fix_reconstructed_sql(sql: str) -> str:
         )
         _fix_reconstructed_sql._pairs = _pairs
         _fix_reconstructed_sql._kw_pattern = _kw_pattern
+    # (?<![\w.])：关键字前的 token 必须自立 —— 否则 `ACCOUNT_CODE_IN`
+    # 这类以 `_IN`/`_IS`/`_ON` 等关键字结尾的标识符会被误拆成
+    # `ACCOUNT_CODE_ IN`（#171 r12：Report096 IT 真库暴露）。
     sql = _re.sub(
-        r'([a-z0-9_])(' + _fix_reconstructed_sql._kw_pattern + r')(\b)',
+        r'(?<![\w.])([a-z0-9_])(' + _fix_reconstructed_sql._kw_pattern + r')(\b)',
         r'\1 \2\3',
         sql,
     )
@@ -23427,8 +23430,14 @@ def _txn_scaffold(k: int, body: list, end_action: str = "commit") -> list:
         "        try {",
     ] + ["            " + l if l.strip() else l for l in body] + [
         "        } catch (RuntimeException | Error _txEx%d) {" % k,
-        "            _txErr%d = true;" % k,
-        "            transactionManager.rollback(_txSt%d);" % k,
+        # _txErrK 也可能由 EXCEPTION handler 的 ROLLBACK 兑现预置
+        # （rollback(_txStK)+_txErrK=true）。handler 内后续语句再抛异常时
+        # 此处若无条件 rollback 会二次回滚已完成事务 →
+        # IllegalTransactionStateException 掩盖真实错误（#171 r12 IT 实证）。
+        "            if (!_txErr%d) {" % k,
+        "                _txErr%d = true;" % k,
+        "                transactionManager.rollback(_txSt%d);" % k,
+        "            }",
         "            throw _txEx%d;" % k,
         "        } finally {",
         "            if (!_txErr%d) {" % k,

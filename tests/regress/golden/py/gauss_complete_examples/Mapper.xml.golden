@@ -298,7 +298,7 @@
 
     <!-- Source: gauss_complete_examples.sql:594-594 — pkg_cursor_advanced.proc_cursor_dynamic_using.insertAuditLog_2 -->
     <insert id="insertAuditLog_2">
-        insert into audit_log (log_time, operation, sql_text, bind_params) values (current_timestamp, 'CURSOR_DYNAMIC_ USING', #{vSql, jdbcType=VARCHAR, javaType=String}, 'status=' || #{pStatusList, jdbcType=VARCHAR, javaType=String} || ',min=' || #{pMinAmount, jdbcType=NUMERIC, javaType=java.math.BigDecimal} || ',date=' || #{pStartDate, jdbcType=DATE, javaType=java.sql.Date})
+        insert into audit_log (log_time, operation, sql_text, bind_params) values (current_timestamp, 'CURSOR_DYNAMIC_USING', #{vSql, jdbcType=VARCHAR, javaType=String}, 'status=' || #{pStatusList, jdbcType=VARCHAR, javaType=String} || ',min=' || #{pMinAmount, jdbcType=NUMERIC, javaType=java.math.BigDecimal} || ',date=' || #{pStartDate, jdbcType=DATE, javaType=java.sql.Date})
     </insert>
 
     <!-- Source: gauss_complete_examples.sql:621-621 — pkg_cursor_advanced.func_get_order_cursor.selectFuncGetOrderCursor_10 -->

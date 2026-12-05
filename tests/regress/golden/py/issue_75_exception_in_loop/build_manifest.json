@@ -3,7 +3,7 @@
   "fixture": "issue_75_exception_in_loop.sql",
   "package_name": "issue_75_exception_in_loop",
   "files": {
-    "Service.java": "6f721b69fdbebff5",
+    "Service.java": "35907e9fa9628953",
     "Mapper.java": "d116019980c00024",
     "Mapper.xml": "c4270b614094fe4f",
     "ServiceTest.java": "fbc02b09fb31e1d8"

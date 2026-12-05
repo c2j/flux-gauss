@@ -327,8 +327,10 @@ public class WarpdriverStressTestService {
                 throw e3;
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -415,8 +417,10 @@ public class WarpdriverStressTestService {
                 throw e;
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -523,8 +527,10 @@ public class WarpdriverStressTestService {
             }
             pInvalidCnt.set(Integer.valueOf(vInvalid));
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -666,8 +672,10 @@ public class WarpdriverStressTestService {
                 }
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -704,8 +712,10 @@ public class WarpdriverStressTestService {
                         _sqlRowCount = warpdriverStressTestMapper.insertJobDispatchLog(pTaskList, pJobPrefix, vTaskId, vJobName);
                     }
                 } catch (RuntimeException | Error _txEx1) {
-                    _txErr1 = true;
-                    transactionManager.rollback(_txSt1);
+                    if (!_txErr1) {
+                        _txErr1 = true;
+                        transactionManager.rollback(_txSt1);
+                    }
                     throw _txEx1;
                 } finally {
                     if (!_txErr1) {
@@ -717,8 +727,10 @@ public class WarpdriverStressTestService {
                 throw e;
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -859,8 +871,10 @@ public class WarpdriverStressTestService {
                         // Example: jdbcTemplate.update(vSp3);
                     }
                 } catch (RuntimeException | Error _txEx1) {
-                    _txErr1 = true;
-                    transactionManager.rollback(_txSt1);
+                    if (!_txErr1) {
+                        _txErr1 = true;
+                        transactionManager.rollback(_txSt1);
+                    }
                     throw _txEx1;
                 } finally {
                     if (!_txErr1) {
@@ -872,8 +886,10 @@ public class WarpdriverStressTestService {
                 try {
                     pFinalBal.set(_toBigDecimal(warpdriverStressTestMapper.selectAccounts_1(pAccountId, pAmount)));
                 } catch (RuntimeException | Error _txEx2) {
-                    _txErr2 = true;
-                    transactionManager.rollback(_txSt2);
+                    if (!_txErr2) {
+                        _txErr2 = true;
+                        transactionManager.rollback(_txSt2);
+                    }
                     throw _txEx2;
                 } finally {
                     if (!_txErr2) {
@@ -886,8 +902,10 @@ public class WarpdriverStressTestService {
                 throw e2;
             }
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
