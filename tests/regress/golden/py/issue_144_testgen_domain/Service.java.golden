@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144TestgenDomainMapper;
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -34,24 +35,29 @@ public class Issue144TestgenDomainService {
         return str.substring(start, end);
     }
 
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+
     private static String _oracleStrReplace(Object a0, Object a1, Object a2) {
         // Oracle REPLACE：任一实参 NULL → 结果 NULL（String.replace 对 null 抛 NPE）
         if (a0 == null || a1 == null || a2 == null) return null;
         return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));
     }
-
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
-    }
     // Source: issue_144_testgen_domain.fnc_pick_day (FUNCTION) — issue_144_testgen_domain.sql:22-43
     public String fncPickDay(String pMode, String pStartDate, String pEndDate) {
         String vDay = null;
-        Long vCnt = 0L;
+        java.math.BigDecimal vCnt = java.math.BigDecimal.ZERO;
         if (java.util.Objects.equals(pMode, "FAST")) {
             vDay = pStartDate;
         } else if (java.util.Objects.equals(pMode, "SLOW")) {
@@ -59,12 +65,12 @@ public class Issue144TestgenDomainService {
         } else {
             vDay = "00000000";
         }
-        vCnt = java.util.Objects.requireNonNullElse(_toLong(Long.valueOf(_substr(String.valueOf(pStartDate), (5), (2)))), 0L);
+        vCnt = _toBigDecimal(_substr(String.valueOf(pStartDate), (5), (2)));
         return new java.text.DecimalFormat("#000000000").format(vCnt) + "|" + _oracleStrReplace(vDay, ":x", vDay);
     }
 
     // Source: issue_144_testgen_domain.fnc_pad_seq (FUNCTION) — issue_144_testgen_domain.sql:45-48
-    public String fncPadSeq(Long pNum) {
+    public String fncPadSeq(java.math.BigDecimal pNum) {
         return new java.text.DecimalFormat("#000000000").format(pNum);
     }
 
@@ -79,7 +85,7 @@ public class Issue144TestgenDomainService {
     public String fncFlow(String pId) {
         String vMsg = null;
         vMsg = String.valueOf(this.fncPickDay("FAST", "20240101", "20241231"));
-        vMsg = String.valueOf(this.fncPadSeq(7L) + pId + vMsg);
+        vMsg = String.valueOf(this.fncPadSeq(java.math.BigDecimal.valueOf(7)) + pId + vMsg);
         return vMsg;
     }
 

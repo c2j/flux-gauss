@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue165fragMapper">
+
+    <!-- Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:21-31 — pkg_issue165frag.branch_val.deleteBranchVal -->
+    <delete id="deleteBranchVal" parameterType="string">
+        DELETE FROM issue165_t WHERE 1=1
+        <if test="true">
+            AND code = 'Y'
+        </if>
+    </delete>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:33-41 — pkg_issue165frag.top_val.deleteTopVal -->
+    <delete id="deleteTopVal" parameterType="string">
+        DELETE FROM issue165_t WHERE 1=1
+        <if test="true">
+            AND code = 'X'
+        </if>
+    </delete>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:43-51 — pkg_issue165frag.frag_lit.deleteFragLit -->
+    <delete id="deleteFragLit" parameterType="string">
+        DELETE FROM issue165_t WHERE 1=1
+        <if test="true">
+            AND usage = 'T'
+        </if>
+    </delete>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:53-58 — pkg_issue165frag.mixed_bind.updateMixedBind -->
+    <update id="updateMixedBind">
+        UPDATE issue165_t SET a = #{pA, jdbcType=VARCHAR, javaType=String}, b = #{pB, jdbcType=VARCHAR, javaType=String} WHERE id = #{pB, jdbcType=VARCHAR, javaType=String}
+    </update>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:60-65 — pkg_issue165frag.builtin_bind.updateBuiltinBind -->
+    <update id="updateBuiltinBind">
+        UPDATE issue165_t SET ts = CURRENT_TIMESTAMP WHERE id = #{pId, jdbcType=NUMERIC, javaType=Long}
+    </update>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_165_sql_fragment_vars.sql:67-73 — pkg_issue165frag.ddl_literal.updateDdlLiteral -->
+    <update id="updateDdlLiteral" parameterType="string">
+        CREATE TABLE issue165_fake (id NUMBER)
+    </update>
+
+</mapper>

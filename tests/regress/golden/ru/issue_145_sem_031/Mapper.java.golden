@@ -1,0 +1,14 @@
+package com.example.demo.mapper;
+
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Sem031Mapper {
+
+    // {FIXTURES_ROOT}/issue_145_sem_031.sql:13 — pkg_sem031.prc_goto_row
+    List<Map<String, Object>> selectPrcGotoRow_1(@Param("pIDate") String pIDate);
+    // {FIXTURES_ROOT}/issue_145_sem_031.sql:44 — pkg_sem031.prc_unresolved_cond
+    int updateSomeTable(@Param("pIDate") String pIDate);
+}

@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144CmpLiteralMapper;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -19,28 +20,18 @@ public class Issue144CmpLiteralService {
         this.issue144CmpLiteralMapper = issue144CmpLiteralMapper;
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
     }
-
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
-    }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
 
     private static boolean _sqlNullish(Object v) {
         if (v == null) return true;
@@ -97,26 +88,27 @@ public class Issue144CmpLiteralService {
     // Source: pkg_issue144cmp.prc_cmp_literal (PROCEDURE) — issue_144_cmp_literal.sql:20-47
     public void prcCmpLiteral() {
         String vSuccResult = null;
-        Long vCnt = Long.valueOf(0);
+        java.math.BigDecimal vCnt = java.math.BigDecimal.valueOf(0);
         List<Map<String, Object>> rInfoList = issue144CmpLiteralMapper.selectPrcCmpLiteral();
+        if (rInfoList == null) rInfoList = new ArrayList<>();
         for (Map<String, Object> rInfo : rInfoList) {
             if (_sqlNumEq3(((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue(), "4801040001")) {
-                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(1)));
+                vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(1));
             }
             if (_sqlNumNe3(((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue(), "888")) {
-                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(2)));
+                vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(2));
             }
             if (_sqlNumEq3("777", ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue())) {
-                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(4)));
+                vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(4));
             }
             if (_sqlNumEq3(((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue(), "42")) {
-                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(8)));
+                vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(8));
             }
             if (_sqlNumEq3(vSuccResult, ((Number) (rInfo.get("operation_no") != null ? rInfo.get("operation_no") : 0L)).longValue())) {
-                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(16)));
+                vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(16));
             }
             if (_sqlNumNe3(vSuccResult, ((Number) (rInfo.get("batch_cnt") != null ? rInfo.get("batch_cnt") : 0)).intValue())) {
-                vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(32)));
+                vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(32));
             }
         }
     }

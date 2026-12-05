@@ -43,6 +43,22 @@ def _reset_global_state():
     fg._UDF_RETURN_TYPES.clear()
     fg._TABLE_DDL_SOURCE.clear()
 
+    # #162 r4b：F1–F5 新增模块级状态
+    fg.NULL_STUB_STATS.update({"methods": 0, "call_sites": 0,
+                               "overload_mismatch": 0, "throw_stubs": 0})
+    fg._MISSING_OVERLOAD_CALLSITES.clear()
+    fg.BRANCH_REACHABILITY.clear()
+    fg.TXN_SELFINVOKE_STATS.update({"fixed": 0, "flagged": 0, "without_boundary": 0})
+    fg.LITERAL_TYPE_VIOLATIONS.clear()
+    fg.VARIABLE_SET_STATS.update({"set": 0, "reset": 0})
+    fg._UNRESOLVED_CALLEE_POLICY = "throw-at-runtime"
+    fg.NAMED_RAISE_STATS.update({"source": 0, "generated": 0})
+    fg._ABORT_FAILURES.clear()
+    fg.DATE_SUB_STATS.clear()
+    fg.ROLLBACK_HANDLER_STATS.update({"source": 0, "redeemed": 0, "unredeemed": []})
+    fg.HANDLER_FOLD_STATS.clear()
+    fg.RAISE_LOST_STATS.clear()
+
     # TYPE_OVERRIDES is a config dict — save/restore to avoid test cross-contamination
     original_overrides = dict(fg.TYPE_OVERRIDES)
     yield

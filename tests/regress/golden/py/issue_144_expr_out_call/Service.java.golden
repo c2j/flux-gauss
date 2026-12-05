@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ExprOutCallMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,56 +19,69 @@ public class Issue144ExprOutCallService {
         this.issue144ExprOutCallMapper = issue144ExprOutCallMapper;
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+    private static final java.util.Set<String> _unresolvedCondSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static boolean _unresolvedCond(String funcName) {
+        // 未解析跨包调用出现在布尔上下文 — 保守按 FALSE 处理并 WARN（issue145-sem-031b）
+        if (_unresolvedCondSeen.add(funcName)) {
+            log.warn("UNRESOLVED-CALL boolean condition treated as FALSE: {}", funcName);
+        }
+        return false;
     }
 
-    private static Double _toDouble(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
     // Source: pkg_expr_helper.bump (FUNCTION) — issue_144_expr_out_call.sql:16-20
-    public Long bump(AtomicReference<Long> pX) {
-        pX.set(_toLong(_dAdd(_toDouble(((Number) (pX.get() != null ? pX.get() : 0L)).longValue()), _toDouble(1))));
+    public java.math.BigDecimal bump(AtomicReference<BigDecimal> pX) {
+        pX.set(_bdAdd(_toBigDecimal(pX.get()), java.math.BigDecimal.valueOf(1)));
         return pX.get();
     }
 
     // Source: pkg_expr_helper.wrap (FUNCTION) — issue_144_expr_out_call.sql:22-26
-    public Long wrap(Long pA, AtomicReference<Long> pB) {
-        pB.set(_toLong(_dMul(_toDouble(pA), _toDouble(2))));
+    public java.math.BigDecimal wrap(java.math.BigDecimal pA, AtomicReference<BigDecimal> pB) {
+        pB.set(_bdMul(pA, java.math.BigDecimal.valueOf(2)));
         return pB.get();
     }
 
     // Source: pkg_expr_out.prc_cond (PROCEDURE) — issue_144_expr_out_call.sql:37-49
-    public void prcCond(Long pN) {
-        Long vOut = 0L;
-        Long vFlag = 0L;
-        vOut = Long.valueOf(0);
-        vFlag = Long.valueOf(0);
-        if (((Number) (/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null != null ? /* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:prc_cond */ null : 0)).intValue() > 0) {
-            vFlag = Long.valueOf(1);
+    public void prcCond(java.math.BigDecimal pN) {
+        java.math.BigDecimal vOut = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vFlag = java.math.BigDecimal.ZERO;
+        vOut = java.math.BigDecimal.ZERO;
+        vFlag = java.math.BigDecimal.ZERO;
+        if (_unresolvedCond("bump")) {
+            vFlag = java.math.BigDecimal.valueOf(1);
         }
-        vFlag = (long) (0L);
+        vFlag = java.math.BigDecimal.ZERO;
     }
 
     // Source: pkg_expr_out.fnc_ret (FUNCTION) — issue_144_expr_out_call.sql:51-57
-    public Long fncRet(Long pN) {
-        Long vOut = 0L;
-        vOut = Long.valueOf(0);
-        return _toLong(_dAdd(_toDouble(/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[Long], caller=issue_144_expr_out_call.sql:fnc_ret */ null), _toDouble(pN)));
+    public java.math.BigDecimal fncRet(java.math.BigDecimal pN) {
+        java.math.BigDecimal vOut = java.math.BigDecimal.ZERO;
+        vOut = java.math.BigDecimal.ZERO;
+        return _bdAdd(/* TODO: implement bump(vOut) — pkg=pkg_expr_helper, ret=?, args=[java.math.BigDecimal], caller=issue_144_expr_out_call.sql:fnc_ret */ null, pN);
     }
 }

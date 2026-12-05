@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ServicetestArgtypesMapper;
 import com.example.demo.service.Issue144ServicetestArgtypesService;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -28,9 +29,9 @@ class Issue144ServicetestArgtypesServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcArgtypesDefaults_success() {
         Integer pCnt = 3;
-        Long pParDay = 0L;
-        Long pParKind = 7L;
-        Long pRate = 100L;
+        java.math.BigDecimal pParDay = new java.math.BigDecimal("0");
+        java.math.BigDecimal pParKind = new java.math.BigDecimal("7");
+        java.math.BigDecimal pRate = new java.math.BigDecimal("1.5");
         Double pAmt = 4.0d;
         java.math.BigDecimal pDec = new java.math.BigDecimal("2.75");
         String pFlag = "9";
@@ -39,5 +40,6 @@ class Issue144ServicetestArgtypesServiceTest {
         when(issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         service.prcArgtypesDefaults(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, pResult);
         verify(issue144ServicetestArgtypesMapper, atLeast(0)).insertTIssue144Argtypes(any(), any(), any(), any(), any(), any(), any(), any());
+        assertNotNull(pResult.get());
     }
 }

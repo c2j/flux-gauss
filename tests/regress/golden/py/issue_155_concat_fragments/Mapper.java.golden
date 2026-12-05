@@ -1,0 +1,20 @@
+package com.example.demo.mapper;
+
+import java.util.Map;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue155ConcatFragmentsMapper {
+
+        // issue_155_concat_fragments.sql:19 — pkg_issue155.prc_dyn_frag
+int deletePrcDynFrag(@Param("argx1") Object argx1);
+// issue_155_concat_fragments.sql:19 — pkg_issue155.prc_dyn_frag
+int updatePrcDynFrag(@Param("pIOperationNo") String pIOperationNo, @Param("pIValue") String pIValue, @Param("vFuncExpr0") String vFuncExpr0);
+// issue_155_concat_fragments.sql:42 — pkg_issue155.prc_branch_val_frag
+Map<String, Object> selectPrcBranchValFrag(@Param("pId") String pId, @Param("vFrag") String vFrag);
+// issue_155_concat_fragments.sql:60 — pkg_issue155.prc_mixed_bind
+Map<String, Object> selectPrcMixedBind_1(@Param("pA") String pA, @Param("pId") String pId);
+// issue_155_concat_fragments.sql:70 — pkg_issue155.prc_lit_value
+Map<String, Object> selectPrcLitValue_2();
+}

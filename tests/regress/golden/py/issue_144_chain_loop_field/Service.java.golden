@@ -2,6 +2,8 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ChainLoopFieldMapper;
+import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +38,7 @@ public class Issue144ChainLoopFieldService {
     }
     // Source: pkg_issue144cols.prc_move_cols (PROCEDURE) — issue_144_chain_loop_field.sql:21-61
     @Transactional
-    public void prcMoveCols(Long pIInstNum, String pIDataDate, AtomicReference<String> pORetcode, AtomicReference<String> pORetmsg) {
+    public void prcMoveCols(java.math.BigDecimal pIInstNum, String pIDataDate, AtomicReference<String> pORetcode, AtomicReference<String> pORetmsg) {
         String vSourceTable = null;
         String vTargetTable = null;
         String vColumns = "";
@@ -44,7 +46,7 @@ public class Issue144ChainLoopFieldService {
         String vSqlDiff = null;
         String vDiffColumn = null;
         String vDiffValue = null;
-        Long vCnt = Long.valueOf(0);
+        java.math.BigDecimal vCnt = java.math.BigDecimal.valueOf(0);
         int _sqlRowCount = 0;
         pORetcode.set(null);
         pORetmsg.set(null);
@@ -58,12 +60,13 @@ public class Issue144ChainLoopFieldService {
             vSqlDiff = "";
         }
         List<Map<String, Object>> jList = issue144ChainLoopFieldMapper.selectPrcMoveCols(pIInstNum, pIDataDate, vSourceTable);
+        if (jList == null) jList = new ArrayList<>();
         for (Map<String, Object> j : jList) {
             vColumns = String.valueOf(String.valueOf(vColumns + ",").concat(String.valueOf(j.get("column_name"))));
         }
         vColumns = _substr(String.valueOf(vColumns), (2));
         vSql = "insert into " + vTargetTable + "(" + vColumns + ") select " + vColumns + " from " + vSourceTable + " where INST_NUM = :1 AND INST_DATA_DATE = :2" + vSqlDiff;
-        _sqlRowCount = issue144ChainLoopFieldMapper.insertPrcMoveCols(pIInstNum, pIDataDate, vSourceTable, vTargetTable, vColumns, vDiffColumn, vDiffValue);
+        _sqlRowCount = issue144ChainLoopFieldMapper.insertPrcMoveCols(pIInstNum, pIDataDate, vSourceTable, vTargetTable, vColumns, vSqlDiff);
         pORetcode.set("0");
         pORetmsg.set("ok");
     }

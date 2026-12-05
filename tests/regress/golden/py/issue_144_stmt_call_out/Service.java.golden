@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144StmtCallOutMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,28 +19,18 @@ public class Issue144StmtCallOutService {
         this.issue144StmtCallOutMapper = issue144StmtCallOutMapper;
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
     }
-
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
-    }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: issue_144_stmt_call_out.helper_proc (PROCEDURE) — issue_144_stmt_call_out.sql:19-22
     public void helperProc(String pA, String pB, AtomicReference<String> pOut) {
         pOut.set(null);
@@ -47,24 +38,24 @@ public class Issue144StmtCallOutService {
     }
 
     // Source: issue_144_stmt_call_out.helper_num (PROCEDURE) — issue_144_stmt_call_out.sql:24-27
-    public void helperNum(Long pN, AtomicReference<Long> pOut) {
+    public void helperNum(java.math.BigDecimal pN, AtomicReference<BigDecimal> pOut) {
         pOut.set(null);
-        pOut.set(_toLong(_dMul(_toDouble(pN), _toDouble(2))));
+        pOut.set(_bdMul(pN, java.math.BigDecimal.valueOf(2)));
     }
 
     // Source: issue_144_stmt_call_out.prc_stmt_call_out (PROCEDURE) — issue_144_stmt_call_out.sql:29-49
     public void prcStmtCallOut() {
         String vOut = null;
         String vOut2 = null;
-        Long vNum = 0L;
+        java.math.BigDecimal vNum = java.math.BigDecimal.ZERO;
         String vIn = "x";
-        Long vCnt = Long.valueOf(0);
+        java.math.BigDecimal vCnt = java.math.BigDecimal.valueOf(0);
         this.helperProc(vIn, "a", vOut);
         this.helperProc(vIn, "b", vOut2);
-        this.helperNum(((Number) (vCnt)).longValue(), vNum);
+        this.helperNum(vCnt, vNum);
         this.helperProc(vIn, "c", vNum);
         this.helperProc(vIn, /* TODO: implement some_unknown_udf(vIn, vIn) — pkg=?, ret=?, args=[String, String], caller=issue_144_stmt_call_out.sql:prc_stmt_call_out */ null, vOut2);
-        vCnt = _toLong(_dAdd(_toDouble(vCnt), _toDouble(1)));
+        vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(1));
     }
 
     // Source: issue_144_stmt_call_out.prc_stmt_call_out_handler (PROCEDURE) — issue_144_stmt_call_out.sql:51-62

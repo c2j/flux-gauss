@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144Cmp3vlMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,28 +19,18 @@ public class Issue144Cmp3vlService {
         this.issue144Cmp3vlMapper = issue144Cmp3vlMapper;
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
     }
-
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
-    }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
 
     private static boolean _sqlNullish(Object v) {
         if (v == null) return true;
@@ -94,83 +85,83 @@ public class Issue144Cmp3vlService {
         return _c == null ? null : _c != 0;
     }
     // Source: pkg_cmp_3vl.fnc_eq_out (FUNCTION) — issue_144_cmp_3vl.sql:25-29
-    public Long fncEqOut(Long pX, AtomicReference<Boolean> pOut) {
+    public java.math.BigDecimal fncEqOut(java.math.BigDecimal pX, AtomicReference<Boolean> pOut) {
         pOut.set(null);
-        pOut.set((_sqlEq3v(pX, ((Number) (1)).longValue())));
+        pOut.set((_sqlNumEq3v(pX, 1)));
         return pX;
     }
 
     // Source: pkg_cmp_3vl.fnc_ne_iff (FUNCTION) — issue_144_cmp_3vl.sql:30-44
-    public Long fncNeIff(Long pX) {
-        Long vR = Long.valueOf(0);
+    public java.math.BigDecimal fncNeIff(java.math.BigDecimal pX) {
+        java.math.BigDecimal vR = java.math.BigDecimal.valueOf(0);
         if (_sqlNe3(null, 1)) {
-            vR = Long.valueOf(1);
+            vR = java.math.BigDecimal.valueOf(1);
         }
-        if ((!java.util.Objects.isNull(pX) && !java.util.Objects.isNull(pX) && !java.util.Objects.equals(pX, pX))) {
-            vR = _toLong(_dAdd(_toDouble(vR), _toDouble(10)));
+        if (_sqlNumNe3(pX, pX)) {
+            vR = _bdAdd(vR, java.math.BigDecimal.valueOf(10));
         }
         if (_sqlNe3(((Number) (this.fncLit() != null ? this.fncLit() : 0)).intValue(), 5)) {
-            vR = _toLong(_dAdd(_toDouble(vR), _toDouble(100)));
+            vR = _bdAdd(vR, java.math.BigDecimal.valueOf(100));
         }
         return vR;
     }
 
     // Source: pkg_cmp_3vl.fnc_str_dbl (FUNCTION) — issue_144_cmp_3vl.sql:45-51
-    public Long fncStrDbl(String pS) {
+    public java.math.BigDecimal fncStrDbl(String pS) {
         if (_sqlNumEq3(pS, 1.5d)) {
-            return Long.valueOf(1L);
+            return java.math.BigDecimal.valueOf(1);
         }
-        return Long.valueOf(0L);
+        return java.math.BigDecimal.valueOf(0);
     }
 
     // Source: pkg_cmp_3vl.fnc_dbl_null (FUNCTION) — issue_144_cmp_3vl.sql:52-58
-    public Long fncDblNull(Double pD) {
+    public java.math.BigDecimal fncDblNull(Double pD) {
         if (_sqlNumNe3(pD, 1.5d)) {
-            return Long.valueOf(1L);
+            return java.math.BigDecimal.valueOf(1);
         }
-        return Long.valueOf(0L);
+        return java.math.BigDecimal.valueOf(0);
     }
 
     // Source: pkg_cmp_3vl.fnc_lit (FUNCTION) — issue_144_cmp_3vl.sql:59-64
-    public Long fncLit() {
+    public java.math.BigDecimal fncLit() {
         if (_sqlNumEq3("1.5", 1.5d)) {
-            return Long.valueOf(1L);
+            return java.math.BigDecimal.valueOf(1);
         }
         if (_sqlNumNe3("x", 2.5d)) {
-            return Long.valueOf(2L);
+            return java.math.BigDecimal.valueOf(2);
         }
-        return Long.valueOf(0L);
+        return java.math.BigDecimal.valueOf(0);
     }
 
     // Source: pkg_cmp_3vl.fnc_dd (FUNCTION) — issue_144_cmp_3vl.sql:65-70
-    public Long fncDd(Double pA, Double pB) {
+    public java.math.BigDecimal fncDd(Double pA, Double pB) {
         if (_sqlNumEq3(pA, pB)) {
-            return Long.valueOf(1L);
+            return java.math.BigDecimal.valueOf(1);
         }
         if (_sqlNumNe3(pA, pB)) {
-            return Long.valueOf(2L);
+            return java.math.BigDecimal.valueOf(2);
         }
-        return Long.valueOf(0L);
+        return java.math.BigDecimal.valueOf(0);
     }
 
     // Source: pkg_cmp_3vl.fnc_sd (FUNCTION) — issue_144_cmp_3vl.sql:71-75
-    public Long fncSd(String pS, Double pD) {
+    public java.math.BigDecimal fncSd(String pS, Double pD) {
         if (_sqlNumEq3(pS, pD)) {
-            return Long.valueOf(1L);
+            return java.math.BigDecimal.valueOf(1);
         }
-        return Long.valueOf(0L);
+        return java.math.BigDecimal.valueOf(0);
     }
 
     // Source: pkg_cmp_3vl.fnc_eq_str (FUNCTION) — issue_144_cmp_3vl.sql:76-87
-    public Long fncEqStr(String pS, String pT) {
+    public java.math.BigDecimal fncEqStr(String pS, String pT) {
         Boolean vB = false;
         vB = (_sqlEq3v(pS, pT));
         if (vB == null) {
-            return Long.valueOf(-1L);
+            return java.math.BigDecimal.valueOf(-1);
         }
         if (vB) {
-            return Long.valueOf(1L);
+            return java.math.BigDecimal.valueOf(1);
         }
-        return Long.valueOf(0L);
+        return java.math.BigDecimal.valueOf(0);
     }
 }

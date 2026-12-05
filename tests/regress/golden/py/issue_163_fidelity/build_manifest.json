@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_163_fidelity.sql",
+  "package_name": "issue_163_fidelity",
+  "files": {
+    "Service.java": "78a4c027a52977c2",
+    "Mapper.java": "e7c01ec551eaf217",
+    "Mapper.xml": "25aff18c80eeda1d",
+    "ServiceTest.java": "8c18ac2f8c3443ff"
+  }
+}

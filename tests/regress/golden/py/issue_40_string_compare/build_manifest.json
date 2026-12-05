@@ -3,9 +3,9 @@
   "fixture": "issue_40_string_compare.sql",
   "package_name": "issue_40_string_compare",
   "files": {
-    "Service.java": "bde9f45960a921f1",
+    "Service.java": "e223f493f47ba21d",
     "Mapper.java": "79a692fae6dba825",
     "Mapper.xml": "02befcdaedbbafd0",
-    "ServiceTest.java": "624c6870c694b284"
+    "ServiceTest.java": "01b6412f67e4ef36"
   }
 }

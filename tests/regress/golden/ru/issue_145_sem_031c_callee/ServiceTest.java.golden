@@ -1,0 +1,37 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.BigfundMapper;
+import com.example.demo.service.BigfundService;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_145_sem_031c_callee.sql
+class BigfundServiceTest {
+
+    @Mock
+    private BigfundMapper bigfundMapper;
+
+    @InjectMocks
+    private BigfundService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSem031cCjqsAll_success() {
+        String pIDate = "20240101";
+        AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        service.prcSem031cCjqsAll(pIDate, pOSucceed);
+        assertEquals("0", pOSucceed.get(), "OUT param pOSucceed must be written back with the success value");
+    }
+}

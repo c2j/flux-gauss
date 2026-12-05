@@ -27,37 +27,37 @@ import org.apache.ibatis.annotations.Param;
         // PKG_WARPDRIVER_STRESS_TEST.sql:138 — PKG_WARPDRIVER_STRESS_TEST.sp_main_orchestrator
         int insertOrderItemSnapshot_1(@Param("pBizDate") String pBizDate, @Param("pMode") String pMode, @Param("vItemTab") Map<String, Object> vItemTab, @Param("i") Integer i);
         // PKG_WARPDRIVER_STRESS_TEST.sql:294 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_cleanup_master
-        int insertDistributedLocks(@Param("pOrderId") Long pOrderId, @Param("vLockKey") String vLockKey, @Param("vConnId") Long vConnId);
+        int insertDistributedLocks_1(@Param("pOrderId") Long pOrderId, @Param("vLockKey") String vLockKey, @Param("vConnId") Long vConnId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:294 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_cleanup_master
-        java.math.BigDecimal selectOrders(@Param("pOrderId") Long pOrderId);
+        java.math.BigDecimal selectOrders_1(@Param("pOrderId") Long pOrderId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:294 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_cleanup_master
-        int updateOrders_2(@Param("pOrderId") Long pOrderId);
+        int updateOrders_3(@Param("pOrderId") Long pOrderId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:294 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_cleanup_master
-        int updateAccounts(@Param("pOrderId") Long pOrderId, @Param("vTempAmt") java.math.BigDecimal vTempAmt);
+        int updateAccounts_1(@Param("pOrderId") Long pOrderId, @Param("vTempAmt") java.math.BigDecimal vTempAmt);
         // PKG_WARPDRIVER_STRESS_TEST.sql:294 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_cleanup_master
-        int insertTransactionLog(@Param("pOrderId") Long pOrderId, @Param("vTempAmt") java.math.BigDecimal vTempAmt);
+        int insertTransactionLog_1(@Param("pOrderId") Long pOrderId, @Param("vTempAmt") java.math.BigDecimal vTempAmt);
         // PKG_WARPDRIVER_STRESS_TEST.sql:294 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_cleanup_master
-        int deleteDistributedLocks(@Param("pOrderId") Long pOrderId, @Param("vLockKey") String vLockKey);
+        int deleteDistributedLocks_1(@Param("pOrderId") Long pOrderId, @Param("vLockKey") String vLockKey);
         // PKG_WARPDRIVER_STRESS_TEST.sql:356 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_loop_purge
         int deleteOperationLogs(@Param("pRetentionDays") Integer pRetentionDays, @Param("vBatch") Integer vBatch, @Param("vCutoff") java.sql.Timestamp vCutoff);
         // PKG_WARPDRIVER_STRESS_TEST.sql:397 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_skip_logic
-        List<Map<String, Object>> selectSpGotoSkipLogic_4(@Param("pReportType") String pReportType, @Param("pBizDate") String pBizDate, @Param("vDate") java.sql.Date vDate);
+        List<Map<String, Object>> selectSpGotoSkipLogic_5(@Param("pReportType") String pReportType, @Param("pBizDate") String pBizDate, @Param("vDate") java.sql.Date vDate);
         // PKG_WARPDRIVER_STRESS_TEST.sql:397 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_skip_logic
-        String selectSettlementCount(@Param("pReportType") String pReportType, @Param("pBizDate") String pBizDate, @Param("vDate") java.sql.Date vDate);
+        String selectSettlementCount_1(@Param("pReportType") String pReportType, @Param("pBizDate") String pBizDate, @Param("vDate") java.sql.Date vDate);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
-        List<Map<String, Object>> selectSpGotoDeepEscape_9(@Param("pBatchId") Long pBatchId);
+        List<Map<String, Object>> selectSpGotoDeepEscape_10(@Param("pBatchId") Long pBatchId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
-        List<Map<String, Object>> selectSpGotoDeepEscape_10(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
+        List<Map<String, Object>> selectSpGotoDeepEscape_11(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
         int updateBulkOrders_4(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
-        List<Map<String, Object>> selectSpGotoDeepEscape_11(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
+        List<Map<String, Object>> selectSpGotoDeepEscape_12(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
         Integer selectCustomerRisk_1(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec, @Param("riskRec") Map<String, Object> riskRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
         int updateBulkOrders_5(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec, @Param("riskRec") Map<String, Object> riskRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
-        List<Map<String, Object>> selectSpGotoDeepEscape_12(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
+        List<Map<String, Object>> selectSpGotoDeepEscape_13(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
         Integer selectInventory_1(@Param("pBatchId") Long pBatchId, @Param("stockRec") Map<String, Object> stockRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
@@ -65,15 +65,13 @@ import org.apache.ibatis.annotations.Param;
         // PKG_WARPDRIVER_STRESS_TEST.sql:442 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape
         int updateBulkOrders_7(@Param("pBatchId") Long pBatchId, @Param("mainRec") Map<String, Object> mainRec);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
-        int updateOrders_15(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
-        // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
         int updateOrders_16(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
         int updateOrders_17(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
-        int updateOrders_18(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent, @Param("vRetry") Integer vRetry);
+        int updateOrders_18(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
-        int updateOrders_19(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
+        int updateOrders_19(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent, @Param("vRetry") Integer vRetry);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
         int updateOrders_20(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
@@ -89,21 +87,23 @@ import org.apache.ibatis.annotations.Param;
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
         int updateOrders_26(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
-        String selectOrders_2(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
+        int updateOrders_27(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
+        // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
+        String selectOrders_3(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent);
         // PKG_WARPDRIVER_STRESS_TEST.sql:517 — PKG_WARPDRIVER_STRESS_TEST.sp_goto_state_machine
         int insertStateTransitions_1(@Param("pOrderId") Long pOrderId, @Param("pEvent") String pEvent, @Param("vState") String vState);
         // PKG_WARPDRIVER_STRESS_TEST.sql:637 — PKG_WARPDRIVER_STRESS_TEST.sp_dynamic_scheduler_dispatch
         int insertJobDispatchLog(@Param("pTaskList") String pTaskList, @Param("pJobPrefix") String pJobPrefix, @Param("vTaskId") Long vTaskId, @Param("vJobName") String vJobName);
         // PKG_WARPDRIVER_STRESS_TEST.sql:697 — PKG_WARPDRIVER_STRESS_TEST.fn_recursive_tree_cleanup
-        List<Map<String, Object>> selectFnRecursiveTreeCleanup_13(@Param("pParentId") Long pParentId, @Param("pDepth") Integer pDepth);
+        List<Map<String, Object>> selectFnRecursiveTreeCleanup_14(@Param("pParentId") Long pParentId, @Param("pDepth") Integer pDepth);
         // PKG_WARPDRIVER_STRESS_TEST.sql:697 — PKG_WARPDRIVER_STRESS_TEST.fn_recursive_tree_cleanup
         int deleteTreeAttributes(@Param("pParentId") Long pParentId, @Param("pDepth") Integer pDepth, @Param("vChildId") Long vChildId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:697 — PKG_WARPDRIVER_STRESS_TEST.fn_recursive_tree_cleanup
         int deleteTreeNodes(@Param("pParentId") Long pParentId, @Param("pDepth") Integer pDepth, @Param("vChildId") Long vChildId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:769 — PKG_WARPDRIVER_STRESS_TEST.fn_multi_cursor_return
-        List<Map<String, Object>> selectFnMultiCursorReturn_14(@Param("pCustomerId") Long pCustomerId);
-        // PKG_WARPDRIVER_STRESS_TEST.sql:769 — PKG_WARPDRIVER_STRESS_TEST.fn_multi_cursor_return
         List<Map<String, Object>> selectFnMultiCursorReturn_15(@Param("pCustomerId") Long pCustomerId);
+        // PKG_WARPDRIVER_STRESS_TEST.sql:769 — PKG_WARPDRIVER_STRESS_TEST.fn_multi_cursor_return
+        List<Map<String, Object>> selectFnMultiCursorReturn_16(@Param("pCustomerId") Long pCustomerId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:769 — PKG_WARPDRIVER_STRESS_TEST.fn_multi_cursor_return
         Integer selectOrdersCount(@Param("pCustomerId") Long pCustomerId);
         // PKG_WARPDRIVER_STRESS_TEST.sql:769 — PKG_WARPDRIVER_STRESS_TEST.fn_multi_cursor_return
@@ -111,11 +111,11 @@ import org.apache.ibatis.annotations.Param;
         // PKG_WARPDRIVER_STRESS_TEST.sql:801 — PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell
         java.math.BigDecimal selectAccounts(@Param("pAccountId") Long pAccountId, @Param("pAmount") java.math.BigDecimal pAmount);
         // PKG_WARPDRIVER_STRESS_TEST.sql:801 — PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell
-        int updateAccounts_1(@Param("pAccountId") Long pAccountId, @Param("pAmount") java.math.BigDecimal pAmount);
+        int updateAccounts_2(@Param("pAccountId") Long pAccountId, @Param("pAmount") java.math.BigDecimal pAmount);
         // PKG_WARPDRIVER_STRESS_TEST.sql:801 — PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell
         int insertAccountJournal(@Param("pAccountId") Long pAccountId, @Param("pAmount") java.math.BigDecimal pAmount);
         // PKG_WARPDRIVER_STRESS_TEST.sql:801 — PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell
-        int updateAccounts_2(@Param("pAccountId") Long pAccountId, @Param("pAmount") java.math.BigDecimal pAmount);
+        int updateAccounts_3(@Param("pAccountId") Long pAccountId, @Param("pAmount") java.math.BigDecimal pAmount);
         // PKG_WARPDRIVER_STRESS_TEST.sql:801 — PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell
         int insertRiskEvents(@Param("pAccountId") Long pAccountId, @Param("pAmount") java.math.BigDecimal pAmount);
         // PKG_WARPDRIVER_STRESS_TEST.sql:801 — PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell

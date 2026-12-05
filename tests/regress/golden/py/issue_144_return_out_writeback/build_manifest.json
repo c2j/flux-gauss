@@ -3,9 +3,9 @@
   "fixture": "issue_144_return_out_writeback.sql",
   "package_name": "issue_144_return_out_writeback",
   "files": {
-    "Service.java": "639f55af29aa7c6f",
+    "Service.java": "b2b9bf483dbb9354",
     "Mapper.java": "91c042ae08c728e2",
     "Mapper.xml": "24c13bf4818a5246",
-    "ServiceTest.java": "2c016aa825e9026a"
+    "ServiceTest.java": "6502db095e4f1965"
   }
 }

@@ -1,0 +1,9 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue154DivZeroMapper {
+
+    // No direct DML operations for issue_154_div_zero
+}

@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144WhileDateArithMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,35 +31,59 @@ public class Issue144WhileDateArithService {
         }
     }
 
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
+
+    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
+    private static java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
+    private static java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
+
+    private static boolean _sqlStrLT(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) < 0; }
+    private static boolean _sqlStrLE(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) <= 0; }
+    private static boolean _sqlStrGT(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) > 0; }
+    private static boolean _sqlStrGE(Object a, Object b) { return a != null && b != null && String.valueOf(a).compareTo(String.valueOf(b)) >= 0; }
+
     private static Long _toLong(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).longValue();
         if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return Long.parseLong(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
-
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
-    }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
-
-    private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
     // Source: issue_144_while_date_arith.get_section_begin_date (FUNCTION) — issue_144_while_date_arith.sql:27-61
     public String getSectionBeginDate(String pIStartDate, String pIEndDate, String pISettleFrequency, String pISettleFreqCount) {
         String vStartDate = pIStartDate;
         java.sql.Date vSectionStartDay = null;
-        if (pIStartDate.compareTo(pIEndDate) > 0) {
+        if (_sqlStrGT(pIStartDate, pIEndDate)) {
             return "0";
         } else {
             if (java.util.Objects.equals(pISettleFrequency, "5")) {
@@ -79,10 +104,10 @@ public class Issue144WhileDateArithService {
     }
 
     // Source: issue_144_while_date_arith.prc_interest_by_amount (PROCEDURE) — issue_144_while_date_arith.sql:63-75
-    public void prcInterestByAmount(DepositReceipt pIDepositReceipt, String pIAmount, AtomicReference<Long> pOAccrualValue) {
-        Long vTmp = 0L;
+    public void prcInterestByAmount(DepositReceipt pIDepositReceipt, String pIAmount, AtomicReference<BigDecimal> pOAccrualValue) {
+        java.math.BigDecimal vTmp = java.math.BigDecimal.ZERO;
         pOAccrualValue.set(null);
-        vTmp = _toLong(_dRound(_dMul(_dDiv(_toDouble(pIAmount), (_dAdd(_toDouble(pIDepositReceipt.amount.doubleValue()), _toDouble((Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) != null ? Double.valueOf(pIDepositReceipt.drawAmount.doubleValue()) : 0))))), _toDouble(2)), _toDouble(2)));
-        pOAccrualValue.set(((Number) vTmp).longValue());
+        vTmp = _bdRound(_bdMul(_bdDiv(_toBigDecimal(pIAmount), (_bdAdd(pIDepositReceipt.amount, (pIDepositReceipt.drawAmount != null ? pIDepositReceipt.drawAmount : java.math.BigDecimal.ZERO)))), java.math.BigDecimal.valueOf(2)), 2);
+        pOAccrualValue.set(_toBigDecimal(vTmp));
     }
 }

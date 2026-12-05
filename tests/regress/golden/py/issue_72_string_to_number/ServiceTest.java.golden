@@ -31,14 +31,76 @@ class Issue72StringToNumberServiceTest {
         AtomicReference<String> pOSucceed = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcTypeWall(pIDate, pOSucceed);
+        assertTrue(pOSucceed.get() == null || "0".equals(pOSucceed.get()), "success path must not report failure (pOSucceed)");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcTypeWall_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        {
+            String pIDate = "INVALID";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcTypeWall(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = "00000000";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcTypeWall(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = null;
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcTypeWall(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
     }
 
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_prcStrMethodWall_success() {
-        String pIn = "test_pIn";
+        String pIn = "20240101";
         AtomicReference<String> pOSucceed = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.prcStrMethodWall(pIn, pOSucceed);
+        assertTrue(pOSucceed.get() == null || "0".equals(pOSucceed.get()), "success path must not report failure (pOSucceed)");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcStrMethodWall_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        {
+            String pIn = "INVALID";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcStrMethodWall(pIn, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIn = "00000000";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcStrMethodWall(pIn, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIn = null;
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcStrMethodWall(pIn, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
     }
 }

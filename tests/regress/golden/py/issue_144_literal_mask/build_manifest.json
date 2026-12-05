@@ -3,7 +3,7 @@
   "fixture": "issue_144_literal_mask.sql",
   "package_name": "issue_144_literal_mask",
   "files": {
-    "Service.java": "537b87d2cb933d7e",
+    "Service.java": "3cee05150dae04d0",
     "Mapper.java": "34d374f0c6fc8b7f",
     "Mapper.xml": "34bf33083bd5dabd",
     "ServiceTest.java": "4a4c78036e577ae1"

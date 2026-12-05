@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue79UnqualifiedFnCalleeMapper;
 import com.example.demo.service.Issue79UnqualifiedFnCalleeService;
+import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -28,7 +29,7 @@ class Issue79UnqualifiedFnCalleeServiceTest {
     void test_fncComGetday_success() {
         String pIScdm = "test_pIScdm";
         String pIDate = "20240101";
-        Long pIOffset = 100L;
+        java.math.BigDecimal pIOffset = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncComGetday(pIScdm, pIDate, pIOffset);
         assertNotNull(result);

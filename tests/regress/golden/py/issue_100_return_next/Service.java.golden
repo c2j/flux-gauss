@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue100ReturnNextMapper;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,7 @@ public class Issue100ReturnNextService {
     public java.util.List<Map<String, Object>> fIssue100CollectRows() {
         java.util.List<Map<String, Object>> _returnRows = new java.util.ArrayList<>();
         List<Map<String, Object>> rrList = issue100ReturnNextMapper.selectFIssue100CollectRows();
+        if (rrList == null) rrList = new ArrayList<>();
         for (Map<String, Object> rr : rrList) {
             _returnRows.add(rr);
         }

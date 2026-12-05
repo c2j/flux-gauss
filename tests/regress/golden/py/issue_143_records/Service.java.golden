@@ -17,20 +17,34 @@ public class Issue143RecordsService {
     public Issue143RecordsService(Issue143RecordsMapper issue143RecordsMapper) {
         this.issue143RecordsMapper = issue143RecordsMapper;
     }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
     // Source: pkg_issue143rec.prc_record_fields (PROCEDURE) — issue_143_records.sql:16-24
     public void prcRecordFields(RecParam pRec) {
         String vName = null;
-        Long vId = 0L;
+        java.math.BigDecimal vId = java.math.BigDecimal.ZERO;
         Boolean vFlag = false;
         vFlag = pRec.pFlag;
         vName = pRec.pName;
-        vId = (long) (pRec.pId.doubleValue());
+        vId = _toBigDecimal(pRec.pId);
     }
 
     // Source: pkg_issue143rec.prc_collection_count (PROCEDURE) — issue_143_records.sql:29-35
     public void prcCollectionCount() {
-        Long vCnt = 0L;
-        java.util.List<Long> vNums = new java.util.ArrayList<>();
-        vCnt = (long) (vNums.size());
+        java.math.BigDecimal vCnt = java.math.BigDecimal.ZERO;
+        java.util.List<java.math.BigDecimal> vNums = new java.util.ArrayList<>();
+        vCnt = java.math.BigDecimal.valueOf(vNums.size());
     }
 }

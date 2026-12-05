@@ -1,0 +1,177 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue145Sem031Mapper;
+import com.example.demo.service.Issue145Sem031Service;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue145Sem031ServiceTest {
+
+    @Mock
+    private Issue145Sem031Mapper issue145Sem031Mapper;
+
+    @InjectMocks
+    private Issue145Sem031Service service;
+
+    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGotoRow_success() {
+        String pIDate = "20240101";
+        AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("a", 1); _rowTmpl.put("b", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("a", 1); m.put("b", 1); m.putAll(_rowTmpl); when(issue145Sem031Mapper.selectPrcGotoRow_1(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue145Sem031Mapper.updateSomeTable(any())).thenReturn(1);
+        service.prcGotoRow(pIDate, pOSucceed);
+        assertNotNull(pOSucceed.get());
+    }
+
+    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGotoRow_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("a", 1); _rowTmpl.put("b", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("a", 1); m.put("b", 1); m.putAll(_rowTmpl); when(issue145Sem031Mapper.selectPrcGotoRow_1(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue145Sem031Mapper.updateSomeTable(any())).thenReturn(1);
+        {
+            String pIDate = "INVALID";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcGotoRow(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = "00000000";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcGotoRow(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = null;
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcGotoRow(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
+    }
+
+    @org.junit.jupiter.api.Disabled("auto-generated mock hits unresolved-callee stub")
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcUnresolvedCond_success() {
+        String pIDate = "20240101";
+        AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("a", 1); _rowTmpl.put("b", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("a", 1); m.put("b", 1); m.putAll(_rowTmpl); when(issue145Sem031Mapper.selectPrcGotoRow_1(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue145Sem031Mapper.updateSomeTable(any())).thenReturn(1);
+        service.prcUnresolvedCond(pIDate, pOSucceed);
+        verify(issue145Sem031Mapper, atLeast(0)).updateSomeTable(any());
+        assertNotNull(pOSucceed.get());
+    }
+
+    @org.junit.jupiter.api.Disabled("auto-generated mock hits unresolved-callee stub")
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcUnresolvedCond_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("a", 1); _rowTmpl.put("b", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("a", 1); m.put("b", 1); m.putAll(_rowTmpl); when(issue145Sem031Mapper.selectPrcGotoRow_1(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue145Sem031Mapper.updateSomeTable(any())).thenReturn(1);
+        {
+            String pIDate = "INVALID";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcUnresolvedCond(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = "00000000";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcUnresolvedCond(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pIDate = null;
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcUnresolvedCond(pIDate, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSearchedCase_success() {
+        String pAccrualType = "4";
+        AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("a", 1); _rowTmpl.put("b", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("a", 1); m.put("b", 1); m.putAll(_rowTmpl); when(issue145Sem031Mapper.selectPrcGotoRow_1(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue145Sem031Mapper.updateSomeTable(any())).thenReturn(1);
+        service.prcSearchedCase(pAccrualType, pOSucceed);
+        assertNotNull(pOSucceed.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSearchedCase_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("a", 1); _rowTmpl.put("b", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("a", 1); m.put("b", 1); m.putAll(_rowTmpl); when(issue145Sem031Mapper.selectPrcGotoRow_1(any())).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue145Sem031Mapper.updateSomeTable(any())).thenReturn(1);
+        {
+            String pAccrualType = "1";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSearchedCase(pAccrualType, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pAccrualType = "4";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSearchedCase(pAccrualType, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pAccrualType = "INVALID";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSearchedCase(pAccrualType, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pAccrualType = "00000000";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSearchedCase(pAccrualType, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pAccrualType = null;
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.prcSearchedCase(pAccrualType, pOSucceed); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
+    }
+}

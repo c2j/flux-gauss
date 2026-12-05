@@ -1,0 +1,115 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue171DynOutMapper;
+import java.math.BigDecimal;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue171DynOutService {
+    private static final Logger log = LoggerFactory.getLogger(Issue171DynOutService.class);
+
+    private final Issue171DynOutMapper issue171DynOutMapper;
+    private final JdbcTemplate jdbcTemplate;
+
+    public Issue171DynOutService(Issue171DynOutMapper issue171DynOutMapper, JdbcTemplate jdbcTemplate) {
+        this.issue171DynOutMapper = issue171DynOutMapper;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    private java.util.Map<Integer, Object> _callDynamicWithOut(String sql, Object[] args, int[] outPositions, int[] outSqlTypes) {
+        // #171 r11/P0：动态 CALL OUT 通道 v2 —— 双根因修复：
+        //  1) ConnectionCallback 返回即归还连接、try-with-resources
+        //     的 CallableStatement 随之关闭（旧实现把语句传出回调，
+        //     setObject/registerOutParameter/execute 全报已关闭）。
+        //     现 prepareCall/register/execute/getObject 全部收进回调，
+        //     回调只返回 OUT 值 Map，语句不跨回调存活。
+        //  2) openGauss JDBC 驱动拒绝裸 `call p(...)` 形状，要求
+        //     JDBC 转义 `{call p(?,?,?)}`。
+        // :N→? 按 USING 序号解析：占位符必须恰为 :1..:K 升序不重复
+        // 且 K==args.length，否则抛 dynamic_sql_out_unsupported
+        // （不静默错绑）；残留 :name 命名绑定同样拒绝。
+        String _src = (sql == null ? "" : sql).trim();
+        java.util.List<Integer> _seq = new java.util.ArrayList<>();
+        java.util.regex.Matcher _pm = java.util.regex.Pattern
+            .compile("(?<![:\\w]):\\s*(\\d+)(?!\\d)").matcher(_src);
+        while (_pm.find()) _seq.add(Integer.valueOf(_pm.group(1)));
+        boolean _ok = _seq.size() == (args == null ? 0 : args.length);
+        for (int _i = 0; _i < _seq.size() && _ok; _i++) {
+            if (_seq.get(_i) != _i + 1) _ok = false;
+        }
+        String _noPos = _src.replaceAll("(?<![:\\w]):\\s*\\d+(?!\\d)", "");
+        if (_ok && java.util.regex.Pattern.compile("(?<![:\\w]):[A-Za-z_]").matcher(_noPos).find()) _ok = false;
+        if (!_ok) {
+            throw new BusinessException("dynamic_sql_out_unsupported: USING 占位符非 :1..:N 升序不重复或含命名绑定 — " + _src);
+        }
+        String _body = _src.replaceFirst("(?i)^\\s*call\\s+", "");
+        _body = _body.replaceAll(";\\s*$", "");
+        final String _jdbcSql = "{call " + _body.replaceAll("(?<![:\\w]):\\s*\\d+(?!\\d)", "?") + "}";
+        final Object[] _fArgs = args == null ? new Object[0] : args;
+        final int[] _fOutPos = outPositions == null ? new int[0] : outPositions;
+        final int[] _fOutTypes = outSqlTypes == null ? new int[0] : outSqlTypes;
+        java.util.Set<Integer> _outSet = new java.util.HashSet<>();
+        for (int _p : _fOutPos) _outSet.add(_p);
+        // 全部 JDBC 操作收进 ConnectionCallback：回调返回时连接归还，
+        // CallableStatement 必须在回调内 prepare/execute/读取完毕。
+        return jdbcTemplate.execute(
+            (org.springframework.jdbc.core.ConnectionCallback<java.util.Map<Integer, Object>>)
+            (con -> {
+                try (java.sql.CallableStatement cs = con.prepareCall(_jdbcSql)) {
+                    for (int i = 0; i < _fArgs.length; i++) {
+                        int _idx = i + 1;
+                        if (_outSet.contains(_idx)) {
+                            int _t = (_idx - 1 < _fOutTypes.length && _fOutTypes[_idx - 1] > 0)
+                                ? _fOutTypes[_idx - 1] : java.sql.Types.VARCHAR;
+                            cs.registerOutParameter(_idx, _t);
+                        } else if (_fArgs[i] != null) {
+                            cs.setObject(_idx, _fArgs[i]);
+                        } else {
+                            cs.setNull(_idx, java.sql.Types.VARCHAR);
+                        }
+                    }
+                    cs.execute();
+                    java.util.Map<Integer, Object> _res = new java.util.HashMap<>();
+                    for (int _p : _fOutPos) _res.put(_p, cs.getObject(_p));
+                    return _res;
+                } catch (java.sql.SQLException e) {
+                    throw new BusinessException("DYNAMIC-CALL-OUT: " + e.getMessage());
+                }
+            }));
+    }
+    // Source: issue_171_dyn_out.call_proc (PROCEDURE) — issue_171_dyn_out.sql:13-28
+    public void callProc(String pOperationNo, String pDataDate, java.math.BigDecimal pInstNum, String pType, String pProc, AtomicReference<String> pOSucceed, AtomicReference<String> pOMap) {
+        String vSql = null;
+        pOSucceed.set(null);
+        pOMap.set(null);
+        if (java.util.Objects.equals(pType, "INIT")) {
+            vSql = "call " + pProc + "(:1,:2,:3,:4,:5,:6)";
+            // [DYNAMIC-SQL-CALL-OUT] 已实现动态 CALL OUT 通道（_callDynamicWithOut）
+            // Original: EXECUTE IMMEDIATE v_sql USING pOperationNo, pDataDate, pInstNum, pProc, pOSucceed, pOMap
+            // Resolved variables:
+            //   SQL: vSql (determined at runtime)
+            //   USING: pOperationNo, pDataDate, pInstNum, pProc, pOSucceed, pOMap
+            //   OUT 参数经 _callDynamicWithOut CallableStatement 通道回填
+            java.util.Map<Integer, Object> _dynOut1 = _callDynamicWithOut(vSql, new Object[]{pOperationNo, pDataDate, pInstNum, pProc, null, null}, new int[]{5, 6}, new int[]{0, 0, 0, 0, java.sql.Types.VARCHAR, java.sql.Types.VARCHAR});
+            pOSucceed.set((String) _dynOut1.get(5));
+            pOMap.set((String) _dynOut1.get(6));
+        } else {
+            vSql = "call " + pProc + "(:1,:2,:3,:4)";
+            // [DYNAMIC-SQL-CALL-OUT] 已实现动态 CALL OUT 通道（_callDynamicWithOut）
+            // Original: EXECUTE IMMEDIATE v_sql USING pOperationNo, pDataDate, pInstNum, pOSucceed
+            // Resolved variables:
+            //   SQL: vSql (determined at runtime)
+            //   USING: pOperationNo, pDataDate, pInstNum, pOSucceed
+            //   OUT 参数经 _callDynamicWithOut CallableStatement 通道回填
+            java.util.Map<Integer, Object> _dynOut2 = _callDynamicWithOut(vSql, new Object[]{pOperationNo, pDataDate, pInstNum, null}, new int[]{4}, new int[]{0, 0, 0, java.sql.Types.VARCHAR});
+            pOSucceed.set((String) _dynOut2.get(4));
+        }
+    }
+}

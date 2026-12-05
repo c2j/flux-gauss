@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144BoxedNumCompareMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -17,13 +18,18 @@ public class Issue144BoxedNumCompareService {
         this.issue144BoxedNumCompareMapper = issue144BoxedNumCompareMapper;
     }
 
-    private static Long _toLong(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static boolean _sqlNullish(Object v) {
@@ -79,48 +85,48 @@ public class Issue144BoxedNumCompareService {
         return _c == null ? null : _c != 0;
     }
     // Source: pkg_boxed.prc (PROCEDURE) — issue_144_boxed_num_compare.sql:19-58
-    public void prc(Long pN, String pS) {
-        Long vA = 0L;
-        Long vB = 0L;
+    public void prc(java.math.BigDecimal pN, String pS) {
+        java.math.BigDecimal vA = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vB = java.math.BigDecimal.ZERO;
         Integer vI = 0;
         Integer vJ = 0;
-        Long vR = 0L;
-        Long vFlag = 0L;
-        Long vN2 = 0L;
+        java.math.BigDecimal vR = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vFlag = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vN2 = java.math.BigDecimal.ZERO;
         Double vD = 0.0d;
-        vA = Long.valueOf(1000);
-        vB = Long.valueOf(1000);
+        vA = java.math.BigDecimal.valueOf(1000);
+        vB = java.math.BigDecimal.valueOf(1000);
         vI = 7;
         vJ = 7;
-        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && java.util.Objects.equals(vA, vB))) {
-            vFlag = Long.valueOf(1);
+        if (_sqlNumEq3(vA, vB)) {
+            vFlag = java.math.BigDecimal.valueOf(1);
         }
-        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && !java.util.Objects.equals(vA, vB))) {
-            vFlag = Long.valueOf(2);
+        if (_sqlNumNe3(vA, vB)) {
+            vFlag = java.math.BigDecimal.valueOf(2);
         }
         if ((!java.util.Objects.isNull(vI) && !java.util.Objects.isNull(vJ) && java.util.Objects.equals(vI, vJ))) {
-            vFlag = Long.valueOf(3);
+            vFlag = java.math.BigDecimal.valueOf(3);
         }
-        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1000L) && java.util.Objects.equals(vA, 1000L))) {
-            vFlag = Long.valueOf(4);
+        if (_sqlNumEq3(vA, 1000)) {
+            vFlag = java.math.BigDecimal.valueOf(4);
         }
-        vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(vB) && java.util.Objects.equals(vA, vB)) ? 1: 0))).longValue();
-        vR = ((Number) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(Long.valueOf(1000)) && java.util.Objects.equals(vA, Long.valueOf(1000))) ? 1: 0))).longValue();
-        vR = (long) (((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull((vI == null ? null : ((Number) (vI)).longValue())) && java.util.Objects.equals(vA, (vI == null ? null : ((Number) (vI)).longValue()))) ? 1: 0));
+        vR = java.math.BigDecimal.valueOf((_sqlNumEq3(vA, vB) ? 1: 0));
+        vR = java.math.BigDecimal.valueOf((_sqlNumEq3(vA, 1000) ? 1: 0));
+        vR = java.math.BigDecimal.valueOf((_sqlNumEq3(vA, vI) ? 1: 0));
         if (_sqlNumEq3(pS, 5)) {
-            vFlag = Long.valueOf(5);
+            vFlag = java.math.BigDecimal.valueOf(5);
         }
         vD = 1.5d;
         if (_sqlNumEq3(pS, vD)) {
-            vFlag = Long.valueOf(8);
+            vFlag = java.math.BigDecimal.valueOf(8);
         }
-        vN2 = _toLong(pS);
+        vN2 = _toBigDecimal(pS);
         vA = null;
-        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1L) && java.util.Objects.equals(vA, 1L))) {
-            vFlag = Long.valueOf(6);
+        if (_sqlNumEq3(vA, 1)) {
+            vFlag = java.math.BigDecimal.valueOf(6);
         }
-        if ((!java.util.Objects.isNull(vA) && !java.util.Objects.isNull(1L) && !java.util.Objects.equals(vA, 1L))) {
-            vFlag = Long.valueOf(7);
+        if (_sqlNumNe3(vA, 1)) {
+            vFlag = java.math.BigDecimal.valueOf(7);
         }
     }
 }

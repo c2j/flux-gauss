@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue155ConcatFragmentsMapper">
+
+    <!-- Source: issue_155_concat_fragments.sql:32-32 — pkg_issue155.prc_dyn_frag.deletePrcDynFrag -->
+    <delete id="deletePrcDynFrag" parameterType="string">
+        delete from t_issue155 where id = #{argx1} AND usage = 'T' AND grp = 'B'
+    </delete>
+
+    <!-- Source: issue_155_concat_fragments.sql:33-33 — pkg_issue155.prc_dyn_frag.updatePrcDynFrag -->
+    <update id="updatePrcDynFrag">
+        update t_issue155 AS t set t.${vFuncExpr0} = #{pIValue, jdbcType=VARCHAR, javaType=String} where id = #{pIOperationNo, jdbcType=VARCHAR, javaType=String} AND usage = 'T'
+    </update>
+
+    <!-- Source: issue_155_concat_fragments.sql:54-54 — pkg_issue155.prc_branch_val_frag.selectPrcBranchValFrag -->
+    <select id="selectPrcBranchValFrag" resultType="java.util.LinkedHashMap">
+        select *
+        from t_issue155
+        where code = 'Y'${vFrag}
+          AND id = #{pId, jdbcType=VARCHAR, javaType=String}
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_155_concat_fragments.sql:65-65 — pkg_issue155.prc_mixed_bind.selectPrcMixedBind_1 -->
+    <select id="selectPrcMixedBind_1" parameterType="string" resultType="java.util.LinkedHashMap">
+        select *
+        from t_issue155
+        where id = #{pA, jdbcType=VARCHAR, javaType=String}
+          AND tag = #{pId, jdbcType=VARCHAR, javaType=String}
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_155_concat_fragments.sql:76-76 — pkg_issue155.prc_lit_value.selectPrcLitValue_2 -->
+    <select id="selectPrcLitValue_2" resultType="java.util.LinkedHashMap">
+        select *
+        from t_issue155
+        where code = 'X'
+                LIMIT 1
+    </select>
+
+</mapper>

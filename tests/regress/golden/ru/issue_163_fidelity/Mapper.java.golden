@@ -1,0 +1,12 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue163FidelityMapper {
+
+    // {FIXTURES_ROOT}/issue_163_fidelity.sql:32 — pkg_issue163_fidelity.prc_rollback_handler
+    int updateAcctBal();
+    // {FIXTURES_ROOT}/issue_163_fidelity.sql:74 — pkg_issue163_fidelity.prc_select_into_out
+    Object selectAcctBal();
+}

@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue83OutCrossPkgMapper;
+import java.math.BigDecimal;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,25 +18,34 @@ public class Issue83OutCrossPkgService {
     public Issue83OutCrossPkgService(Issue83OutCrossPkgMapper issue83OutCrossPkgMapper) {
         this.issue83OutCrossPkgMapper = issue83OutCrossPkgMapper;
     }
+
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
     // Source: pkg_callee.plan_increment (PROCEDURE) — issue_83_out_cross_pkg.sql:8-11
-    public void planIncrement(String pSource, AtomicReference<Long> pIdFrom, AtomicReference<Long> pIdTo) {
+    public void planIncrement(String pSource, AtomicReference<BigDecimal> pIdFrom, AtomicReference<BigDecimal> pIdTo) {
         pIdFrom.set(null);
         pIdTo.set(null);
     }
 
     // Source: pkg_callee.build_incremental (PROCEDURE) — issue_83_out_cross_pkg.sql:13-16
-    public void buildIncremental(String pRunId, AtomicReference<Long> pRows, AtomicReference<Long> pMonths) {
+    public void buildIncremental(String pRunId, AtomicReference<BigDecimal> pRows, AtomicReference<BigDecimal> pMonths) {
         pRows.set(null);
         pMonths.set(null);
     }
 
     // Source: pkg_caller.run_daily (PROCEDURE) — issue_83_out_cross_pkg.sql:26-35
     public void runDaily(String pRunId) {
-        Long vRows = 0L;
-        Long vMonths = 0L;
-        // CALL pkg_callee.build_incremental(...)
-        if (vRows > 0) {
+        java.math.BigDecimal vRows = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vMonths = java.math.BigDecimal.ZERO;
+        _unresolvedProcCall("pkg_callee.build_incremental");
+        if (vRows.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
+            // [EMPTY-BRANCH:empty-src 源分支本就为空（NULL;/仅注释，良性）]
         }
-        // CALL pkg_callee.plan_increment(...)
+        _unresolvedProcCall("pkg_callee.plan_increment");
     }
 }

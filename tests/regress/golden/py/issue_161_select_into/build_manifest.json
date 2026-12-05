@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_161_select_into.sql",
+  "package_name": "issue_161_select_into",
+  "files": {
+    "Service.java": "90498db505b7d7ad",
+    "Mapper.java": "84dffa5fb9ba8769",
+    "Mapper.xml": "3fe39036b9bf2555",
+    "ServiceTest.java": "ed41f8a33876c01d"
+  }
+}

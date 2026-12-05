@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144StubTypedMapper;
 import com.example.demo.service.Issue144StubTypedService;
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -38,8 +39,8 @@ class Issue144StubTypedServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_helperNum_success() {
-        Long pN = 100L;
-        AtomicReference<Long> pOut = new AtomicReference<>(null);
+        java.math.BigDecimal pN = new java.math.BigDecimal("99.99");
+        AtomicReference<BigDecimal> pOut = new AtomicReference<>(null);
         var _rowTmpl = new java.util.HashMap<String,Object>();
         service.helperNum(pN, pOut);
     }

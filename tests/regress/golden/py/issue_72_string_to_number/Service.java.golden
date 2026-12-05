@@ -18,13 +18,18 @@ public class Issue72StringToNumberService {
         this.issue72StringToNumberMapper = issue72StringToNumberMapper;
     }
 
-    private static Long _toLong(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _toDouble(Object v) {
@@ -33,37 +38,45 @@ public class Issue72StringToNumberService {
         if (v instanceof Character) return (double) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+        try {
+            return Double.parseDouble(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
+    }
     // Source: pkg_issue72.prc_type_wall (PROCEDURE) — issue_72_string_to_number.sql:8-19
     public void prcTypeWall(String pIDate, AtomicReference<String> pOSucceed) {
-        Long vCount = 0L;
-        Long vAmt = 0L;
+        java.math.BigDecimal vCount = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vAmt = java.math.BigDecimal.ZERO;
         String vFlag = null;
         pOSucceed.set(null);
         vFlag = "1";
-        vCount = _toLong(vFlag);
-        vAmt = _toLong(_dMul(_toDouble(vFlag), _toDouble(0.5d)));
-        if (vCount > 0) {
+        vCount = _toBigDecimal(vFlag);
+        vAmt = _toBigDecimal(_dMul(_toDouble(vFlag), _toDouble(0.5d)));
+        if (vCount.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
             pOSucceed.set("0");
         }
     }
 
     // Source: pkg_issue72.prc_str_method_wall (PROCEDURE) — issue_72_string_to_number.sql:21-32
     public void prcStrMethodWall(String pIn, AtomicReference<String> pOSucceed) {
-        Long vLen = 0L;
+        java.math.BigDecimal vLen = java.math.BigDecimal.ZERO;
         String vStr = null;
-        Long vNext = 0L;
+        java.math.BigDecimal vNext = java.math.BigDecimal.ZERO;
         pOSucceed.set(null);
         vStr = "abc";
-        vLen = (long) (String.valueOf(pIn).length());
-        vNext = _toLong(_dAdd(_toDouble(String.valueOf(vStr).length()), _toDouble(1)));
-        if (vLen > 0 && vNext > 0) {
+        vLen = _toBigDecimal(String.valueOf(pIn).length());
+        vNext = _toBigDecimal(_dAdd(_toDouble(String.valueOf(vStr).length()), _toDouble(1)));
+        if (vLen.compareTo(java.math.BigDecimal.valueOf(0)) > 0 && vNext.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
             pOSucceed.set("0");
         }
     }

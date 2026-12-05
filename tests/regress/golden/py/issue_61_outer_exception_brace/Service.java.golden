@@ -26,10 +26,14 @@ public class Issue61OuterExceptionBraceService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return new java.math.BigDecimal(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
     // Source: pkg_issue61_exc.prc_get_zs_price (PROCEDURE) — issue_61_outer_exception_brace.sql:26-80
-    public void prcGetZsPrice(String pISecurityId, String pIMarketType, AtomicReference<java.math.BigDecimal> pOMarketPrice, AtomicReference<String> pOPassFlag, AtomicReference<String> pOSucceed) {
+    public void prcGetZsPrice(String pISecurityId, String pIMarketType, AtomicReference<BigDecimal> pOMarketPrice, AtomicReference<String> pOPassFlag, AtomicReference<String> pOSucceed) {
         try {
             pOMarketPrice.set(null);
             pOPassFlag.set(null);
@@ -67,7 +71,7 @@ public class Issue61OuterExceptionBraceService {
             } else {
                 pOSucceed.set("OTHER_ERR");
             }
-            throw new BusinessException(e4.getMessage());
+            throw e4;
         }
     }
 }

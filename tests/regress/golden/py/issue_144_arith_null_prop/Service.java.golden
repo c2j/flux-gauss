@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ArithNullPropMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -17,13 +18,18 @@ public class Issue144ArithNullPropService {
         this.issue144ArithNullPropMapper = issue144ArithNullPropMapper;
     }
 
-    private static Long _toLong(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _toDouble(Object v) {
@@ -32,47 +38,73 @@ public class Issue144ArithNullPropService {
         if (v instanceof Character) return (double) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+        try {
+            return Double.parseDouble(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
-
-    private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f) { return v == null ? null : f.applyAsDouble(v); }
-    private static Double _dBin(Double a, Double b, java.util.function.DoubleBinaryOperator f) { return (a == null || b == null) ? null : f.applyAsDouble(a, b); }
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
+    }
 
     private static Double _dRound(Double v, Double s) { if (v == null || s == null) return null; double p = Math.pow(10, s); return Math.round(v * p) / p; }
 
-    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }
+    private static Double _dMod(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a % b;
+    }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
+
+    private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
+    private static java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
+    private static java.math.BigDecimal _bdCeil(java.math.BigDecimal v) { return v == null ? null : v.setScale(0, java.math.RoundingMode.CEILING); }
     // Source: pkg_null_arith.fnc_add_str (FUNCTION) — issue_144_arith_null_prop.sql:20-23
-    public Long fncAddStr(String pS) {
-        return _toLong(_dAdd(_toDouble(pS), _toDouble(1)));
+    public java.math.BigDecimal fncAddStr(String pS) {
+        return _toBigDecimal(_dAdd(_toDouble(pS), _toDouble(1)));
     }
 
     // Source: pkg_null_arith.fnc_add_num (FUNCTION) — issue_144_arith_null_prop.sql:24-27
-    public Long fncAddNum(Long pX) {
-        return _toLong(_dAdd(_toDouble(pX), _toDouble(1)));
+    public java.math.BigDecimal fncAddNum(java.math.BigDecimal pX) {
+        return _bdAdd(pX, java.math.BigDecimal.valueOf(1));
     }
 
     // Source: pkg_null_arith.fnc_chain (FUNCTION) — issue_144_arith_null_prop.sql:28-31
-    public Long fncChain(Long pA, Long pB) {
-        return _toLong(_dAdd(_dAdd(_toDouble(pA), _toDouble(pB)), _toDouble(1)));
+    public java.math.BigDecimal fncChain(java.math.BigDecimal pA, java.math.BigDecimal pB) {
+        return _bdAdd(_bdAdd(pA, pB), java.math.BigDecimal.valueOf(1));
     }
 
     // Source: pkg_null_arith.fnc_round (FUNCTION) — issue_144_arith_null_prop.sql:32-35
-    public Long fncRound(String pS) {
-        return _toLong(_dRound(_toDouble(pS), _toDouble(2)));
+    public java.math.BigDecimal fncRound(String pS) {
+        return _toBigDecimal(_dRound(_toDouble(pS), _toDouble(2)));
     }
 
     // Source: pkg_null_arith.fnc_abs (FUNCTION) — issue_144_arith_null_prop.sql:36-39
-    public Long fncAbs(Long pX) {
-        return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));
+    public java.math.BigDecimal fncAbs(java.math.BigDecimal pX) {
+        return _bdAbs(_toBigDecimal(pX));
     }
 
     // Source: pkg_null_arith.fnc_mod (FUNCTION) — issue_144_arith_null_prop.sql:40-43
-    public Long fncMod(Long pA, Long pB) {
-        return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));
+    public java.math.BigDecimal fncMod(java.math.BigDecimal pA, java.math.BigDecimal pB) {
+        return _toBigDecimal(_dMod(_toDouble(pA), _toDouble(pB)));
     }
 }

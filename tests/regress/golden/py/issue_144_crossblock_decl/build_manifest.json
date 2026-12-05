@@ -3,9 +3,9 @@
   "fixture": "issue_144_crossblock_decl.sql",
   "package_name": "issue_144_crossblock_decl",
   "files": {
-    "Service.java": "dcb72b988962a09f",
+    "Service.java": "c7769ed5a93c3bb3",
     "Mapper.java": "edf735a9dcec7567",
     "Mapper.xml": "347101ccb85f25c1",
-    "ServiceTest.java": "b522d4a125a7e5fe"
+    "ServiceTest.java": "f41828d2a9394af2"
   }
 }

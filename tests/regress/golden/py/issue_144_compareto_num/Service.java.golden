@@ -24,16 +24,11 @@ public class Issue144ComparetoNumService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return new java.math.BigDecimal(_s);
-    }
-
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static boolean _sqlNullish(Object v) {
@@ -91,11 +86,11 @@ public class Issue144ComparetoNumService {
     // Source: issue_144_compareto_num.prc_compareto_num (PROCEDURE) — issue_144_compareto_num.sql:12-58
     public void prcComparetoNum() {
         java.math.BigDecimal vBd = java.math.BigDecimal.ZERO;
-        Long vNum = 0L;
+        java.math.BigDecimal vNum = java.math.BigDecimal.ZERO;
         String vTxt = null;
         Boolean vFlag = false;
         vBd = java.math.BigDecimal.valueOf(1.5d);
-        vNum = Long.valueOf(2);
+        vNum = java.math.BigDecimal.valueOf(2);
         vTxt = "10";
         if (vBd.compareTo(new java.math.BigDecimal("2.5")) > 0) {
             vFlag = true;
@@ -106,10 +101,10 @@ public class Issue144ComparetoNumService {
         if (vBd.compareTo(_toBigDecimal(vTxt)) >= 0) {
             vFlag = true;
         }
-        if (_toLong(vTxt) > vNum) {
+        if (_toBigDecimal(vTxt).compareTo(vNum) > 0) {
             vFlag = true;
         }
-        if (vNum < _toLong(vTxt)) {
+        if (vNum.compareTo(_toBigDecimal(vTxt)) < 0) {
             vFlag = true;
         }
         if (_sqlNumEq3(vTxt, vNum)) {
@@ -121,7 +116,7 @@ public class Issue144ComparetoNumService {
         if (new java.math.BigDecimal(vTxt).compareTo(new java.math.BigDecimal("3")) >= 0) {
             vFlag = true;
         }
-        if (new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(String.valueOf(vNum))) < 0) {
+        if (new java.math.BigDecimal("7").compareTo(vNum) < 0) {
             vFlag = true;
         }
     }

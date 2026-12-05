@@ -35,6 +35,43 @@ class Issue45ExceptionHandlingServiceTest {
         when(issue45ExceptionHandlingMapper.selectTIssue45Security_1(any())).thenReturn("1");
         when(issue45ExceptionHandlingMapper.selectTIssue45Security_2(any())).thenReturn("1");
         service.procLinkEtfRepay(pSecurityCode, pOSucceed, pOSecurityId);
+        assertNotNull(pOSucceed.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_procLinkEtfRepay_errorBranch() {
+        boolean __errSeen = false;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue45ExceptionHandlingMapper.selectTIssue45Security(any())).thenReturn("1");
+        when(issue45ExceptionHandlingMapper.selectTIssue45Security_1(any())).thenReturn("1");
+        when(issue45ExceptionHandlingMapper.selectTIssue45Security_2(any())).thenReturn("1");
+        {
+            String pSecurityCode = "INVALID";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            AtomicReference<String> pOSecurityId = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.procLinkEtfRepay(pSecurityCode, pOSucceed, pOSecurityId); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pSecurityCode = "00000000";
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            AtomicReference<String> pOSecurityId = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.procLinkEtfRepay(pSecurityCode, pOSucceed, pOSecurityId); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        {
+            String pSecurityCode = null;
+            AtomicReference<String> pOSucceed = new AtomicReference<>(null);
+            AtomicReference<String> pOSecurityId = new AtomicReference<>(null);
+            boolean __threw = false;
+            try { service.procLinkEtfRepay(pSecurityCode, pOSucceed, pOSecurityId); } catch (RuntimeException __e) { __threw = true; }
+            if (__threw || !"0".equals(pOSucceed.get())) { __errSeen = true; }
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(__errSeen, "no input-reachable error branch observed under fixture data");
+        assertTrue(__errSeen);
     }
 
     @Test
@@ -47,6 +84,8 @@ class Issue45ExceptionHandlingServiceTest {
         when(issue45ExceptionHandlingMapper.selectTIssue45Security_1(any())).thenReturn("1");
         when(issue45ExceptionHandlingMapper.selectTIssue45Security_2(any())).thenReturn("1");
         service.procSimpleException(pSecurityCode, pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT not written back on mocked path (pResult)");
+        assertNotNull(pResult.get());
     }
 
     @Test

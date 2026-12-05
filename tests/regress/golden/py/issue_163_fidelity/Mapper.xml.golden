@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue163FidelityMapper">
+
+    <!-- Source: issue_163_fidelity.sql:34-34 — pkg_issue163_fidelity.prc_rollback_handler.updateAcctBal -->
+    <update id="updateAcctBal">
+        update acct_bal set bal = bal - 1 where id = 1
+    </update>
+
+    <!-- Source: issue_163_fidelity.sql:76-76 — pkg_issue163_fidelity.prc_select_into_out.selectAcctBal -->
+    <select id="selectAcctBal" resultType="object">
+        select bal
+        from acct_bal
+        where id = 1
+                LIMIT 1
+    </select>
+
+</mapper>

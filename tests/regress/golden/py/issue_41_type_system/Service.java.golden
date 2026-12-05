@@ -28,16 +28,28 @@ public class Issue41TypeSystemService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return new java.math.BigDecimal(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
     private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
     private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
-    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
     // Source: pkg_issue41_types.proc_transfer (PROCEDURE) — issue_41_type_system.sql:64-112
     @Transactional
-    public void procTransfer(Long pFromAccount, Long pToAccount, java.math.BigDecimal pAmount, java.sql.Date pTransferDate, Boolean pIsUrgent, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
+    public void procTransfer(Long pFromAccount, Long pToAccount, java.math.BigDecimal pAmount, java.sql.Date pTransferDate, Boolean pIsUrgent, AtomicReference<BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
         java.math.BigDecimal vFromBalance = java.math.BigDecimal.ZERO;
         java.math.BigDecimal vToBalance = java.math.BigDecimal.ZERO;
         int _sqlRowCount = 0;
@@ -46,7 +58,7 @@ public class Issue41TypeSystemService {
         vFromBalance = _toBigDecimal(issue41TypeSystemMapper.selectTIssue41Account(pFromAccount, pToAccount, pAmount, pTransferDate, pIsUrgent));
         if (vFromBalance == null) vFromBalance = java.math.BigDecimal.ZERO;
         if (vFromBalance.compareTo(pAmount) < 0) {
-            throw new BusinessException("RAISE None");
+            throw new BusinessException("insufficient_funds");
         }
         if (pIsUrgent) {
             pStatus.set("URGENT TRANSFER");
@@ -63,7 +75,7 @@ public class Issue41TypeSystemService {
 
     // Source: pkg_issue41_types.proc_withdraw (PROCEDURE) — issue_41_type_system.sql:115-155
     @Transactional
-    public void procWithdraw(Long pAccountId, java.math.BigDecimal pAmount, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
+    public void procWithdraw(Long pAccountId, java.math.BigDecimal pAmount, AtomicReference<BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
         java.math.BigDecimal vBalance = java.math.BigDecimal.ZERO;
         int _sqlRowCount = 0;
         try {
@@ -72,10 +84,10 @@ public class Issue41TypeSystemService {
             vBalance = _toBigDecimal(issue41TypeSystemMapper.selectTIssue41Account_2(pAccountId, pAmount));
             if (vBalance == null) vBalance = java.math.BigDecimal.ZERO;
             if (pAmount.compareTo(java.math.BigDecimal.valueOf(0)) <= 0) {
-                throw new BusinessException("RAISE None");
+                throw new BusinessException("invalid_amount");
             }
             if (vBalance.compareTo(pAmount) < 0) {
-                throw new BusinessException("RAISE None");
+                throw new BusinessException("insufficient_funds");
             }
             vBalance = _toBigDecimal(_bdSub(vBalance, pAmount));
             _sqlRowCount = issue41TypeSystemMapper.updateTIssue41Account_2(pAccountId, pAmount, vBalance);
@@ -92,7 +104,7 @@ public class Issue41TypeSystemService {
     }
 
     // Source: pkg_issue41_types.proc_validate_account (PROCEDURE) — issue_41_type_system.sql:158-186
-    public void procValidateAccount(Long pAccountId, AtomicReference<Boolean> pIsValid, AtomicReference<java.math.BigDecimal> pBalance) {
+    public void procValidateAccount(Long pAccountId, AtomicReference<Boolean> pIsValid, AtomicReference<BigDecimal> pBalance) {
         java.math.BigDecimal vBalance = java.math.BigDecimal.ZERO;
         int _sqlRowCount = 0;
         Boolean vActive = false;
@@ -103,14 +115,14 @@ public class Issue41TypeSystemService {
             java.util.Map<String, Object> _row = null;
             _row = issue41TypeSystemMapper.selectTIssue41Account_3(pAccountId);
             if (_row == null) {
-                throw new BusinessException("exception");
+                throw new BusinessException("account_not_found");
             }
             if (_row == null) _row = java.util.Collections.emptyMap();
             _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
             vBalance = (_row.get("balance") != null ? (_row.get("balance") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("balance") : new java.math.BigDecimal(String.valueOf(_row.get("balance")))) : java.math.BigDecimal.ZERO);
             vActive = (Boolean) _row.get("is_active");
             if (!vActive) {
-                throw new BusinessException("RAISE None");
+                throw new BusinessException("e_account_closed");
             }
             pIsValid.set(true);
             pBalance.set(_toBigDecimal(vBalance));

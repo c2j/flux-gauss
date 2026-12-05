@@ -1,0 +1,38 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue169LengthbCmpMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue169LengthbCmpService {
+    private static final Logger log = LoggerFactory.getLogger(Issue169LengthbCmpService.class);
+
+    private final Issue169LengthbCmpMapper issue169LengthbCmpMapper;
+
+    public Issue169LengthbCmpService(Issue169LengthbCmpMapper issue169LengthbCmpMapper) {
+        this.issue169LengthbCmpMapper = issue169LengthbCmpMapper;
+    }
+
+    private static Integer _lengthb(Object v) {
+        // #169 r7: LENGTHB NULL 传播 —— PL/pgSQL lengthb(NULL)=NULL；
+        // String.valueOf(null)→"null"→4 是错误数据。
+        if (v == null) return null;
+        return String.valueOf(v).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    }
+    // Source: issue_169_lengthb_cmp.prc_len_cmp (PROCEDURE) — issue_169_lengthb_cmp.sql:6-15
+    public void prcLenCmp(String pIn, AtomicReference<String> pOut) {
+        String vX = null;
+        pOut.set(null);
+        vX = pIn;
+        if ((_lengthb(vX) != null && _lengthb(vX) > 1)) {
+            pOut.set("long");
+        } else {
+            pOut.set("short");
+        }
+    }
+}

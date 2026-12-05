@@ -3,6 +3,7 @@
 # $ cd ~/Projects/Desktop_Projects/DB/flux-gauss/ && rm -rf dest_ogagila_py_v2 && OGSQL_BIN=../ogsql-parser/target/release/ogsql python3 converter/flux_gauss.py -c demo-project/fluxgauss_ogagila_py_v2.yaml --skip-validate && cd dest_ogagila_py_v2/ && mvn compile && mvn test
 output_dir: ./dest_ogagila_py_v2
 base_package: ced
+unresolved_callee_policy: throw-at-runtime
 
 integration_test:
   enabled: false

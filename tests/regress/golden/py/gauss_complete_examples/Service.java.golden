@@ -4,6 +4,7 @@ import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.GaussCompleteExamplesMapper;
 import java.math.BigDecimal;
 import java.sql.Date;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -12,16 +13,30 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 
 @Service
 public class GaussCompleteExamplesService {
     private static final Logger log = LoggerFactory.getLogger(GaussCompleteExamplesService.class);
 
     private final GaussCompleteExamplesMapper gaussCompleteExamplesMapper;
+    private final PlatformTransactionManager transactionManager;
 
-    public GaussCompleteExamplesService(GaussCompleteExamplesMapper gaussCompleteExamplesMapper) {
+    public GaussCompleteExamplesService(GaussCompleteExamplesMapper gaussCompleteExamplesMapper, PlatformTransactionManager transactionManager) {
         this.gaussCompleteExamplesMapper = gaussCompleteExamplesMapper;
+        this.transactionManager = transactionManager;
+    }
+
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
     }
 
     private static java.math.BigDecimal _toBigDecimal(Object v) {
@@ -31,7 +46,11 @@ public class GaussCompleteExamplesService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return new java.math.BigDecimal(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Integer _toInteger(Object v) {
@@ -40,7 +59,11 @@ public class GaussCompleteExamplesService {
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _toDouble(Object v) {
@@ -49,20 +72,40 @@ public class GaussCompleteExamplesService {
         if (v instanceof Character) return (double) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+        try {
+            return Double.parseDouble(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
+    }
 
-    private static Double _dMod(Double a, Double b) { return (a == null || b == null) ? null : a % b; }
+    private static Double _dMod(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a % b;
+    }
 
     private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
     private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
     private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
-    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
 
     private static java.math.BigDecimal _bdRound(java.math.BigDecimal v, Integer s) { return (v == null || s == null) ? null : v.setScale(s, java.math.RoundingMode.HALF_UP); }
     private static java.math.BigDecimal _bdAbs(java.math.BigDecimal v) { return v == null ? null : v.abs(); }
@@ -131,12 +174,12 @@ public class GaussCompleteExamplesService {
         }
         vEnd = (String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1);
         while (vEnd > 0) {
-            // CALL v_array(...)
+            _unresolvedProcCall("v_array");
             vIdx = _toInteger(_dAdd(_toDouble(vIdx), _toDouble(1)));
             vStart = _toInteger(_dAdd(_toDouble(vEnd), _toDouble(String.valueOf(pDelimiter).length())));
             vEnd = (String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1);
         }
-        // CALL v_array(...)
+        _unresolvedProcCall("v_array");
         return vArray;
     }
 
@@ -161,59 +204,106 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_for_in_select.proc_sync_employee_bonus (PROCEDURE) — gauss_complete_examples.sql:75-185
-    @Transactional
     public void procSyncEmployeeBonus() {
-        java.math.BigDecimal vTotalBonus = java.math.BigDecimal.valueOf(0);
-        Integer vProcessed = Integer.valueOf(0);
-        Integer vLogId = 0;
-        java.math.BigDecimal vBonusRate = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vBonusAmt = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vMaxBonus = java.math.BigDecimal.ZERO;
-        Integer vInsertId = 0;
+        java.math.BigDecimal vTotalBonus;
+        Integer vProcessed;
+        Integer vLogId;
+        java.math.BigDecimal vBonusRate;
+        java.math.BigDecimal vBonusAmt;
+        java.math.BigDecimal vMaxBonus;
+        Integer vInsertId;
         int _sqlRowCount = 0;
+        TransactionStatus _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        boolean _txErr0 = false;
         try {
-            java.util.Map<String, Object> _row = null;
-            _row = gaussCompleteExamplesMapper.insertBatchLog(vLogId);
-            if (_row == null) _row = java.util.Collections.emptyMap();
-            _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
-            vLogId = (_row.get("batch_id") != null ? (_row.get("batch_id") instanceof Number ? ((Number) _row.get("batch_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("batch_id")), 0)) : 0);
-            List<Map<String, Object>> vEmpList = gaussCompleteExamplesMapper.selectProcSyncEmployeeBonus();
-            for (Map<String, Object> vEmp : vEmpList) {
+            vTotalBonus = java.math.BigDecimal.valueOf(0);
+            vProcessed = Integer.valueOf(0);
+            vLogId = 0;
+            vBonusRate = java.math.BigDecimal.ZERO;
+            vBonusAmt = java.math.BigDecimal.ZERO;
+            vMaxBonus = java.math.BigDecimal.ZERO;
+            vInsertId = 0;
+            _sqlRowCount = 0;
+            try {
+                java.util.Map<String, Object> _row;
+                List<Map<String, Object>> vEmpList;
+                TransactionStatus _txSt1 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                boolean _txErr1 = false;
                 try {
-                    vBonusRate = new java.math.BigDecimal(String.valueOf(this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) != null ? this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) : 0));
-                    vBonusAmt = _bdRound(_bdMul(java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()), vBonusRate), 2);
-                    vMaxBonus = _bdMul(_bdMul(java.math.BigDecimal.valueOf(((Number) (vEmp.get("salary") != null ? vEmp.get("salary") : 0L)).longValue()), java.math.BigDecimal.valueOf(12)), java.math.BigDecimal.valueOf(0.20d));
-                    if (_bdAdd(java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()), vBonusAmt).compareTo(vMaxBonus) > 0) {
-                        vBonusAmt = _bdSub(vMaxBonus, java.math.BigDecimal.valueOf(((Number) (vEmp.get("year_bonus_total") != null ? vEmp.get("year_bonus_total") : 0L)).longValue()));
-                        _sqlRowCount = gaussCompleteExamplesMapper.insertBonusLimitLog(vEmp);
-                    }
-                    if (vBonusAmt.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
-                        _row = gaussCompleteExamplesMapper.insertEmployeeBonus(vEmp, vBonusAmt, vInsertId);
-                        if (_row == null) _row = java.util.Collections.emptyMap();
-                        _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
-                        vInsertId = (_row.get("bonus_id") != null ? (_row.get("bonus_id") instanceof Number ? ((Number) _row.get("bonus_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("bonus_id")), 0)) : 0);
-                        vTotalBonus = _toBigDecimal(_bdAdd(vTotalBonus, vBonusAmt));
-                        vProcessed = _toInteger(_dAdd(_toDouble(vProcessed), _toDouble(1)));
-                        if (_sqlNumEq3(_dMod(_toDouble(vProcessed), _toDouble(100)), 0)) {
-                            // COMMIT — auto-committed by Spring @Transactional boundary
+                    _row = null;
+                    _row = gaussCompleteExamplesMapper.insertBatchLog(vLogId);
+                    if (_row == null) _row = java.util.Collections.emptyMap();
+                    _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
+                    vLogId = (_row.get("batch_id") != null ? (_row.get("batch_id") instanceof Number ? ((Number) _row.get("batch_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("batch_id")), 0)) : 0);
+                    vEmpList = gaussCompleteExamplesMapper.selectProcSyncEmployeeBonus();
+                    if (vEmpList == null) vEmpList = new ArrayList<>();
+                    for (Map<String, Object> vEmp : vEmpList) {
+                        try {
+                            vBonusRate = new java.math.BigDecimal(String.valueOf(this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) != null ? this.funcGetBonusRate((vEmp.get("department_id") == null ? null : java.util.Objects.requireNonNullElse(_toInteger(vEmp.get("department_id")), 0))) : 0));
+                            vBonusAmt = _bdRound(_bdMul(_toBigDecimal(vEmp.get("salary")), vBonusRate), 2);
+                            vMaxBonus = _bdMul(_toBigDecimal(_bdMul(_toBigDecimal(vEmp.get("salary")), java.math.BigDecimal.valueOf(12))), java.math.BigDecimal.valueOf(0.20d));
+                            if (_toBigDecimal(_bdAdd(_toBigDecimal(vEmp.get("year_bonus_total")), vBonusAmt)).compareTo(vMaxBonus) > 0) {
+                                vBonusAmt = _bdSub(vMaxBonus, _toBigDecimal(vEmp.get("year_bonus_total")));
+                                _sqlRowCount = gaussCompleteExamplesMapper.insertBonusLimitLog(vEmp);
+                            }
+                            if (vBonusAmt.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
+                                _row = gaussCompleteExamplesMapper.insertEmployeeBonus(vEmp, vBonusAmt, vInsertId);
+                                if (_row == null) _row = java.util.Collections.emptyMap();
+                                _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
+                                vInsertId = (_row.get("bonus_id") != null ? (_row.get("bonus_id") instanceof Number ? ((Number) _row.get("bonus_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("bonus_id")), 0)) : 0);
+                                vTotalBonus = _toBigDecimal(_bdAdd(vTotalBonus, vBonusAmt));
+                                vProcessed = _toInteger(_dAdd(_toDouble(vProcessed), _toDouble(1)));
+                                if (_sqlNumEq3(_dMod(_toDouble(vProcessed), _toDouble(100)), 0)) {
+                                    // __TXN_INPLACE__ COMMIT
+                                    transactionManager.commit(_txSt1);
+                                    _txSt1 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                                }
+                            }
+                        } catch (Exception e) { // DUP_VAL_ON_INDEX; OTHERS
+                            // WHEN DUP_VAL_ON_INDEX
+                            _sqlRowCount = gaussCompleteExamplesMapper.updateEmployeeBonus(vEmp, vBonusAmt);
+                            // WHEN OTHERS
+                            _sqlRowCount = gaussCompleteExamplesMapper.insertErrorLog(vEmp);
+                            continue;
                         }
                     }
-                } catch (Exception e) { // DUP_VAL_ON_INDEX; OTHERS
-                    // WHEN DUP_VAL_ON_INDEX
-                    _sqlRowCount = gaussCompleteExamplesMapper.updateEmployeeBonus(vEmp, vBonusAmt);
-                    // WHEN OTHERS
-                    _sqlRowCount = gaussCompleteExamplesMapper.insertErrorLog(vEmp);
-                    continue;
+                } catch (RuntimeException | Error _txEx1) {
+                    _txErr1 = true;
+                    transactionManager.rollback(_txSt1);
+                    throw _txEx1;
+                } finally {
+                    if (!_txErr1) {
+                        transactionManager.commit(_txSt1);
+                    }
                 }
+                TransactionStatus _txSt2 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                boolean _txErr2 = false;
+                try {
+                    _sqlRowCount = gaussCompleteExamplesMapper.updateBatchLog(vTotalBonus, vProcessed, vLogId);
+                } catch (RuntimeException | Error _txEx2) {
+                    _txErr2 = true;
+                    transactionManager.rollback(_txSt2);
+                    throw _txEx2;
+                } finally {
+                    if (!_txErr2) {
+                        transactionManager.commit(_txSt2);
+                    }
+                }
+            } catch (Exception e2) { // EXCEPTION handlers — src: gauss_complete_examples.sql:75
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
+                // SqlStatement
+                // Commit
+                throw e2;
             }
-            // COMMIT — auto-committed by Spring @Transactional boundary
-            _sqlRowCount = gaussCompleteExamplesMapper.updateBatchLog(vTotalBonus, vProcessed, vLogId);
-            // COMMIT — auto-committed by Spring @Transactional boundary
-        } catch (Exception e2) { // EXCEPTION handlers — src: gauss_complete_examples.sql:75
-            // Rollback
-            // SqlStatement
-            // Commit
-            throw new BusinessException(e2.getMessage());
+        } catch (RuntimeException | Error _txEx0) {
+            _txErr0 = true;
+            transactionManager.rollback(_txSt0);
+            throw _txEx0;
+        } finally {
+            if (!_txErr0) {
+                transactionManager.commit(_txSt0);
+            }
         }
     }
 
@@ -228,75 +318,129 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_open_cursor.proc_process_dynamic_query (PROCEDURE) — gauss_complete_examples.sql:247-342
-    @Transactional
     public void procProcessDynamicQuery(String pTableName, String pWhereClause, String pOrderBy) {
-        List<Map<String, Object>> vCursor = new java.util.ArrayList<>();
-        Integer vRecId = 0;
-        String vRecName = null;
-        java.math.BigDecimal vRecValue = java.math.BigDecimal.ZERO;
-        String vRecStatus = null;
-        String vSql = null;
-        Integer vRowCount = Integer.valueOf(0);
-        Integer vBatchSize = Integer.valueOf(500);
+        List<Map<String, Object>> vCursor;
+        Integer vRecId;
+        String vRecName;
+        java.math.BigDecimal vRecValue;
+        String vRecStatus;
+        String vSql;
+        Integer vRowCount;
+        Integer vBatchSize;
         boolean found = false;
         int _sqlRowCount = 0;
         int vCursorIdx = 0;
-        List<Map<String, Object>> vCursorResult = null;
+        List<Map<String, Object>> vCursorResult;
         int _loopGuard1 = 0;
-        java.sql.Timestamp vRecTime = null;
-        java.sql.Timestamp vStartTime = null;
+        java.sql.Timestamp vRecTime;
+        java.sql.Timestamp vStartTime;
+        TransactionStatus _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        boolean _txErr0 = false;
         try {
-            java.util.Map<String, Object> _row = null;
-            vStartTime = new java.sql.Timestamp(System.currentTimeMillis());
-            _sqlRowCount = gaussCompleteExamplesMapper.insertAuditLog(pTableName, pWhereClause, pOrderBy, vSql);
-            vCursorResult = gaussCompleteExamplesMapper.selectProcProcessDynamicQuery_2(pTableName, pWhereClause, pOrderBy);
+            vCursor = new java.util.ArrayList<>();
+            vRecId = 0;
+            vRecName = null;
+            vRecValue = java.math.BigDecimal.ZERO;
+            vRecStatus = null;
+            vSql = null;
+            vRowCount = Integer.valueOf(0);
+            vBatchSize = Integer.valueOf(500);
+            found = false;
+            _sqlRowCount = 0;
             vCursorIdx = 0;
-            if (vCursorResult == null) vCursorResult = new java.util.ArrayList<>();
-            while (true) {
-                if (++_loopGuard1 > 1000) { break; }
-                found = vCursorIdx < vCursorResult.size();
-                if (found) {
-                    _row = vCursorResult.get(vCursorIdx);
-                    vCursorIdx++;
-                    vRecId = (_row.get("v_rec_id") != null ? (_row.get("v_rec_id") instanceof Number ? ((Number) _row.get("v_rec_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("v_rec_id")), 0)) : 0);
-                    vRecName = (_row.get("v_rec_name") != null ? String.valueOf(_row.get("v_rec_name")) : "");
-                    vRecValue = (_row.get("v_rec_value") != null ? (_row.get("v_rec_value") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("v_rec_value") : new java.math.BigDecimal(String.valueOf(_row.get("v_rec_value")))) : java.math.BigDecimal.ZERO);
-                    vRecStatus = (_row.get("v_rec_status") != null ? String.valueOf(_row.get("v_rec_status")) : "");
-                    vRecTime = (java.sql.Timestamp) _row.get("v_rec_time");
-                }
-                if (!(vCursorIdx < vCursorResult.size())) { break; }
-                vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
+            vCursorResult = null;
+            _loopGuard1 = 0;
+            vRecTime = null;
+            vStartTime = null;
+            try {
+                java.util.Map<String, Object> _row;
+                TransactionStatus _txSt1 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                boolean _txErr1 = false;
                 try {
-                    if (java.util.Objects.equals(vRecStatus, "PENDING")) {
-                        _sqlRowCount = gaussCompleteExamplesMapper.updateProcProcessDynamicQuery(pTableName, vRecId);
-                    } else if (java.util.Objects.equals(vRecStatus, "PROCESSING")) {
-                        if (new java.sql.Timestamp(new java.sql.Timestamp(System.currentTimeMillis()).getTime() - java.time.Duration.ofHours((long)2).toMillis()).before(vRecTime)) {
-                            _sqlRowCount = gaussCompleteExamplesMapper.updateProcProcessDynamicQuery_1(pTableName, vRecId);
+                    _row = null;
+                    vStartTime = new java.sql.Timestamp(System.currentTimeMillis());
+                    _sqlRowCount = gaussCompleteExamplesMapper.insertAuditLog(pTableName, pWhereClause, pOrderBy, vSql);
+                    vCursorResult = gaussCompleteExamplesMapper.selectProcProcessDynamicQuery_2(pTableName, pWhereClause, pOrderBy);
+                    vCursorIdx = 0;
+                    if (vCursorResult == null) vCursorResult = new java.util.ArrayList<>();
+                    while (true) {
+                        if (++_loopGuard1 > 1000) { break; }
+                        found = vCursorIdx < vCursorResult.size();
+                        if (found) {
+                            _row = vCursorResult.get(vCursorIdx);
+                            vCursorIdx++;
+                            vRecId = (_row.get("v_rec_id") != null ? (_row.get("v_rec_id") instanceof Number ? ((Number) _row.get("v_rec_id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(_row.get("v_rec_id")), 0)) : 0);
+                            vRecName = (_row.get("v_rec_name") != null ? String.valueOf(_row.get("v_rec_name")) : "");
+                            vRecValue = (_row.get("v_rec_value") != null ? (_row.get("v_rec_value") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("v_rec_value") : new java.math.BigDecimal(String.valueOf(_row.get("v_rec_value")))) : java.math.BigDecimal.ZERO);
+                            vRecStatus = (_row.get("v_rec_status") != null ? String.valueOf(_row.get("v_rec_status")) : "");
+                            vRecTime = (java.sql.Timestamp) _row.get("v_rec_time");
                         }
-                    } else if (java.util.Objects.equals(vRecStatus, "COMPLETED")) {
-                        _sqlRowCount = gaussCompleteExamplesMapper.insertArchiveTable(pTableName, pWhereClause, pOrderBy, vRecId, vRecName, vRecValue, vRecStatus);
-                        _sqlRowCount = gaussCompleteExamplesMapper.deleteProcProcessDynamicQuery(pTableName, vRecId);
-                    } else {
-                        _sqlRowCount = gaussCompleteExamplesMapper.insertExceptionLog(pTableName, pWhereClause, pOrderBy, vRecId, vRecStatus);
+                        if (!(vCursorIdx < vCursorResult.size())) { break; }
+                        vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
+                        try {
+                            if (java.util.Objects.equals(vRecStatus, "PENDING")) {
+                                _sqlRowCount = gaussCompleteExamplesMapper.updateProcProcessDynamicQuery(pTableName, vRecId);
+                            } else if (java.util.Objects.equals(vRecStatus, "PROCESSING")) {
+                                if (new java.sql.Timestamp(new java.sql.Timestamp(System.currentTimeMillis()).getTime() - java.time.Duration.ofHours((long)2).toMillis()).before(vRecTime)) {
+                                    _sqlRowCount = gaussCompleteExamplesMapper.updateProcProcessDynamicQuery_1(pTableName, vRecId);
+                                }
+                            } else if (java.util.Objects.equals(vRecStatus, "COMPLETED")) {
+                                _sqlRowCount = gaussCompleteExamplesMapper.insertArchiveTable(pTableName, pWhereClause, pOrderBy, vRecId, vRecName, vRecValue, vRecStatus);
+                                _sqlRowCount = gaussCompleteExamplesMapper.deleteProcProcessDynamicQuery(pTableName, vRecId);
+                            } else {
+                                _sqlRowCount = gaussCompleteExamplesMapper.insertExceptionLog(pTableName, pWhereClause, pOrderBy, vRecId, vRecStatus);
+                            }
+                            if (_sqlNumEq3(_dMod(_toDouble(vRowCount), _toDouble(vBatchSize)), 0)) {
+                                // __TXN_INPLACE__ COMMIT
+                                transactionManager.commit(_txSt1);
+                                _txSt1 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                            }
+                        } catch (Exception e) { // OTHERS
+                            // WHEN OTHERS
+                            _sqlRowCount = gaussCompleteExamplesMapper.insertErrorLog_1(pTableName, pWhereClause, pOrderBy, vRecId);
+                            continue;
+                        }
                     }
-                    if (_sqlNumEq3(_dMod(_toDouble(vRowCount), _toDouble(vBatchSize)), 0)) {
-                        // COMMIT — auto-committed by Spring @Transactional boundary
+                } catch (RuntimeException | Error _txEx1) {
+                    _txErr1 = true;
+                    transactionManager.rollback(_txSt1);
+                    throw _txEx1;
+                } finally {
+                    if (!_txErr1) {
+                        transactionManager.commit(_txSt1);
                     }
-                } catch (Exception e) { // OTHERS
-                    // WHEN OTHERS
-                    _sqlRowCount = gaussCompleteExamplesMapper.insertErrorLog_1(pTableName, pWhereClause, pOrderBy, vRecId);
-                    continue;
                 }
+                TransactionStatus _txSt2 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                boolean _txErr2 = false;
+                try {
+                    // cursor v_cursor closed
+                    _sqlRowCount = gaussCompleteExamplesMapper.insertPerformanceLog(pTableName, pWhereClause, pOrderBy, vRowCount, vStartTime);
+                } catch (RuntimeException | Error _txEx2) {
+                    _txErr2 = true;
+                    transactionManager.rollback(_txSt2);
+                    throw _txEx2;
+                } finally {
+                    if (!_txErr2) {
+                        transactionManager.commit(_txSt2);
+                    }
+                }
+            } catch (Exception e2) { // EXCEPTION handlers — src: gauss_complete_examples.sql:247
+                if ((vCursorResult != null)) {
+                    // [EMPTY-BRANCH:scaffold 脚手架/动态SQL标记占位（非语句丢失）；客户端物化游标 CLOSE 为 no-op]
+                    // Close
+                }
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
+                throw e2;
             }
-            // COMMIT — auto-committed by Spring @Transactional boundary
-            // cursor v_cursor closed
-            _sqlRowCount = gaussCompleteExamplesMapper.insertPerformanceLog(pTableName, pWhereClause, pOrderBy, vRowCount, vStartTime);
-        } catch (Exception e2) { // EXCEPTION handlers — src: gauss_complete_examples.sql:247
-            if ((vCursorResult != null)) {
-                // Close
+        } catch (RuntimeException | Error _txEx0) {
+            _txErr0 = true;
+            transactionManager.rollback(_txSt0);
+            throw _txEx0;
+        } finally {
+            if (!_txErr0) {
+                transactionManager.commit(_txSt0);
             }
-            // Rollback
-            throw new BusinessException(e2.getMessage());
         }
     }
 
@@ -319,52 +463,103 @@ public class GaussCompleteExamplesService {
     }
 
     // Source: pkg_dynamic_for_loop.proc_dynamic_for_processing (PROCEDURE) — gauss_complete_examples.sql:403-490
-    @Transactional
     public void procDynamicForProcessing(String pTableName, String pSelectColumns, String pWhereClause, String pOrderBy, String pProcessType) {
-        String vSql = null;
-        String vProcessSql = null;
-        Integer vRowCount = Integer.valueOf(0);
-        Integer vBatchCommit = Integer.valueOf(200);
-        Integer vPkId = 0;
-        String vStatus = null;
-        java.math.BigDecimal vAmount = java.math.BigDecimal.ZERO;
-        String vName = null;
-        String vFuncExpr0 = null;
+        String vSql;
+        String vProcessSql;
+        Integer vRowCount;
+        Integer vBatchCommit;
+        Integer vPkId;
+        String vStatus;
+        java.math.BigDecimal vAmount;
+        String vName;
+        String vFuncExpr0;
         int _sqlRowCount = 0;
-        java.sql.Timestamp vStartTime = null;
-        java.sql.Timestamp vCreateTime = null;
+        java.sql.Timestamp vStartTime;
+        java.sql.Timestamp vCreateTime;
+        TransactionStatus _txSt0 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        boolean _txErr0 = false;
         try {
-            vStartTime = new java.sql.Timestamp(System.currentTimeMillis());
-            _sqlRowCount = gaussCompleteExamplesMapper.insertAuditLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vSql);
-            List<Map<String, Object>> vRecList = gaussCompleteExamplesMapper.selectProcDynamicForProcessing_5(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, (pSelectColumns != null ? pSelectColumns : "*"));
-            for (Map<String, Object> vRec : vRecList) {
-                vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
-                vPkId = ((Number) ((vRec.get("id") != null ? (vRec.get("id") instanceof Number ? ((Number) vRec.get("id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(vRec.get("id")), 0)) : 0))).intValue();
-                vStatus = String.valueOf(vRec.get("status"));
-                vAmount = new java.math.BigDecimal(String.valueOf(vRec.get("amount") != null ? vRec.get("amount") : 0));
-                vName = String.valueOf(vRec.get("name"));
-                vCreateTime = (java.sql.Timestamp) vRec.get("create_time");
-                if (java.util.Objects.equals(pProcessType, "ARCHIVE")) {
-                    vProcessSql = "INSERT INTO " + pTableName + "_hist\n                        SELECT *, :1, :2 FROM " + pTableName + " WHERE id = :3";
-                    _sqlRowCount = gaussCompleteExamplesMapper.insertProcDynamicForProcessing(pTableName, vPkId);
-                    _sqlRowCount = gaussCompleteExamplesMapper.updateProcDynamicForProcessing_2(pTableName, vPkId);
-                } else if (java.util.Objects.equals(pProcessType, "UPDATE")) {
-                    _sqlRowCount = gaussCompleteExamplesMapper.updateProcDynamicForProcessing_3(pTableName, vPkId);
-                } else if (java.util.Objects.equals(pProcessType, "DELETE")) {
-                    _sqlRowCount = gaussCompleteExamplesMapper.updateProcDynamicForProcessing_4(pTableName, vPkId);
-                } else {
-                    _sqlRowCount = gaussCompleteExamplesMapper.insertScanLog(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vPkId, vStatus);
+            vSql = null;
+            vProcessSql = null;
+            vRowCount = Integer.valueOf(0);
+            vBatchCommit = Integer.valueOf(200);
+            vPkId = 0;
+            vStatus = null;
+            vAmount = java.math.BigDecimal.ZERO;
+            vName = null;
+            vFuncExpr0 = null;
+            _sqlRowCount = 0;
+            vStartTime = null;
+            vCreateTime = null;
+            try {
+                List<Map<String, Object>> vRecList;
+                TransactionStatus _txSt1 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                boolean _txErr1 = false;
+                try {
+                    vStartTime = new java.sql.Timestamp(System.currentTimeMillis());
+                    _sqlRowCount = gaussCompleteExamplesMapper.insertAuditLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vSql);
+                    vRecList = gaussCompleteExamplesMapper.selectProcDynamicForProcessing_5(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, (pSelectColumns != null ? pSelectColumns : "*"));
+                    if (vRecList == null) vRecList = new ArrayList<>();
+                    for (Map<String, Object> vRec : vRecList) {
+                        vRowCount = _toInteger(_dAdd(_toDouble(vRowCount), _toDouble(1)));
+                        vPkId = ((Number) ((vRec.get("id") != null ? (vRec.get("id") instanceof Number ? ((Number) vRec.get("id")).intValue() : java.util.Objects.requireNonNullElse(_toInteger(vRec.get("id")), 0)) : 0))).intValue();
+                        vStatus = (vRec.get("status") == null ? null : String.valueOf(vRec.get("status")));
+                        vAmount = new java.math.BigDecimal(String.valueOf(vRec.get("amount") != null ? vRec.get("amount") : 0));
+                        vName = (vRec.get("name") == null ? null : String.valueOf(vRec.get("name")));
+                        vCreateTime = (java.sql.Timestamp) vRec.get("create_time");
+                        if (java.util.Objects.equals(pProcessType, "ARCHIVE")) {
+                            vProcessSql = "INSERT INTO " + pTableName + "_hist\n                        SELECT *, :1, :2 FROM " + pTableName + " WHERE id = :3";
+                            _sqlRowCount = gaussCompleteExamplesMapper.insertProcDynamicForProcessing(pTableName, vPkId);
+                            _sqlRowCount = gaussCompleteExamplesMapper.updateProcDynamicForProcessing_2(pTableName, vPkId);
+                        } else if (java.util.Objects.equals(pProcessType, "UPDATE")) {
+                            _sqlRowCount = gaussCompleteExamplesMapper.updateProcDynamicForProcessing_3(pTableName, vPkId);
+                        } else if (java.util.Objects.equals(pProcessType, "DELETE")) {
+                            _sqlRowCount = gaussCompleteExamplesMapper.updateProcDynamicForProcessing_4(pTableName, vPkId);
+                        } else {
+                            _sqlRowCount = gaussCompleteExamplesMapper.insertScanLog(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vPkId, vStatus);
+                        }
+                        if (_sqlNumEq3(_dMod(_toDouble(vRowCount), _toDouble(vBatchCommit)), 0)) {
+                            // __TXN_INPLACE__ COMMIT
+                            transactionManager.commit(_txSt1);
+                            _txSt1 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                        }
+                    }
+                } catch (RuntimeException | Error _txEx1) {
+                    _txErr1 = true;
+                    transactionManager.rollback(_txSt1);
+                    throw _txEx1;
+                } finally {
+                    if (!_txErr1) {
+                        transactionManager.commit(_txSt1);
+                    }
                 }
-                if (_sqlNumEq3(_dMod(_toDouble(vRowCount), _toDouble(vBatchCommit)), 0)) {
-                    // COMMIT — auto-committed by Spring @Transactional boundary
+                TransactionStatus _txSt2 = transactionManager.getTransaction(new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+                boolean _txErr2 = false;
+                try {
+                    _sqlRowCount = gaussCompleteExamplesMapper.insertPerformanceLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vRowCount, vStartTime);
+                } catch (RuntimeException | Error _txEx2) {
+                    _txErr2 = true;
+                    transactionManager.rollback(_txSt2);
+                    throw _txEx2;
+                } finally {
+                    if (!_txErr2) {
+                        transactionManager.commit(_txSt2);
+                    }
                 }
+            } catch (Exception e) { // EXCEPTION handlers — src: gauss_complete_examples.sql:403
+                transactionManager.rollback(_txSt0);
+                _txErr0 = true;
+                // SqlStatement
+                throw e;
             }
-            // COMMIT — auto-committed by Spring @Transactional boundary
-            _sqlRowCount = gaussCompleteExamplesMapper.insertPerformanceLog_1(pTableName, pSelectColumns, pWhereClause, pOrderBy, pProcessType, vRowCount, vStartTime);
-        } catch (Exception e) { // EXCEPTION handlers — src: gauss_complete_examples.sql:403
-            // Rollback
-            // SqlStatement
-            throw new BusinessException(e.getMessage());
+        } catch (RuntimeException | Error _txEx0) {
+            _txErr0 = true;
+            transactionManager.rollback(_txSt0);
+            throw _txEx0;
+        } finally {
+            if (!_txErr0) {
+                transactionManager.commit(_txSt0);
+            }
         }
     }
 
@@ -520,8 +715,8 @@ public class GaussCompleteExamplesService {
         java.util.Map<String, Object> _row = null;
         while (true) {
             if (++_loopGuard1 > 1000) { break; }
-            // CALL map_object.ad_item(...)
-            // CALL map_object.ad_item(...)
+            _unresolvedProcCall("map_object.ad_item");
+            _unresolvedProcCall("map_object.ad_item");
             vLevel = /* TODO: funcGetFrameDate() */ null;
             vLevel = /* TODO: funcGetFrameDate() */ null + "-sss";
             found = pCursorIdx < (pCursorResult != null ? pCursorResult.size() : 0);
@@ -550,9 +745,9 @@ public class GaussCompleteExamplesService {
         List<Map<String, Object>> vCursor1 = new java.util.ArrayList<>();
         List<Map<String, Object>> vCursor2 = new java.util.ArrayList<>();
         String vResult = null;
-        // CALL proc_get_raw_cursor(...)
-        // CALL proc_enhance_cursor(...)
-        // CALL proc_consume_cursor(...)
-        // CALL DBE_OUTPUT.PRINT_LINE(...)
+        _unresolvedProcCall("proc_get_raw_cursor");
+        _unresolvedProcCall("proc_enhance_cursor");
+        _unresolvedProcCall("proc_consume_cursor");
+        _unresolvedProcCall("DBE_OUTPUT.PRINT_LINE");
     }
 }

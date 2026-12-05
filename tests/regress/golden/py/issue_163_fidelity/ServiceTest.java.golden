@@ -1,0 +1,122 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue163FidelityMapper;
+import com.example.demo.service.Issue163FidelityService;
+import java.math.BigDecimal;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue163FidelityServiceTest {
+
+    @Mock
+    private Issue163FidelityMapper issue163FidelityMapper;
+
+    @InjectMocks
+    private Issue163FidelityService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDateDiff_success() {
+        java.sql.Date pStart = java.sql.Date.valueOf("2024-01-01");
+        java.sql.Date pEnd = java.sql.Date.valueOf("2024-01-01");
+        AtomicReference<BigDecimal> pDays = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcDateDiff(pStart, pEnd, pDays);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDecOut_success() {
+        AtomicReference<BigDecimal> pAmt = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcDecOut(pAmt);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcRollbackHandler_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcRollbackHandler();
+        verify(issue163FidelityMapper, atLeast(0)).updateAcctBal();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSubstrb_success() {
+        String pS = "test_pS";
+        AtomicReference<BigDecimal> pPos = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcSubstrb(pS, pPos);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcNamedRaise_throwsBusinessException() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(false, "auto-generated error test requires domain-specific test data");
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        assertThrows(BusinessException.class, () -> {
+            service.prcNamedRaise();
+        });
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcNamedRaise_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcNamedRaise();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSubstrb2_success() {
+        String pS = "test_pS";
+        AtomicReference<String> pOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcSubstrb2(pS, pOut);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcDstDiff_success() {
+        AtomicReference<BigDecimal> pOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcDstDiff(pOut);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSelectIntoOut_success() {
+        AtomicReference<BigDecimal> pOut = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue163FidelityMapper.updateAcctBal()).thenReturn(1);
+        when(issue163FidelityMapper.selectAcctBal()).thenReturn(null);
+        service.prcSelectIntoOut(pOut);
+    }
+}

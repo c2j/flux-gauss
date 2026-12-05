@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue161SelectIntoMapper">
+
+    <!-- Source: issue_161_select_into.sql:17-17 — pkg_issue161.fnc_get_instseq.selectSysDummy -->
+    <select id="selectSysDummy" resultType="string">
+        select to_char(now(), 'yyyyMMdd') || lpad(substr(nextval('seq_nominal_cycle'), 0, 8), '8', '0')
+        from sys_dummy
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_161_select_into.sql:27-27 — pkg_issue161.fnc_get_seq2.selectSysDummyCount -->
+    <select id="selectSysDummyCount" parameterType="string" resultType="java.math.BigDecimal">
+        select COUNT(*)
+        from sys_dummy
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_161_select_into.sql:28-28 — pkg_issue161.fnc_get_seq2.selectSysDummy_1 -->
+    <select id="selectSysDummy_1" parameterType="string" resultType="string">
+        select 'SEQ-' || #{pDFmt, jdbcType=VARCHAR, javaType=String}
+        from sys_dummy
+                LIMIT 1
+    </select>
+
+</mapper>

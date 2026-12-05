@@ -3,9 +3,9 @@
   "fixture": "issue_144_tox_unbox_consumer.sql",
   "package_name": "issue_144_tox_unbox_consumer",
   "files": {
-    "Service.java": "c5b719a938bb940f",
+    "Service.java": "7cc6943f7df32585",
     "Mapper.java": "2b50ae9987e70a58",
     "Mapper.xml": "eaf8358d79288956",
-    "ServiceTest.java": "c7711c2e2fbc82d2"
+    "ServiceTest.java": "d216b438f1c9b585"
   }
 }

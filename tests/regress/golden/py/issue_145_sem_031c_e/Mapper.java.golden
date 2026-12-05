@@ -1,0 +1,10 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue145Sem031cEMapper {
+
+        // issue_145_sem_031c_e.sql:17 — pkg_sem031c_e.prc_sem031c_e_root
+int insertSem031cELog(@Param("pIDate") String pIDate);
+}

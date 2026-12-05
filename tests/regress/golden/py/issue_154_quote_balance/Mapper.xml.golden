@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue154QuoteBalanceMapper">
+
+    <!-- Source: issue_154_quote_balance.sql:21-21 — pkg_quote_balance.prc_stub_frag.selectPrcStubFrag -->
+    <select id="selectPrcStubFrag" resultType="java.util.LinkedHashMap">
+        select f('op','dt'
+        <if test="true">,NULL /* fidelityStub */</if>
+        <if test="true">) from sys_dummy</if>
+    </select>
+
+    <!-- Source: issue_154_quote_balance.sql:30-30 — pkg_quote_balance.prc_func_frag.selectPrcFuncFrag_1 -->
+    <select id="selectPrcFuncFrag_1" resultType="java.util.LinkedHashMap">
+        select * from t_jsmx where 1=1 #{str, jdbcType=VARCHAR, javaType=String} || 't.MMBZ = '' || nvl() || '' and ' and rownum &lt; 10
+        <if test="true">t.MMBZ = nvl(#{pX, jdbcType=VARCHAR, javaType=String}, '0') and</if>
+    </select>
+
+</mapper>

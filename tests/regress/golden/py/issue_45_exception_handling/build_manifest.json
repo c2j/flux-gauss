@@ -3,9 +3,9 @@
   "fixture": "issue_45_exception_handling.sql",
   "package_name": "issue_45_exception_handling",
   "files": {
-    "Service.java": "78ebef2147101697",
+    "Service.java": "e95b6ad5932d6bbe",
     "Mapper.java": "bc3672355cb04647",
     "Mapper.xml": "c7695b8127f056b1",
-    "ServiceTest.java": "e83b0a5fa60b42e4"
+    "ServiceTest.java": "53690c891ac0dce6"
   }
 }

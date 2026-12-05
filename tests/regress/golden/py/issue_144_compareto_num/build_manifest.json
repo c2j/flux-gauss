@@ -3,7 +3,7 @@
   "fixture": "issue_144_compareto_num.sql",
   "package_name": "issue_144_compareto_num",
   "files": {
-    "Service.java": "a9bc0bddd182568d",
+    "Service.java": "ce64f7260e53262e",
     "Mapper.java": "8ca311d3baaf9084",
     "Mapper.xml": "e01dbfbabf42dc61",
     "ServiceTest.java": "c37dc1eec10d379f"

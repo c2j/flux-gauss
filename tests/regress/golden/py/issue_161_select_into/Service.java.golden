@@ -1,0 +1,66 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue161SelectIntoMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue161SelectIntoService {
+    private static final Logger log = LoggerFactory.getLogger(Issue161SelectIntoService.class);
+
+    private final Issue161SelectIntoMapper issue161SelectIntoMapper;
+
+    public Issue161SelectIntoService(Issue161SelectIntoMapper issue161SelectIntoMapper) {
+        this.issue161SelectIntoMapper = issue161SelectIntoMapper;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
+    // Source: pkg_issue161.fnc_get_instseq (FUNCTION) — issue_161_select_into.sql:14-21
+    public java.math.BigDecimal fncGetInstseq() {
+        java.math.BigDecimal vDataSeq = java.math.BigDecimal.ZERO;
+        vDataSeq = _toBigDecimal(issue161SelectIntoMapper.selectSysDummy());
+        if (vDataSeq == null) vDataSeq = java.math.BigDecimal.ZERO;
+        return vDataSeq;
+    }
+
+    // Source: pkg_issue161.fnc_get_seq2 (FUNCTION) — issue_161_select_into.sql:23-31
+    public java.math.BigDecimal fncGetSeq2(String pDFmt) {
+        java.math.BigDecimal vCnt = java.math.BigDecimal.ZERO;
+        String vTxt = null;
+        vCnt = _toBigDecimal(issue161SelectIntoMapper.selectSysDummyCount(pDFmt));
+        if (vCnt == null) vCnt = java.math.BigDecimal.ZERO;
+        vTxt = _strOrNull(issue161SelectIntoMapper.selectSysDummy_1(pDFmt));
+        vCnt = _bdAdd(vCnt, java.math.BigDecimal.valueOf(1));
+        return vCnt;
+    }
+}

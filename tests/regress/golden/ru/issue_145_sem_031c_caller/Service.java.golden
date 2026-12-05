@@ -1,0 +1,33 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Sem031cCallerMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_145_sem_031c_caller.sql
+public class Sem031cCallerService {
+    private static final Logger log = LoggerFactory.getLogger(Sem031cCallerService.class);
+
+    private final Sem031cCallerMapper sem031cCallerMapper;
+
+    public Sem031cCallerService(Sem031cCallerMapper sem031cCallerMapper) {
+        this.sem031cCallerMapper = sem031cCallerMapper;
+    }
+
+    // Source: pkg_sem031c_caller.prc_sem031c_cjqs (PROCEDURE) — {FIXTURES_ROOT}/issue_145_sem_031c_caller.sql:15-19
+    public void prcSem031cCjqs(String pIDate, AtomicReference<String> pOSucceed) {
+        boolean found = false;
+        // CALL prcSem031cCjqsAll(pIDate, pOSucceed) — procedure not found in current package
+    }
+
+    // Source: pkg_sem031c_caller.prc_sem031c_missing (PROCEDURE) — {FIXTURES_ROOT}/issue_145_sem_031c_caller.sql:21-25
+    public void prcSem031cMissing(String pIDate, AtomicReference<String> pOSucceed) {
+        boolean found = false;
+        // CALL prcSem031cNotInClosure(pIDate, pOSucceed) — procedure not found in current package
+    }
+}

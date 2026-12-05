@@ -1,0 +1,88 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue165SqlFragmentVarsMapper;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue165SqlFragmentVarsService {
+    private static final Logger log = LoggerFactory.getLogger(Issue165SqlFragmentVarsService.class);
+
+    private final Issue165SqlFragmentVarsMapper issue165SqlFragmentVarsMapper;
+
+    public Issue165SqlFragmentVarsService(Issue165SqlFragmentVarsMapper issue165SqlFragmentVarsMapper) {
+        this.issue165SqlFragmentVarsMapper = issue165SqlFragmentVarsMapper;
+    }
+    // Source: pkg_issue165frag.branch_val (PROCEDURE) — issue_165_sql_fragment_vars.sql:21-31
+    @Transactional
+    public void branchVal(String pFlag) {
+        String vSql = null;
+        String vVal = null;
+        int _sqlRowCount = 0;
+        _sqlRowCount = issue165SqlFragmentVarsMapper.deleteBranchVal();
+    }
+
+    // Source: pkg_issue165frag.top_val (PROCEDURE) — issue_165_sql_fragment_vars.sql:33-41
+    @Transactional
+    public void topVal(String pFlag) {
+        String vSql = null;
+        String vVal = null;
+        int _sqlRowCount = 0;
+        vVal = "X";
+        _sqlRowCount = issue165SqlFragmentVarsMapper.deleteTopVal_1();
+    }
+
+    // Source: pkg_issue165frag.frag_lit (PROCEDURE) — issue_165_sql_fragment_vars.sql:43-51
+    @Transactional
+    public void fragLit(String pFlag) {
+        String vSql = null;
+        String vFrag = null;
+        int _sqlRowCount = 0;
+        vFrag = " AND usage = 'T'";
+        _sqlRowCount = issue165SqlFragmentVarsMapper.deleteFragLit_2();
+    }
+
+    // Source: pkg_issue165frag.mixed_bind (PROCEDURE) — issue_165_sql_fragment_vars.sql:53-58
+    @Transactional
+    public void mixedBind(String pA, String pB) {
+        String vSql = null;
+        int _sqlRowCount = 0;
+        vSql = "UPDATE issue165_t SET a = :1, b = :b WHERE id = :2";
+        _sqlRowCount = issue165SqlFragmentVarsMapper.updateMixedBind(pA, pB);
+    }
+
+    // Source: pkg_issue165frag.builtin_bind (PROCEDURE) — issue_165_sql_fragment_vars.sql:60-65
+    @Transactional
+    public void builtinBind(java.math.BigDecimal pId) {
+        String vSql = null;
+        int _sqlRowCount = 0;
+        vSql = "UPDATE issue165_t SET ts = SYSTIMESTAMP WHERE id = :p_id";
+        _sqlRowCount = issue165SqlFragmentVarsMapper.updateBuiltinBind_1(pId);
+    }
+
+    // Source: pkg_issue165frag.ddl_literal (PROCEDURE) — issue_165_sql_fragment_vars.sql:67-73
+    @Transactional
+    public void ddlLiteral(String pName) {
+        String vSql = null;
+        int _sqlRowCount = 0;
+        vSql = "CREATE TABLE issue165_fake (id NUMBER)";
+        _sqlRowCount = issue165SqlFragmentVarsMapper.updateDdlLiteral_2(pName);
+    }
+
+    // Source: pkg_issue165frag.cursor_param (PROCEDURE) — issue_165_sql_fragment_vars.sql:77-85
+    public void cursorParam(String pFlag) {
+        String vCode = "C1";
+        int cCurIdx = 0;
+        List<Map<String, Object>> cCurResult = null;
+        cCurResult = issue165SqlFragmentVarsMapper.selectCursorParam(pFlag, vCode);
+        cCurIdx = 0;
+        if (cCurResult == null) cCurResult = new java.util.ArrayList<>();
+        // cursor c_cur closed
+    }
+}

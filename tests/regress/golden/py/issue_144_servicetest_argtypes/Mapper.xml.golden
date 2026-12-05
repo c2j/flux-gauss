@@ -5,7 +5,7 @@
 
     <!-- Source: issue_144_servicetest_argtypes.sql:38-38 — issue_144_servicetest_argtypes.prc_argtypes_defaults.insertTIssue144Argtypes -->
     <insert id="insertTIssue144Argtypes">
-        insert into t_issue144_argtypes (col_a, col_b) values (#{vCnt, jdbcType=BIGINT, javaType=Long}, #{pRate, jdbcType=NUMERIC, javaType=Long})
+        insert into t_issue144_argtypes (col_a, col_b) values (#{vCnt, jdbcType=NUMERIC, javaType=java.math.BigDecimal}, #{pRate, jdbcType=NUMERIC, javaType=java.math.BigDecimal})
     </insert>
 
 </mapper>

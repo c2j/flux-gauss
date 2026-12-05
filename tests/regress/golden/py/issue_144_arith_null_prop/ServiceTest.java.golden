@@ -3,6 +3,7 @@ package com.example.demo.service;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144ArithNullPropMapper;
 import com.example.demo.service.Issue144ArithNullPropService;
+import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -35,7 +36,7 @@ class Issue144ArithNullPropServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncAddNum_success() {
-        Long pX = 100L;
+        java.math.BigDecimal pX = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncAddNum(pX);
         assertNotNull(result);
@@ -44,8 +45,8 @@ class Issue144ArithNullPropServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncChain_success() {
-        Long pA = 100L;
-        Long pB = 100L;
+        java.math.BigDecimal pA = new java.math.BigDecimal("99.99");
+        java.math.BigDecimal pB = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncChain(pA, pB);
         assertNotNull(result);
@@ -63,7 +64,7 @@ class Issue144ArithNullPropServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncAbs_success() {
-        Long pX = 100L;
+        java.math.BigDecimal pX = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncAbs(pX);
         assertNotNull(result);
@@ -72,8 +73,8 @@ class Issue144ArithNullPropServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_fncMod_success() {
-        Long pA = 100L;
-        Long pB = 100L;
+        java.math.BigDecimal pA = new java.math.BigDecimal("99.99");
+        java.math.BigDecimal pB = new java.math.BigDecimal("99.99");
         var _rowTmpl = new java.util.HashMap<String,Object>();
         var result = service.fncMod(pA, pB);
         assertNotNull(result);

@@ -3,6 +3,7 @@
 # cd dest_py/ && mvn compile && mvn test && mvn verify -Pintegration
 output_dir: ./dest_tu
 base_package: cedtu
+unresolved_callee_policy: throw-at-runtime
 
 integration_test:
   enabled: true

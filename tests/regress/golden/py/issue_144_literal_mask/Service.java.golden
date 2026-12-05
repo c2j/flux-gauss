@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue144LiteralMaskMapper;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,14 +20,23 @@ public class Issue144LiteralMaskService {
     public Issue144LiteralMaskService(Issue144LiteralMaskMapper issue144LiteralMaskMapper) {
         this.issue144LiteralMaskMapper = issue144LiteralMaskMapper;
     }
+
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
     // Source: pkg_issue144lit.prc_decode_lit (PROCEDURE) — issue_144_literal_mask.sql:13-32
     public void prcDecodeLit(String pIOperationNo, String pIUsage, String pIDataGroup) {
         String vTableName = null;
         List<Map<String, Object>> sList = issue144LiteralMaskMapper.selectPrcDecodeLit(pIOperationNo, pIUsage, pIDataGroup);
+        if (sList == null) sList = new ArrayList<>();
         for (Map<String, Object> s : sList) {
-            vTableName = String.valueOf(s.get("table_name"));
+            vTableName = (s.get("table_name") == null ? null : String.valueOf(s.get("table_name")));
             if (vTableName != null) {
-                // CALL pkg_issue144lit_helper.gen_xml(...)
+                _unresolvedProcCall("pkg_issue144lit_helper.gen_xml");
             }
         }
     }

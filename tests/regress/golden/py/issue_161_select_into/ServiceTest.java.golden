@@ -1,0 +1,48 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue161SelectIntoMapper;
+import com.example.demo.service.Issue161SelectIntoService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue161SelectIntoServiceTest {
+
+    @Mock
+    private Issue161SelectIntoMapper issue161SelectIntoMapper;
+
+    @InjectMocks
+    private Issue161SelectIntoService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncGetInstseq_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue161SelectIntoMapper.selectSysDummy()).thenReturn("1");
+        when(issue161SelectIntoMapper.selectSysDummyCount(any())).thenReturn(java.math.BigDecimal.TEN);
+        when(issue161SelectIntoMapper.selectSysDummy_1(any())).thenReturn("1");
+        var result = service.fncGetInstseq();
+        assertNotNull(result);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncGetSeq2_success() {
+        String pDFmt = "test_pDFmt";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue161SelectIntoMapper.selectSysDummy()).thenReturn("1");
+        when(issue161SelectIntoMapper.selectSysDummyCount(any())).thenReturn(java.math.BigDecimal.TEN);
+        when(issue161SelectIntoMapper.selectSysDummy_1(any())).thenReturn("1");
+        var result = service.fncGetSeq2(pDFmt);
+        assertNotNull(result);
+    }
+}

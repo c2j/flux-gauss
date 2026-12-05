@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.DynamicXmlMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -17,19 +18,31 @@ public class DynamicXmlService {
         this.dynamicXmlMapper = dynamicXmlMapper;
     }
 
+    private static final java.util.Set<String> _unresolvedProcCallSeen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static void _unresolvedProcCall(String callee) {
+        // 闭包外/缺失的存储过程调用 — 保守 no-op + WARN（issue145-sem-031c）
+        if (_unresolvedProcCallSeen.add(callee)) {
+            log.warn("UNRESOLVED-CALL procedure treated as no-op: {}", callee);
+        }
+    }
+
     private static Integer _toInteger(Object v) {
         if (v == null) return null;
         if (v instanceof Number) return ((Number) v).intValue();
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
     // Source: pkg_dynamic_xml.proc_conditional_query (PROCEDURE) — pkg_dynamic_xml.sql:47-78
     public void procConditionalQuery(String pTableName, String pWhereClause, String pOrderBy, Integer pLimit) {
         String vSql = null;
         Integer vCount = 0;
-        // CALL DBE_OUTPUT.PRINT_LINE(...)
+        _unresolvedProcCall("DBE_OUTPUT.PRINT_LINE");
         dynamicXmlMapper.selectProcConditionalQuery(pWhereClause, pOrderBy, pLimit);
         vCount = _toInteger(dynamicXmlMapper.selectAuditLogCount(pTableName, pWhereClause, pOrderBy, pLimit));
         if (vCount == null) vCount = 0;
@@ -37,7 +50,7 @@ public class DynamicXmlService {
 
     // Source: pkg_dynamic_xml.proc_conditional_update (PROCEDURE) — pkg_dynamic_xml.sql:83-120
     @Transactional
-    public void procConditionalUpdate(String pTableName, Integer pId, String pStatus, Long pAmount, String pRemark) {
+    public void procConditionalUpdate(String pTableName, Integer pId, String pStatus, java.math.BigDecimal pAmount, String pRemark) {
         String vSql = null;
         String vSetClause = "";
         int _sqlRowCount = 0;
@@ -60,7 +73,7 @@ public class DynamicXmlService {
             _sqlRowCount = dynamicXmlMapper.deleteProcMixedLogic(pTableName);
             _sqlRowCount = dynamicXmlMapper.insertAuditLog_1(pTableName, pMode, vSql);
         } else {
-            // CALL DBE_OUTPUT.PRINT_LINE(...)
+            _unresolvedProcCall("DBE_OUTPUT.PRINT_LINE");
         }
     }
 }

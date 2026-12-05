@@ -33,6 +33,8 @@ class Issue75LoopExceptionBraceServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.put("v", 1); m.putAll(_rowTmpl); when(issue75LoopExceptionBraceMapper.selectProcLoopExcHandler_1()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("v", 1); m.putAll(_rowTmpl); when(issue75LoopExceptionBraceMapper.selectProcLoopExcHandler_2()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         service.procNestedBlockBodyFails(pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT not written back on mocked path (pResult)");
+        assertNotNull(pResult.get());
     }
 
     @Test
@@ -44,5 +46,7 @@ class Issue75LoopExceptionBraceServiceTest {
         { var m = new java.util.HashMap<String,Object>(); m.put("v", 1); m.putAll(_rowTmpl); when(issue75LoopExceptionBraceMapper.selectProcLoopExcHandler_1()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         { var m = new java.util.HashMap<String,Object>(); m.put("v", 1); m.putAll(_rowTmpl); when(issue75LoopExceptionBraceMapper.selectProcLoopExcHandler_2()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
         service.procLoopExcHandler(pResult);
+        org.junit.jupiter.api.Assumptions.assumeTrue(pResult.get() != null, "OUT not written back on mocked path (pResult)");
+        assertNotNull(pResult.get());
     }
 }

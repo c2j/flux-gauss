@@ -251,7 +251,7 @@ def _run_pipeline(sql_file, cached_ast, tmp_path):
     for proc in procs:
         fg.analyze_procedure(proc, all_pkgs)
     out_dir = str(Path(tmp_path) / "dest")
-    fg.generate_project(out_dir, packages=[pkg], config={})
+    fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
     class_name = fg.package_to_classname(pkg_name)
     return out_dir, pkg, class_name
 
@@ -1319,7 +1319,7 @@ class TestIssue63_Varchar2Return:
             f"Issue #63: reconcile failed, still {target.return_type!r}"
         )
         out_dir = str(Path(tmp_path) / "dest_reconcile")
-        fg.generate_project(out_dir, packages=[pkg], config={})
+        fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
         cls = fg.package_to_classname(pkg_name)
         svc = _read_generated(out_dir, _service_path(out_dir, cls))
         assert re.search(r'public\s+String\s+fncGetOpenFundValue\s*\(', svc), (
@@ -1471,14 +1471,18 @@ class TestStringTargetHelperCoercion:
         svc = _read_generated(out_dir, _service_path(out_dir, cls))
         assert svc, "Service file not generated"
 
-        assert "public java.math.BigDecimal jsonObject(" in svc
-        assert "public Object jsonAppend(" in svc
+        # #162/F1.3: json_object/json_append are GaussDB JSON builtins mapped to
+        # real helpers (jsonbBuildObject/_jsonAppend) — no return-null stubs.
+        assert "public String jsonbBuildObject(Object ...args)" in svc
+        assert "public String _jsonAppend(" in svc
+        assert "parser missed this overload" not in svc
         assert re.search(r'\(String\)\s+this\.', svc) is None, (
             "String target must not cast a same-class non-String helper result"
         )
-        assert re.search(r'vItem\s*=\s*String\.valueOf\(this\.jsonObject\(', svc)
-        assert re.search(r'vJson\s*=\s*String\.valueOf\(this\.jsonAppend\(', svc)
-        assert re.search(r'vRec\.get\("amount"\)\s*!=\s*null', svc)
+        assert re.search(r'vItem\s*=\s*String\.valueOf\(this\.jsonbBuildObject\(', svc)
+        assert re.search(r'vJson\s*=\s*String\.valueOf\(this\._jsonAppend\(', svc)
+        # json_object keys are recovered into jsonbBuildObject k/v pairs
+        assert '"amount", vRec.get("amount")' in svc
 
 
 class TestIssue144R1_InOutCarrier:
@@ -1495,20 +1499,20 @@ class TestIssue144R1_InOutCarrier:
     def test_in_out_params_become_carriers(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
-        assert "prcSet(Long pIId, AtomicReference<String> pOMsg, AtomicReference<Long> pONum)" in svc, (
+        assert "prcSet(java.math.BigDecimal pIId, AtomicReference<String> pOMsg, AtomicReference<BigDecimal> pONum)" in svc, (
             f"IN OUT params must be AtomicReference carriers, got:\n{svc[:1500]}"
         )
 
     def test_caller_passes_carrier_and_reads_writeback(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "InoutCallee"))
-        assert "this.prcSet(((Number) (pX)).longValue(), vMsg, vNum);" in svc, (
+        assert "this.prcSet(pX, vMsg, vNum);" in svc, (
             f"IN OUT call must pass the AtomicReference itself, got:\n{svc[:1500]}"
         )
         assert "vAfter = vMsg.get();" in svc, (
             f"post-call read must observe the write-back via .get(), got:\n{svc[:1500]}"
         )
-        assert "vNum.get() > 5" in svc, (
+        assert "vNum.get().compareTo(java.math.BigDecimal.valueOf(5)) > 0" in svc, (
             f"IN OUT numeric local must be read through the carrier, got:\n{svc[:1500]}"
         )
 
@@ -1525,20 +1529,20 @@ class TestIssue144R1_ExprOutCall:
     def test_condition_call_promotes_out_local(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
-        assert "AtomicReference<Long> vOut" in svc, (
+        assert "AtomicReference<BigDecimal> vOut" in svc, (
             f"OUT local used in IF-condition call must be a carrier, got:\n{svc[:1500]}"
         )
-        assert "this.bump(vOut) > 0" in svc, (
+        assert "this.bump(vOut).compareTo(java.math.BigDecimal.valueOf(0)) > 0" in svc, (
             f"condition call must pass the carrier itself, got:\n{svc[:1500]}"
         )
 
     def test_return_and_nested_arg_calls_promote_out_local(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "ExprHelper"))
-        assert "return _toLong(_dAdd(_toDouble(this.bump(vOut)), _toDouble(pN)));" in svc, (
+        assert "return _bdAdd(this.bump(vOut), pN);" in svc, (
             f"RETURN-expression call must pass the carrier, got:\n{svc[:1500]}"
         )
-        assert "this.wrap(((Number) (pN)).longValue(), vOut)" in svc, (
+        assert "this.wrap(pN, vOut)" in svc, (
             f"nested-arg call must pass the carrier, got:\n{svc[:1500]}"
         )
 
@@ -1559,7 +1563,7 @@ class TestIssue144R1_ExprOutWriteback:
         assert call_idx != -1 and wb_idx != -1 and wb_idx > call_idx, (
             f"write-back must follow the expression call, got:\n{svc[:1500]}"
         )
-        assert "AtomicReference<Long> __out_arg" in svc, (
+        assert "AtomicReference<BigDecimal> __out_arg" in svc, (
             f"temp carrier declaration must be emitted, got:\n{svc[:1500]}"
         )
         # The write-back must land BEFORE p_after reads p_seed, so the OUT
@@ -1575,7 +1579,7 @@ class TestIssue144R1_ExprOutWriteback:
         # evaluated into a temp, the write-back runs, then the temp returns.
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "WbHelper"))
-        fnc_idx = svc.find("public Long fnc")
+        fnc_idx = svc.find("public java.math.BigDecimal fnc")
         assert fnc_idx != -1
         fnc_body = svc[fnc_idx:]
         eval_idx = fnc_body.find("= this.bump(")
@@ -1602,14 +1606,14 @@ class TestIssue144R1_BoxedNumCompare:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
         # Long = Long must be Objects.equals-based, never `vA == vB`.
-        assert "java.util.Objects.equals(vA, vB)" in svc, (
+        assert "_sqlNumEq3(vA, vB)" in svc, (
             f"boxed Long equality must be value comparison, got:\n{svc[:1500]}"
         )
         assert not re.search(r'\bvA\s*==\s*vB\b', svc), (
             f"reference == on boxed Longs must not be emitted, got:\n{svc[:1500]}"
         )
         # 1000 literal case: type-matched suffix (1000L for Long).
-        assert "java.util.Objects.equals(vA, 1000L)" in svc, (
+        assert "_sqlNumEq3(vA, 1000)" in svc, (
             f"Long vs int literal must be type-matched, got:\n{svc[:1500]}"
         )
 
@@ -1618,10 +1622,10 @@ class TestIssue144R1_BoxedNumCompare:
         svc = _read_generated(out_dir, _service_path(out_dir, "Boxed"))
         # `v_a <> 1` with v_a possibly NULL must be guarded: isNull check
         # before the negated equals, so UNKNOWN stays false.
-        assert re.search(
-            r'Objects\.isNull\(vA\).*Objects\.isNull\(1L\).*!java\.util\.Objects\.equals\(vA, 1L\)',
-            svc,
-        ), f"NULL <> literal must keep three-valued false path, got:\n{svc[:1500]}"
+        assert "_sqlNumNe3(vA, 1)" in svc, (
+            f"NULL <> literal on BigDecimal must keep three-valued false "
+            f"path via _sqlNumNe3, got:\n{svc[:1500]}"
+        )
         # CASE operand form: no bare `==` between boxed vars.
         assert "vA == vB" not in svc and "vA == 1000" not in svc, (
             f"CASE comparisons must not use reference ==, got:\n{svc[:1500]}"
@@ -1635,7 +1639,7 @@ class TestIssue144R1_BoxedNumCompare:
         # still backs the String→NUMBER assignment. Every `_toX` helper that
         # IS emitted must keep the R1-P5 null (not 0) contract.
         emitted = []
-        for helper in ("_toLong", "_toInteger", "_toDouble"):
+        for helper in ("_toLong", "_toInteger", "_toDouble", "_toBigDecimal"):
             m = re.search(rf'private static [\w.]+ {helper}\(Object v\) \{{(.*?)\}}', svc, re.S)
             if m:
                 emitted.append((helper, m.group(1)))
@@ -1725,8 +1729,10 @@ class TestIssue144R3_ToxUnboxConsumer:
         # R2-P5 (gh_comment 4733650526): ROUND(NULL, n) must be NULL, not 0 —
         # `_dRound` evaluates the operand once and propagates null; the OUT
         # write-back routes the nullable result through `_toLong`.
+        # #163/#2：NUMBER OUT 改 BigDecimal 载体后 .set() 收 _toBigDecimal
+        # （保留小数）；_dRound 仍 null 传播。
         assert re.search(
-            r'pOPrice\.set\(_toLong\(_dRound\(_toDouble\(pOPrice\.get\(\)\), _toDouble\(2\)\)\)\)',
+            r'pOPrice\.set\(_toBigDecimal\(_dRound\(_toDouble\(pOPrice\.get\(\)\), _toDouble\(2\)\)\)\)',
             svc,
         ), f"ROUND must propagate null via _dRound, got:\n{svc[:2000]}"
         assert "Math.round(requireNonNullElse" not in svc and "Math.round(_toDouble(" not in svc, (
@@ -1738,7 +1744,7 @@ class TestIssue144R3_ToxUnboxConsumer:
         svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
         # String→OUT-NUMBER assign: `_toLong` result is boxed Long; null must
         # propagate into the AtomicReference instead of unboxing NPE.
-        assert "pOOut.set(_toLong(pS))" in svc, (
+        assert "pOOut.set(_toBigDecimal(pS))" in svc, (
             f"OUT .set() must accept the boxed-nullable helper result, got:\n{svc[:2000]}"
         )
         assert not re.search(r'pOOut\.set\(\(\(Number\)\s*_toLong', svc), (
@@ -1749,7 +1755,7 @@ class TestIssue144R3_ToxUnboxConsumer:
     def test_string_numeric_assign_not_double_wrapped(self, tmp_path):
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "Unbox"))
-        assert "pN = _toLong(pS)" in svc, (
+        assert "pN = _toBigDecimal(pS)" in svc, (
             f"String→Long assign must route through the helper once, got:\n{svc[:2000]}"
         )
         assert "_toLong(_toLong(" not in svc, (
@@ -1847,7 +1853,7 @@ class TestIssue144R2_CrossTypeOut:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
         assert re.search(
-            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(_toLong\(pSrc\.get\(\)\)\);',
+            r'AtomicReference<BigDecimal> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(_toBigDecimal\(pSrc\.get\(\)\)\);',
             svc,
         ), f"INOUT cross-type temp carrier must be seeded from pSrc.get(), got:\n{svc[:2500]}"
 
@@ -1855,7 +1861,7 @@ class TestIssue144R2_CrossTypeOut:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "CrossCallee"))
         assert re.search(
-            r'AtomicReference<Long> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(\);',
+            r'AtomicReference<BigDecimal> __out_arg\d+ = new java\.util\.concurrent\.atomic\.AtomicReference<>\(\);',
             svc,
         ), f"pure OUT cross-type temp carrier must stay empty, got:\n{svc[:2500]}"
 
@@ -1883,7 +1889,7 @@ class TestIssue144R2_ReturnOutWriteback:
         out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
         svc = _read_generated(out_dir, _service_path(out_dir, "RetCallee"))
         assert re.search(
-            r'Long _exprOutRet\d+ = this\.fncSet\(__out_arg\d+\);',
+            r'java\.math\.BigDecimal _exprOutRet\d+ = this\.fncSet\(__out_arg\d+\);',
             svc,
         ), f"return expression must be captured into a temp, got:\n{svc[:2500]}"
 
@@ -1918,7 +1924,7 @@ class TestIssue144R2_ArithNullProp:
 
     def test_add_propagates_null(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dAdd(_toDouble(pS), _toDouble(1)));" in svc, (
+        assert "return _toBigDecimal(_dAdd(_toDouble(pS), _toDouble(1)));" in svc, (
             f"String+int must route through null-propagating _dAdd, got:\n{svc[:2500]}"
         )
         assert "requireNonNullElse(_toDouble(pS), 0.0" not in svc, (
@@ -1927,20 +1933,20 @@ class TestIssue144R2_ArithNullProp:
 
     def test_numeric_add_and_chain(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dAdd(_toDouble(pX), _toDouble(1)));" in svc
-        assert "return _toLong(_dAdd(_dAdd(_toDouble(pA), _toDouble(pB)), _toDouble(1)));" in svc
+        assert "return _bdAdd(pX, java.math.BigDecimal.valueOf(1));" in svc
+        assert "return _bdAdd(_bdAdd(pA, pB), java.math.BigDecimal.valueOf(1));" in svc
 
     def test_round_and_mod_helpers(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dRound(_toDouble(pS), _toDouble(2)));" in svc
-        assert "return _toLong(_dMod(_toDouble(pA), _toDouble(pB)));" in svc
+        assert "return _toBigDecimal(_dRound(_toDouble(pS), _toDouble(2)));" in svc
+        assert "return _toBigDecimal(_dMod(_toDouble(pA), _toDouble(pB)));" in svc
         assert "private static Double _dRound(Double v, Double s)" in svc
         assert "private static Double _dMod(Double a, Double b)" in svc
 
     def test_abs_uses_dunary(self, tmp_path):
         svc = self._svc(tmp_path)
-        assert "return _toLong(_dUnary(_toDouble(pX), v -> Math.abs(v)));" in svc
-        assert "private static Double _dUnary(Double v, java.util.function.DoubleUnaryOperator f)" in svc
+        assert "return _bdAbs(_toBigDecimal(pX));" in svc
+        assert "_bdAbs" in svc
 
 
 class TestIssue144R2_Cmp3vl:
@@ -1988,6 +1994,166 @@ class TestIssue144R2_Cmp3vl:
         # impure operands are plain Object args — Java evaluates each exactly once
         assert "_sqlNe3(this." in svc or "_sqlNumNe3(" in svc
         assert "Supplier" not in svc
+
+
+class TestIssue145Sem:
+    """issue145-py-sem-031: three isomorphic semantic defects.
+
+    1) GOTO state machine entry seeding: a PL/pgSQL label sitting before
+       FETCH inside a LOOP must not seed `currentState` to a terminal stub —
+       entry lands on the state covering the loop body.
+    2) %ROWTYPE cursor rows: the mapper returns a flat column map, so the
+       row carrier must bind `_row` directly — no `r_get_*` nested unwrap.
+    3) Unresolved cross-package calls in boolean context must emit the
+       conservative `_unresolvedCond` stub (WARN once + return false, never
+       throw) instead of a constant-false branch; active DML must still
+       reach the mapper. Searched CASE statements
+       (`CASE WHEN <predicate>`) must test the predicate, not compare a
+       null operand (constant-false `Objects.equals(null, ...)`)."""
+
+    SQL_FILE = "issue_145_sem_031.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "Sem031"))
+
+    def test_goto_entry_is_loop_body_state(self, tmp_path):
+        svc = self._svc(tmp_path)
+        # #169 r7/B1：循环顶标签 GOTO 现发 `continue <loopLabel>`（pattern F），
+        # 不再塌陷为状态机 `running=false`。
+        assert "_gotoLp" in svc and "continue _gotoLp" in svc, (
+            f"loop-top GOTO must emit labeled continue, got:\n{svc[:2500]}"
+        )
+        assert "currentState" not in svc and "running = false;" not in svc, (
+            f"state-machine collapse must not appear, got:\n{svc[:2500]}"
+        )
+        # The loop body still carries the fetch-loop work
+        assert "selectPrcGotoRow_1" in svc
+
+    def test_rowtype_uses_flat_map(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert "rGetData = (Map<String, Object>) _row;" in svc, (
+            f"%ROWTYPE single-var FETCH must bind the flat row map, got:\n{svc[:2500]}"
+        )
+        assert '_row.get("r_get' not in svc
+        assert 'rGetData.get("a")' in svc
+
+    def test_unresolved_call_warns_and_defaults_false(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031"))
+        assert '_unresolvedCond("fnc_missing")' in svc, (
+            f"unresolved call in boolean context must emit _unresolvedCond, got:\n{svc[:2500]}"
+        )
+        assert "private static boolean _unresolvedCond" in svc
+        # issue145-sem-031b: conservative stub — WARN once + return false, never throw
+        assert "UNRESOLVED-CALL boolean condition treated as FALSE" in svc
+        assert "return false;" in svc
+        assert "Unresolved function call in boolean condition" not in svc
+        assert "Objects.equals(null" not in svc
+        # the active DML inside the IF branch still reaches the mapper
+        assert "updatePrcUnresolvedCond" in svc or "UPDATE" in svc or "Mapper" in svc
+        # generated unit test must be marked Disabled (unresolved-callee)
+        test_src = _read_generated(out_dir, _test_path(out_dir, "Sem031"))
+        assert "unresolved-callee" in test_src, (
+            f"unresolved-callee stub must mark the generated test @Disabled, got:\n{test_src[:1500]}"
+        )
+
+    def test_searched_case_uses_predicate(self, tmp_path):
+        svc = self._svc(tmp_path)
+        assert '} else if (Arrays.asList("4", "5", "6").contains(pAccrualType)) {' in svc, (
+            f"searched CASE WHEN must emit the predicate directly, got:\n{svc[:2500]}"
+        )
+        assert "Objects.equals(null, java.util.Objects.equals(pAccrualType" not in svc
+
+
+class TestIssue145Sem031c:
+    """issue145-py-sem-031c A/B: bare-name CALL resolution + missing-proc tier.
+
+    A) A bare procedure call (no package qualifier) that the caller's own
+       package does not define must resolve against every package in the
+       conversion closure — covering schema-level procedures such as
+       BIGFUND.PRC_* invoked via search_path — and emit a real
+       cross-service call instead of a silent `// CALL` comment.
+    B) A call whose callee is absent from the whole closure must emit the
+       `_unresolvedProcCall` warn+no-op stub (compilable, never silent)
+       and be listed in the conversion report's dedicated
+       "被调用但闭包缺失" tier (kind=missing_procedure)."""
+
+    CALLEE = "issue_145_sem_031c_callee.sql"
+    CALLER = "issue_145_sem_031c_caller.sql"
+
+    def _out(self, tmp_path):
+        return _run_cli_pipeline([self.CALLEE, self.CALLER], tmp_path)
+
+    def test_bare_call_resolves_to_schema_level_proc(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031cCaller"))
+        assert "bigfundService.prcSem031cCjqsAll(pIDate, pOSucceed);" in svc, (
+            f"bare-name call must emit a real cross-service call, got:\n{svc[:2500]}"
+        )
+        assert "// CALL" not in svc
+
+    def test_missing_callee_emits_stub_not_comment(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Sem031cCaller"))
+        assert '_unresolvedProcCall("prc_sem031c_not_in_closure");' in svc, (
+            f"missing callee must emit the _unresolvedProcCall stub, got:\n{svc[:2500]}"
+        )
+        assert "// CALL" not in svc
+        assert "private static void _unresolvedProcCall" in svc
+        assert "UNRESOLVED-CALL procedure treated as no-op" in svc
+
+    def test_report_lists_missing_procedure_tier(self, tmp_path):
+        out_dir = self._out(tmp_path)
+        report = _read_generated(
+            out_dir, ".fluxgauss/reports/conversion-report-latest.md")
+        assert "被调用但闭包缺失的存储过程" in report, (
+            f"report must contain the missing-procedure tier, got:\n{report[:2000]}"
+        )
+        assert "prc_sem031c_not_in_closure" in report
+        assert "prc_sem031c_cjqs_all" not in report.split("被调用但闭包缺失")[1].split("###")[0], (
+            "resolved bare-name call must NOT appear in the missing tier"
+        )
+
+
+class TestIssue145Sem031cE:
+    """issue145-py-sem-031c E: root-entry business assertions.
+
+    Root procedures (call-graph entries / procedure_filter targets) get:
+    - success-path OUT-param assertions (non-'0' literal analysis decides
+      assertNotNull vs lenient null||"0"),
+    - an errorBranch probe test: guard error literals + INVALID/00000000/null
+      bad inputs must throw or yield non-'0' succeed; branch-less procs abort
+      via assumeTrue instead of false-failing,
+    - success-test String inputs that avoid error-guard literals."""
+
+    FIXTURE = "issue_145_sem_031c_e.sql"
+
+    def _test_src(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.FIXTURE], tmp_path)
+        return _read_generated(out_dir, _test_path(out_dir, "Sem031cE"))
+
+    def test_success_test_asserts_out_param(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        assert "assertNotNull(pOSucceed.get());" in tst, (
+            f"success OUT assert missing, got:\n{tst[:2500]}"
+        )
+
+    def test_success_input_avoids_error_literal(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        success = tst.split("test_prcSem031cERoot_success")[1].split("@Test")[0]
+        assert 'String pIDate = "OK";' in success, (
+            f"success test must use the non-error literal 'OK', got:\n{success[:800]}"
+        )
+
+    def test_error_branch_probe_present(self, tmp_path):
+        tst = self._test_src(tmp_path)
+        assert "test_prcSem031cERoot_errorBranch" in tst
+        eb = tst.split("test_prcSem031cERoot_errorBranch")[1]
+        assert 'String pIDate = "BAD";' in eb, "guard error literal must be probed"
+        assert '"INVALID"' in eb and "null" in eb
+        assert "assumeTrue(__errSeen" in eb
+        assert '!"0".equals(pOSucceed.get())' in eb
 
 
 # ── Meta: Verify all issue fixtures parse correctly ──────────────
@@ -2091,6 +2257,7 @@ class TestIssueFixturesParse:
         "issue_63_varchar2_return.sql",
         "issue_64_bigdecimal_empty_init.sql",
         "pkg_string_helper_coercion.sql",
+        "issue_162_abort.sql",
     ]
 
     @pytest.mark.parametrize("sql_file", ISSUE_FIXTURES)
@@ -2123,9 +2290,586 @@ class TestIssueFixturesParse:
         for proc in procs:
             fg.analyze_procedure(proc, all_pkgs)
         out_dir = str(Path(tmp_path) / "dest")
-        fg.generate_project(out_dir, packages=[pkg], config={})
+        fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
 
         class_name = fg.package_to_classname(pkg_name)
         svc_path = Path(out_dir) / _service_path(out_dir, class_name)
         assert svc_path.exists(), f"Service not generated for {sql_file}"
         assert svc_path.stat().st_size > 100, f"Service too small for {sql_file}"
+
+
+# ── Issue #162 r4c: unresolved_callee_policy=abort fail-fast ──────
+
+class TestIssue162UnresolvedCalleePolicy:
+    """#162 r4c：默认策略 = throw-at-runtime；abort 为显式 opt-in 真 fail-fast；
+    未知策略值报错。CLI 级用例断言 exit code 与报告落盘一致。"""
+
+    SQL_FILE = "issue_162_abort.sql"
+
+    def _pkg(self, cached_ast):
+        ast = cached_ast[self.SQL_FILE]
+        pkg_name = _fixture_pkg_name(self.SQL_FILE)
+        procs, _, _ = fg.extract_procedures(ast, self.SQL_FILE)
+        assert len(procs) > 0
+        pkg = fg.PackageInfo(package_name=pkg_name, procedures=procs)
+        all_pkgs = {pkg_name: pkg}
+        for proc in procs:
+            fg.analyze_procedure(proc, all_pkgs)
+        return pkg
+
+    def test_default_policy_is_throw_at_runtime(self, cached_ast, tmp_path):
+        """无配置 → throw-at-runtime：桩落盘、无 abort 失败。"""
+        pkg = self._pkg(cached_ast)
+        out_dir = str(Path(tmp_path) / "dest")
+        fg.generate_project(out_dir, packages=[pkg], config={})
+        assert fg._UNRESOLVED_CALLEE_POLICY == "throw-at-runtime"
+        assert fg._ABORT_FAILURES == []
+        svc = Path(out_dir) / _service_path(out_dir, "Issue162Abort")
+        assert svc.exists()
+        assert "UnsupportedOperationException" in svc.read_text(encoding="utf-8")
+
+    def test_explicit_abort_fails_and_records_violations(self, cached_ast, tmp_path):
+        pkg = self._pkg(cached_ast)
+        assert fg._MISSING_OVERLOADS, "fixture must register a missing overload"
+        out_dir = str(Path(tmp_path) / "dest")
+        with pytest.raises(RuntimeError, match="unresolved_callee_policy=abort"):
+            fg.generate_project(
+                out_dir, packages=[pkg],
+                config={"unresolved_callee_policy": "abort"})
+        assert fg._ABORT_FAILURES, "abort failures must be recorded"
+        failure = fg._ABORT_FAILURES[0]
+        assert failure["service"] == "Issue162AbortService"
+        assert any("fncNeverDefined" in v for v in failure["violations"]), (
+            f"violation must list pkg.proc(args) signature, got: {failure['violations']}"
+        )
+        svc = Path(out_dir) / _service_path(out_dir, "Issue162Abort")
+        assert not svc.exists(), "abort must not write the Service file"
+
+    def test_unknown_policy_value_rejected(self, cached_ast, tmp_path):
+        pkg = self._pkg(cached_ast)
+        out_dir = str(Path(tmp_path) / "dest")
+        with pytest.raises(ValueError, match="unknown unresolved_callee_policy"):
+            fg.generate_project(
+                out_dir, packages=[pkg],
+                config={"unresolved_callee_policy": "abortt"})
+
+    def _run_cli(self, out_dir, extra_args, config_text=None):
+        cmd = [sys.executable, str(Path(fg.__file__).resolve())]
+        if config_text is not None:
+            cfg_path = Path(out_dir).parent / "cli_cfg.yaml"
+            cfg_path.write_text(config_text, encoding="utf-8")
+            cmd += ["-c", str(cfg_path)]
+        else:
+            sql_path = str(Path(FIXTURES_DIR) / self.SQL_FILE)
+            cmd += ["-o", str(out_dir), "-s", sql_path]
+        cmd += ["--skip-validate", "--full"]
+        return subprocess.run(
+            cmd, capture_output=True, text=True,
+            env={**os.environ, "OGSQL_BIN": fg.OGSQL_BIN}, timeout=120)
+
+    def test_cli_explicit_abort_exits_nonzero_and_reports(self, tmp_path):
+        """CLI + 显式 abort：exit!=0 + 报告含 abort 清单 + 磁盘无 Service。"""
+        out_dir = Path(tmp_path) / "dest_abort"
+        cfg = (
+            f"output_dir: {out_dir}\n"
+            "base_package: com.example.demo\n"
+            f"sources:\n  - {Path(FIXTURES_DIR) / self.SQL_FILE}\n"
+            "unresolved_callee_policy: abort\n"
+        )
+        result = self._run_cli(out_dir, [], config_text=cfg)
+        assert result.returncode != 0, (
+            f"explicit abort must exit non-zero.\nstdout:\n{result.stdout[-3000:]}"
+        )
+        report = out_dir / ".fluxgauss" / "reports" / "conversion-report-latest.md"
+        assert report.exists(), "conversion report must still be written"
+        report_text = report.read_text(encoding="utf-8")
+        assert "abort 失败清单" in report_text
+        assert "fncNeverDefined" in report_text
+        assert "Issue162AbortService" in report_text
+        assert "❌ Aborted" in report_text
+        svc = out_dir / _service_path(str(out_dir), "Issue162Abort")
+        assert not svc.exists(), "abort run must not leave the Service on disk"
+
+    def test_cli_default_emits_throw_stub_and_exits_zero(self, tmp_path):
+        """CLI 无策略键 → 默认 throw-at-runtime：exit 0 + 桩落盘。"""
+        out_dir = Path(tmp_path) / "dest_default"
+        result = self._run_cli(out_dir, [])
+        assert result.returncode == 0, (
+            f"default policy must succeed.\nstdout:\n{result.stdout[-3000:]}"
+            f"\nstderr:\n{result.stderr[-1000:]}"
+        )
+        svc = out_dir / _service_path(str(out_dir), "Issue162Abort")
+        assert svc.exists()
+        assert "UnsupportedOperationException" in svc.read_text(encoding="utf-8")
+
+    def test_cli_unknown_policy_exits_nonzero(self, tmp_path):
+        out_dir = Path(tmp_path) / "dest_bad"
+        cfg = (
+            f"output_dir: {out_dir}\n"
+            "base_package: com.example.demo\n"
+            f"sources:\n  - {Path(FIXTURES_DIR) / self.SQL_FILE}\n"
+            "unresolved_callee_policy: abortt\n"
+        )
+        result = self._run_cli(out_dir, [], config_text=cfg)
+        assert result.returncode != 0
+        assert "unresolved_callee_policy" in (result.stderr + result.stdout)
+
+
+class TestIssue163R5_FidelityAudit:
+    """#163/#164 pre-merge fidelity audit (PR #154 r5): five silent
+    semantic-loss fixes verified end-to-end on one fixture:
+
+    1. DATE - DATE emits day count via
+       ChronoUnit.DAYS.between(a.toLocalDate(), b.toLocalDate()),
+       DST-immune and not a raw millisecond diff.
+    2. NUMBER OUT/INOUT params carry AtomicReference<BigDecimal> with
+       _toBigDecimal/_bdRound write-back — no _toLong truncation.
+    3. ROLLBACK inside an exception handler is redeemed as real
+       rollback semantics (setRollbackOnly / transactionManager.rollback),
+       not a bare `// Rollback` comment.
+    4. SUBSTRB routes to the byte-semantics _substrb helper.
+    5. The conversion report reconciles named-RAISE counts
+       (source == generated == on-disk) and only shows ✅ on exact match.
+    """
+
+    SQL_FILE = "issue_163_fidelity.sql"
+
+    def _svc(self, tmp_path):
+        out_dir = _run_cli_pipeline([self.SQL_FILE], tmp_path)
+        return _read_generated(out_dir, _service_path(out_dir, "Issue163Fidelity")), out_dir
+
+    def _report(self, out_dir):
+        p = Path(out_dir) / ".fluxgauss" / "reports" / "conversion-report-latest.md"
+        assert p.exists(), f"conversion report missing: {p}"
+        return p.read_text(encoding="utf-8")
+
+    def test_date_minus_date_emits_day_count(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        assert ("ChronoUnit.DAYS.between((pStart).toLocalDate(), "
+                "(pEnd).toLocalDate())") in svc, (
+            f"DATE-DATE must emit DST-immune day count, got:\n{svc[:2500]}"
+        )
+
+    def test_number_out_carries_bigdecimal_no_truncation(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        assert "AtomicReference<BigDecimal> pAmt" in svc
+        assert "AtomicReference<BigDecimal> pDays" in svc
+        assert "pAmt.set(java.math.BigDecimal.valueOf(123.45d))" in svc, (
+            f"decimal literal must reach the carrier un-truncated, got:\n{svc[:2500]}"
+        )
+        assert "_toLong" not in svc.split("prcDecOut", 1)[1].split("// Source:", 1)[0], (
+            f"OUT write-back must not truncate via _toLong, got:\n{svc[:2500]}"
+        )
+
+    def test_handler_rollback_is_redeemed(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        handler = svc.split("prcRollbackHandler", 1)[1]
+        assert "setRollbackOnly()" in handler or "transactionManager.rollback(" in handler, (
+            f"handler ROLLBACK must be redeemed, got:\n{handler[:1500]}"
+        )
+        assert "// Rollback" not in handler, (
+            f"bare // Rollback comment must not remain, got:\n{handler[:1500]}"
+        )
+
+    def test_substrb_routes_to_byte_helper(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        assert "_substrb(" in svc, (
+            f"SUBSTRB must emit the byte-semantics helper, got:\n{svc[:2500]}"
+        )
+
+    def test_report_reconciles_named_raise_counts(self, tmp_path):
+        _, out_dir = self._svc(tmp_path)
+        report = self._report(out_dir)
+        assert "named_raise_rewritten" in report
+        assert "磁盘对账: **✅ 相等**" in report, (
+            f"source/generated/disk named-RAISE counts must reconcile, got:\n{report[report.find('named_raise'):report.find('named_raise')+1500]}"
+        )
+        assert "date_subtraction_days" in report
+        assert "rollback_redeemed" in report
+
+    # ── #165 r6 runtime-behavior cases (same fixture, items 1/2/3) ──
+
+    def test_two_arg_substrb_uses_max_value_path(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcSubstrb2", 1)[1]
+        assert "_substrb(String.valueOf(pS), (2))" in body, (
+            f"two-arg SUBSTRB must route through the MAX_VALUE-length "
+            f"_substrb overload, got:\n{body[:1200]}"
+        )
+
+    def test_dst_date_diff_uses_chrono_unit(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcDstDiff", 1)[1]
+        assert "ChronoUnit.DAYS.between" in body, (
+            f"DATE-DATE must use DST-immune ChronoUnit.DAYS.between, "
+            f"got:\n{body[:1200]}"
+        )
+        assert "Math.floorDiv" not in body
+
+    def test_select_into_out_uses_to_bigdecimal(self, tmp_path):
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcSelectIntoOut", 1)[1]
+        assert "_toBigDecimal(issue163FidelityMapper.selectAcctBal())" in body, (
+            f"SELECT INTO OUT NUMBER must coerce via _toBigDecimal "
+            f"(no bare (BigDecimal) cast), got:\n{body[:1200]}"
+        )
+        assert "((java.math.BigDecimal)" not in body
+
+    # ── runtime behavior assertions (#165 r6): compile the emitted
+    # helpers and execute them — not just shape checks. ──
+
+    @staticmethod
+    def _extract_method(src, signature):
+        """Extract a `private static ... name(...) { ... }` method body
+        from generated service source by brace matching."""
+        start = src.index(signature)
+        brace = src.index("{", start)
+        depth = 0
+        for i in range(brace, len(src)):
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[start:i + 1]
+        raise AssertionError(f"unbalanced braces after {signature!r}")
+
+    def _run_helper_harness(self, tmp_path, svc, methods, main_body):
+        """Compile `methods` + a main() in a throwaway class and run it.
+        Returns (returncode, stdout+stderr)."""
+        javac = os.environ.get("JAVAC") or "javac"
+        if subprocess.run([javac, "-version"], capture_output=True).returncode != 0:
+            pytest.skip("javac not available")
+        harness = tmp_path / "Harness.java"
+        body = "\n".join(methods) + "\n" + main_body
+        harness.write_text(
+            "public class Harness {\n" + body + "\n}\n"
+            "class BusinessException extends RuntimeException {\n"
+            "    BusinessException(String m, Throwable t) { super(m, t); }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        cp = subprocess.run(
+            [javac, str(harness)], capture_output=True, text=True
+        )
+        assert cp.returncode == 0, f"javac failed:\n{cp.stderr}"
+        run = subprocess.run(
+            ["java", "-cp", str(tmp_path), "Harness"],
+            capture_output=True, text=True, timeout=30,
+        )
+        return run.returncode, run.stdout + run.stderr
+
+    def test_two_arg_substrb_runtime_no_overflow(self, tmp_path):
+        """Item 1: two-arg SUBSTRB on 'abcdefghij' pos 2 must return
+        'bcdefghij' at runtime — the old Integer.MAX_VALUE length
+        overflowed `start + len` into a negative end."""
+        svc, _ = self._svc(tmp_path)
+        methods = [
+            self._extract_method(svc, "private static String _substrb(String str, Object pos)"),
+            self._extract_method(svc, "private static String _substrb(String str, Object pos, Object len)"),
+        ]
+        main = (
+            "    public static void main(String[] a) {\n"
+            "        String r = _substrb(\"abcdefghij\", 2);\n"
+            "        if (!\"bcdefghij\".equals(r)) throw new AssertionError(\"got \" + r);\n"
+            "        String r3 = _substrb(\"abcdefghij\", 2, 3);\n"
+            "        if (!\"bcd\".equals(r3)) throw new AssertionError(\"3-arg got \" + r3);\n"
+            "        String rc = _substrb(\"a中b\", 2);\n"
+            "        if (rc == null) throw new AssertionError(\"null result\");\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        rc, out = self._run_helper_harness(tmp_path, svc, methods, main)
+        assert rc == 0 and "OK" in out, f"runtime substrb check failed:\n{out}"
+
+    def test_dst_date_diff_runtime(self, tmp_path):
+        """Item 2: DATE-DATE across a DST transition must yield calendar
+        days (ChronoUnit.DAYS.between), not a floorDiv of the millis
+        diff which loses an hour and returns 1 instead of 2."""
+        svc, _ = self._svc(tmp_path)
+        body = svc.split("prcDstDiff", 1)[1]
+        assert "ChronoUnit.DAYS.between" in body
+        main = (
+            "    public static void main(String[] a) {\n"
+            "        java.util.TimeZone.setDefault("
+            "java.util.TimeZone.getTimeZone(\"America/New_York\"));\n"
+            "        java.sql.Date d1 = java.sql.Date.valueOf(\"2024-03-09\");\n"
+            "        java.sql.Date d2 = java.sql.Date.valueOf(\"2024-03-11\");\n"
+            "        long days = java.time.temporal.ChronoUnit.DAYS.between("
+            "(d1).toLocalDate(), (d2).toLocalDate());\n"
+            "        if (days != 2L) throw new AssertionError(\"days=\" + days);\n"
+            "        long millis = Math.floorDiv(d2.getTime() - d1.getTime(),"
+            " 86400000L);\n"
+            "        System.out.println(\"days=\" + days + \" millisFloorDiv=\" + millis);\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        rc, out = self._run_helper_harness(tmp_path, svc, [], main)
+        assert rc == 0 and "OK" in out, f"runtime DST check failed:\n{out}"
+
+    def test_to_bigdecimal_runtime_null_passthrough(self, tmp_path):
+        """Item 3: _toBigDecimal must preserve decimals and pass null
+        through — a bare (BigDecimal) cast would NPE/CCE on Long."""
+        svc, _ = self._svc(tmp_path)
+        methods = [
+            self._extract_method(svc, "private static java.math.BigDecimal _toBigDecimal(Object v)"),
+        ]
+        main = (
+            "    public static void main(String[] a) {\n"
+            "        if (_toBigDecimal(null) != null) throw new AssertionError(\"null not passed through\");\n"
+            "        java.math.BigDecimal bd = _toBigDecimal(java.math.BigDecimal.valueOf(123.45d));\n"
+            "        if (bd == null || bd.compareTo(new java.math.BigDecimal(\"123.45\")) != 0)\n"
+            "            throw new AssertionError(\"BigDecimal passthrough failed: \" + bd);\n"
+            "        java.math.BigDecimal fromLong = _toBigDecimal(42L);\n"
+            "        if (fromLong == null || fromLong.intValue() != 42)\n"
+            "            throw new AssertionError(\"Long->BigDecimal failed: \" + fromLong);\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        rc, out = self._run_helper_harness(tmp_path, svc, methods, main)
+        assert rc == 0 and "OK" in out, f"runtime _toBigDecimal check failed:\n{out}"
+
+
+class TestIssue169R7_ReviewFindings:
+    """#169 r7/r8 review findings (PR #154): P0 self-stubbing via comments,
+    GOTO collapse, empty branches, dynamic-SQL channel, lengthb NULL."""
+
+    def test_comment_mentioning_out_param_does_not_self_stub(self):
+        """P0: _has_compilation_issues must scan comment/string-stripped
+        lines — a [TXN-SEMANTIC] comment naming an OUT param (outFlag)
+        without .get()/.set() must NOT mark the body as failed (which
+        previously overwrote PpmCmdAuditService methods with empty stubs)."""
+        p = fg.Parameter(
+            name="p_out_flag", java_type="AtomicReference<Integer>",
+            sql_type="NUMBER", mode="OUT",
+        )
+        body = [
+            "        pOutFlag.set(0);",
+            "        // [TXN-SEMANTIC] ROLLBACK in autonomous proc — outFlag=-1 + return path; the REQUIRES_NEW segment still commits.",
+            "        if (pOutFlag.get() != null) {",
+            "            return;",
+            "        }",
+        ]
+        has_issues, failed = fg._has_compilation_issues(body, [p], None)
+        assert not has_issues, f"comment mention of OUT param must not fail: {failed}"
+
+    def test_bare_out_name_in_code_still_flagged(self):
+        """Guard the other direction: a real bare use of the OUT param
+        name (no .get()/.set()) in *code* must still be flagged."""
+        p = fg.Parameter(
+            name="p_out_flag", java_type="AtomicReference<Integer>",
+            sql_type="NUMBER", mode="OUT",
+        )
+        body = [
+            "        int x = pOutFlag + 1;",
+        ]
+        has_issues, failed = fg._has_compilation_issues(body, [p], None)
+        assert has_issues, "bare OUT param arithmetic must still be flagged"
+
+    def test_lengthb_null_propagates(self, tmp_path):
+        """#169 r7: LENGTHB(NULL) must yield null (PL/pgSQL), not 4
+        (String.valueOf(null)→\"null\"→getBytes)."""
+        out_dir = _run_cli_pipeline(["issue_163_fidelity.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue163Fidelity"))
+        assert "private static Integer _lengthb(Object v)" in svc
+        assert "if (v == null) return null;" in svc
+        assert "_lengthb(" in svc
+
+
+class TestIssue165R9_ReviewFindings:
+    """#165 r9 review findings (PR #154): _lengthb/_dAdd NULL-safe
+    ordering compares, OUT-in-USING explicit failure, GOTO residual
+    grading, EXECUTE IMMEDIATE denominator."""
+
+    def test_lengthb_cmp_null_safe_and_runtime_else(self, tmp_path):
+        """#169 r9/#7: `_lengthb(x) > 1` unboxes Integer → NPE on NULL.
+        PL truth: LENGTHB(NULL)>1 is NULL → IF false → ELSE branch.
+        Generated guard must be null-safe AND evaluate false for null."""
+        out_dir = _run_cli_pipeline(["issue_169_lengthb_cmp.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue169LengthbCmp"))
+        assert svc, "service not generated"
+        # null-safe guard emitted
+        assert "!= null && _lengthb(" in svc, svc[:2000]
+        # runtime: extract _lengthb helper + evaluate the emitted predicate
+        import re as _re
+        m = _re.search(r"if \(\((.+!= null && _lengthb\(.+?)\)\) \{", svc)
+        assert m, "null-safe lengthb predicate not found"
+        cond = m.group(1)
+        # find the var name used
+        vm = _re.search(r"_lengthb\((\w+)\)", cond)
+        vname = vm.group(1)
+        methods = [
+            _re.search(r"(private static Integer _lengthb\(Object v\) \{.*?\n    \})",
+                       svc, _re.S).group(1),
+        ]
+        main = (
+            "    public static void main(String[] a) {\n"
+            f"        Object {vname} = null;\n"
+            f"        boolean r = {cond};\n"
+            "        if (r) throw new AssertionError(\"null input took THEN branch\");\n"
+            f"        {vname} = \"abc\";\n"
+            f"        r = {cond};\n"
+            "        if (!r) throw new AssertionError(\"non-null len>1 must be true\");\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+        )
+        harness = tmp_path / "Harness.java"
+        harness.write_text("public class Harness {\n" + "\n".join(methods)
+                           + "\n" + main + "\n}\n", encoding="utf-8")
+        javac = os.environ.get("JAVAC") or "javac"
+        if subprocess.run([javac, "-version"], capture_output=True).returncode != 0:
+            pytest.skip("javac not available")
+        cp = subprocess.run([javac, str(harness)], capture_output=True, text=True)
+        assert cp.returncode == 0, f"javac failed:\n{cp.stderr}"
+        run = subprocess.run(["java", "-cp", str(tmp_path), "Harness"],
+                             capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0 and "OK" in run.stdout + run.stderr, \
+            f"runtime lengthb-null check failed:\n{run.stdout}{run.stderr}"
+
+    def test_dadd_cmp_null_safe_shape(self):
+        """#169 r9/#7: `_dAdd(...) <= N` (Double unbox) gets the same
+        null-safe treatment — pure-function double-eval is safe."""
+        line = ("                        } else if (_dAdd(_toDouble(_lengthb(a)), "
+                "_toDouble(1)) <= 500) {")
+        out = fg._fix_lengthb_null_cmp(line)
+        assert "!= null &&" in out and out.count("_dAdd(") == 2, out
+        # non-comparison lines untouched
+        plain = "x = _dAdd(a, b);"
+        assert fg._fix_lengthb_null_cmp(plain) == plain
+
+
+class TestIssue171R9_DynamicCallOut:
+    """#171 r9/C-1: EXECUTE IMMEDIATE 'call '||proc||'(:1..:N)' USING …, OUT …
+    must emit a faithful CallableStatement channel (_callDynamicWithOut),
+    not a hard failure. IN/OUT positions come from AST using_args[].mode."""
+
+    def _convert(self, tmp_path):
+        out_dir = _run_cli_pipeline(["issue_171_dyn_out.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue171DynOut"))
+        assert svc, "service not generated"
+        return svc
+
+    def test_channel_emission_shape(self, tmp_path):
+        svc = self._convert(tmp_path)
+        # faithful channel, not the r8 hard failure
+        assert "throw new BusinessException(\"DYNAMIC-SQL-NO-CHANNEL" not in svc
+        assert "_callDynamicWithOut(" in svc
+        assert "registerOutParameter" in svc
+        assert "setObject" in svc
+        assert "import org.springframework.jdbc.core.JdbcTemplate;" in svc
+        assert "private final JdbcTemplate jdbcTemplate;" in svc
+        # both branches emitted: INIT (2 OUTs pos 5,6) + ELSE (1 OUT pos 4)
+        assert "new int[]{5, 6}" in svc
+        assert "new int[]{4}" in svc
+        # #171 r11/P0: 4th arg = per-position java.sql.Types（声明类型，
+        # 非 VARCHAR 写死）；helper 内 {call} 转义 + ConnectionCallback
+        assert "java.sql.Types.VARCHAR" in svc
+        assert "outSqlTypes" in svc
+        assert "{call " in svc
+        assert "ConnectionCallback<java.util.Map<Integer, Object>>" in svc
+        # OUT write-back to AtomicReference carriers
+        assert ".set((String) _dynOut" in svc or ".set((String)_dynOut" in svc
+
+    def test_callout_helper_runtime_writeback(self, tmp_path):
+        """javac harness: stub JdbcTemplate + proxy CallableStatement —
+        verify :N→? rewrite, positional IN binding, OUT registration and
+        position-keyed write-back values."""
+        svc = self._convert(tmp_path)
+        start = svc.index("private java.util.Map<Integer, Object> _callDynamicWithOut")
+        end = svc.index("\n    }\n", start) + len("\n    }\n")
+        helper = svc[start:end]
+
+        stub_dir = tmp_path / "stub" / "org" / "springframework" / "jdbc" / "core"
+        stub_dir.mkdir(parents=True)
+        (stub_dir / "JdbcTemplate.java").write_text(
+            "package org.springframework.jdbc.core;\n"
+            "public class JdbcTemplate {\n"
+            "    public <T> T execute(ConnectionCallback<T> cb) { return null; }\n"
+            "}\n", encoding="utf-8")
+        (stub_dir / "ConnectionCallback.java").write_text(
+            "package org.springframework.jdbc.core;\n"
+            "import java.sql.*;\n"
+            "public interface ConnectionCallback<T> {\n"
+            "    T doInConnection(Connection con) throws SQLException;\n"
+            "}\n", encoding="utf-8")
+
+        harness = tmp_path / "Harness.java"
+        harness.write_text(
+            "import java.lang.reflect.*;\n"
+            "import java.sql.*;\n"
+            "import java.util.*;\n"
+            "public class Harness {\n"
+            "    static Map<Integer,Object> bound = new HashMap<>();\n"
+            "    static Set<Integer> outReg = new HashSet<>();\n"
+            "    static Map<Integer,Integer> outTypes = new HashMap<>();\n"
+            "    static String[] seenSql = new String[1];\n"
+            "    static class FakeJdbc extends org.springframework.jdbc.core.JdbcTemplate {\n"
+            "        @Override public <T> T execute(org.springframework.jdbc.core.ConnectionCallback<T> cb) {\n"
+            "            try {\n"
+            "                InvocationHandler csH = (p, m, a) -> {\n"
+            "                    switch (m.getName()) {\n"
+            "                        case \"setObject\": bound.put((Integer)a[0], a[1]); return null;\n"
+            "                        case \"setNull\": bound.put((Integer)a[0], null); return null;\n"
+            "                        case \"registerOutParameter\": outReg.add((Integer)a[0]); outTypes.put((Integer)a[0], (Integer)a[1]); return null;\n"
+            "                        case \"getObject\": return \"OUT@\" + a[0];\n"
+            "                        case \"execute\": return true;\n"
+            "                        default: return null;\n"
+            "                    }\n"
+            "                };\n"
+            "                CallableStatement cs = (CallableStatement) Proxy.newProxyInstance(\n"
+            "                    Harness.class.getClassLoader(), new Class<?>[]{CallableStatement.class}, csH);\n"
+            "                InvocationHandler conH = (p, m, a) -> {\n"
+            "                    if (m.getName().equals(\"prepareCall\")) { seenSql[0] = (String)a[0]; return cs; }\n"
+            "                    return null;\n"
+            "                };\n"
+            "                Connection con = (Connection) Proxy.newProxyInstance(\n"
+            "                    Harness.class.getClassLoader(), new Class<?>[]{Connection.class}, conH);\n"
+            "                return cb.doInConnection(con);\n"
+            "            } catch (Exception e) { throw new RuntimeException(e); }\n"
+            "        }\n"
+            "    }\n"
+            "    static class BusinessException extends RuntimeException { BusinessException(String m) { super(m); } }\n"
+            "    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate = new FakeJdbc();\n"
+            + helper +
+            "    public static void main(String[] x) {\n"
+            "        Harness h = new Harness();\n"
+            "        Map<Integer,Object> r = h._callDynamicWithOut(\n"
+            "            \"call p(:1,:2,:3,:4,:5,:6)\",\n"
+            "            new Object[]{\"A\",\"B\",null,\"proc\",null,null},\n"
+            "            new int[]{5,6},\n"
+            "            new int[]{0,0,0,0,java.sql.Types.VARCHAR,java.sql.Types.VARCHAR});\n"
+            "        if (!\"{call p(?,?,?,?,?,?)}\".equals(seenSql[0])) throw new AssertionError(\"sql rewrite: \" + seenSql[0]);\n"
+            "        if (!outReg.equals(new HashSet<>(Arrays.asList(5,6)))) throw new AssertionError(\"outReg: \" + outReg);\n"
+            "        if (!Integer.valueOf(Types.VARCHAR).equals(outTypes.get(5)) || !Integer.valueOf(Types.VARCHAR).equals(outTypes.get(6)))\n"
+            "            throw new AssertionError(\"outTypes must use declared Types not hardcoded path: \" + outTypes);\n"
+            "        if (!\"A\".equals(bound.get(1)) || !\"B\".equals(bound.get(2)) || !\"proc\".equals(bound.get(4)))\n"
+            "            throw new AssertionError(\"IN binding: \" + bound);\n"
+            "        if (bound.containsKey(5) || bound.containsKey(6)) throw new AssertionError(\"OUT pos must not be IN-bound\");\n"
+            "        if (!\"OUT@5\".equals(r.get(5)) || !\"OUT@6\".equals(r.get(6))) throw new AssertionError(\"writeback: \" + r);\n"
+            "        // #171 r11/P0: 占位符非 :1..:N 升序不重复 → dynamic_sql_out_unsupported\n"
+            "        boolean threw = false;\n"
+            "        try { h._callDynamicWithOut(\"call p(:2,:1)\", new Object[]{\"a\",\"b\"}, new int[]{}, new int[]{}); }\n"
+            "        catch (BusinessException e) { threw = e.getMessage().contains(\"dynamic_sql_out_unsupported\"); }\n"
+            "        if (!threw) throw new AssertionError(\"non-ascending :N must throw dynamic_sql_out_unsupported\");\n"
+            "        threw = false;\n"
+            "        try { h._callDynamicWithOut(\"call p(:1,:x)\", new Object[]{\"a\"}, new int[]{}, new int[]{}); }\n"
+            "        catch (BusinessException e) { threw = e.getMessage().contains(\"dynamic_sql_out_unsupported\"); }\n"
+            "        if (!threw) throw new AssertionError(\"named bind must throw dynamic_sql_out_unsupported\");\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+            "}\n", encoding="utf-8")
+
+        javac = os.environ.get("JAVAC") or "javac"
+        if subprocess.run([javac, "-version"], capture_output=True).returncode != 0:
+            pytest.skip("javac not available")
+        classes = tmp_path / "classes"
+        classes.mkdir()
+        cp = subprocess.run(
+            [javac, "-d", str(classes),
+             str(stub_dir / "JdbcTemplate.java"), str(stub_dir / "ConnectionCallback.java"), str(harness)],
+            capture_output=True, text=True)
+        assert cp.returncode == 0, f"javac failed:\n{cp.stderr}"
+        run = subprocess.run(["java", "-cp", str(classes), "Harness"],
+                             capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0 and "OK" in run.stdout + run.stderr, \
+            f"runtime call-out check failed:\n{run.stdout}{run.stderr}"

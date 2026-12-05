@@ -202,7 +202,7 @@ class TestGenerateProject:
             fg.analyze_procedure(proc, all_pkgs)
 
         out_dir = str(tmp_path / "dest")
-        fg.generate_project(out_dir, packages=[pkg], config={})
+        fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
 
         class_name = fg.package_to_classname(pkg_name)
         base = Path(out_dir)
@@ -236,7 +236,7 @@ class TestGenerateProject:
             fg.analyze_procedure(proc, all_pkgs)
 
         out_dir = str(tmp_path / "dest")
-        fg.generate_project(out_dir, packages=[pkg], config={})
+        fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
 
         pom_path = Path(out_dir) / "pom.xml"
         assert pom_path.exists()
@@ -253,7 +253,7 @@ class TestGenerateProject:
             fg.analyze_procedure(proc, all_pkgs)
 
         out_dir = str(tmp_path / "dest")
-        fg.generate_project(out_dir, packages=[pkg], config={})
+        fg.generate_project(out_dir, packages=[pkg], config={"unresolved_callee_policy": "throw-at-runtime"})
 
         be_path = Path(out_dir) / fg.BASE_DIR / "exception" / "BusinessException.java"
         assert be_path.exists()

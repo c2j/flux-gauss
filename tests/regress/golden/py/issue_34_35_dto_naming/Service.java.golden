@@ -26,7 +26,11 @@ public class Issue3435DtoNamingService {
         if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return new java.math.BigDecimal(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Long _toLong(Object v) {
@@ -35,7 +39,11 @@ public class Issue3435DtoNamingService {
         if (v instanceof Character) return (long) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return Long.parseLong(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Integer _toInteger(Object v) {
@@ -44,16 +52,30 @@ public class Issue3435DtoNamingService {
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
     private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
     private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
-    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.divide(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
+    }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
     // Source: pkg_issue34_order.proc_create_order (PROCEDURE) — issue_34_35_dto_naming.sql:71-114
     @Transactional
-    public void procCreateOrder(String pCustomerName, String pProductCode, Integer pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<java.math.BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {
+    public void procCreateOrder(String pCustomerName, String pProductCode, Integer pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {
         String vOrderId = null;
         java.math.BigDecimal vAmount = java.math.BigDecimal.ZERO;
         int _sqlRowCount = 0;
@@ -61,7 +83,7 @@ public class Issue3435DtoNamingService {
             pOrderId.set(null);
             pTotalAmount.set(null);
             pStatusMsg.set(null);
-            vOrderId = String.valueOf(issue3435DtoNamingMapper.selectTIssue34OrderMaxOrderId(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy));
+            vOrderId = _strOrNull(issue3435DtoNamingMapper.selectTIssue34OrderMaxOrderId(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy));
             vAmount = _bdMul(_toBigDecimal(pQuantity), pUnitPrice);
             _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34Order(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, vOrderId, vAmount);
             _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34OrderLog(pCustomerName, pProductCode, pQuantity, pUnitPrice, pCreatedBy, vOrderId);
@@ -70,12 +92,12 @@ public class Issue3435DtoNamingService {
             pStatusMsg.set("Order created successfully");
         } catch (Exception e) { // EXCEPTION handlers — src: issue_34_35_dto_naming.sql:71
             pStatusMsg.set("Error: " + e.getMessage());
-            // Rollback
+            try { org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (org.springframework.transaction.NoTransactionException e2) { /* no active transaction */ }
         }
     }
 
     // Source: pkg_issue34_order.proc_query_order_stats (PROCEDURE) — issue_34_35_dto_naming.sql:117-143
-    public void procQueryOrderStats(String pStatus, java.math.BigDecimal pMinAmount, AtomicReference<Integer> pOrderCount, AtomicReference<java.math.BigDecimal> pTotalRevenue, AtomicReference<java.math.BigDecimal> pAvgAmount) {
+    public void procQueryOrderStats(String pStatus, java.math.BigDecimal pMinAmount, AtomicReference<Integer> pOrderCount, AtomicReference<BigDecimal> pTotalRevenue, AtomicReference<BigDecimal> pAvgAmount) {
         pOrderCount.set(null);
         pTotalRevenue.set(null);
         pAvgAmount.set(null);
@@ -90,7 +112,7 @@ public class Issue3435DtoNamingService {
         int _sqlRowCount = 0;
         pOldStatus.set(null);
         pRowsUpdated.set(null);
-        pOldStatus.set(String.valueOf(issue3435DtoNamingMapper.selectTIssue34Order(pOrderId, pNewStatus, pUpdatedBy)));
+        pOldStatus.set(_strOrNull(issue3435DtoNamingMapper.selectTIssue34Order(pOrderId, pNewStatus, pUpdatedBy)));
         _sqlRowCount = issue3435DtoNamingMapper.updateTIssue34Order(pOrderId, pNewStatus, pUpdatedBy);
         pRowsUpdated.set(_toInteger(issue3435DtoNamingMapper.selectTIssue34OrderCount_1(pOrderId, pNewStatus, pUpdatedBy)));
         _sqlRowCount = issue3435DtoNamingMapper.insertTIssue34OrderLog_1(pOrderId, pNewStatus, pUpdatedBy);

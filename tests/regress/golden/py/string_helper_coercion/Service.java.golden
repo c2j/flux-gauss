@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.StringHelperCoercionMapper;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,11 @@ public class StringHelperCoercionService {
         if (v instanceof Character) return (int) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Integer.parseInt(_s);
+        try {
+            return Integer.parseInt(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _toDouble(Object v) {
@@ -35,33 +40,44 @@ public class StringHelperCoercionService {
         if (v instanceof Character) return (double) ((Character) v);
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+        try {
+            return Double.parseDouble(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
     private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
     private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
     private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
-
-    // TODO: Auto-generated stub — parser missed this overload
-    public java.math.BigDecimal jsonObject(Long pa, String pb, String pc, java.math.BigDecimal pd, Integer pe) {
-        // TODO: implement jsonObject(Long pa, String pb, String pc, java.math.BigDecimal pd, Integer pe)
-        return java.math.BigDecimal.ZERO;
+    private static Double _dDiv(Double a, Double b) {
+        if (a == null || b == null) return null;
+        if (b == 0.0) throw new ArithmeticException("division by zero");
+        return a / b;
     }
 
-    // TODO: Auto-generated stub — parser missed this overload
-    public Object jsonAppend(String pa, String pb) {
-        // TODO: implement jsonAppend(String pa, String pb)
-        return null;
+    public String jsonbBuildObject(Object ...args) {
+        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+        for (int i = 0; i + 1 < args.length; i += 2) {
+            map.put(String.valueOf(args[i]), args[i + 1]);
+        }
+        try { return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(map); }
+        catch (Exception e) { throw new RuntimeException(e); }
     }
 
-    private static Long _toLong(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+    public String _jsonAppend(String json, String item) {
+        try {
+            com.fasterxml.jackson.databind.ObjectMapper _om = new com.fasterxml.jackson.databind.ObjectMapper();
+            com.fasterxml.jackson.databind.node.ArrayNode _arr = _om.createArrayNode();
+            if (json != null && !json.isEmpty() && !"null".equals(json)) {
+                com.fasterxml.jackson.databind.JsonNode _n = _om.readTree(json);
+                if (_n != null && _n.isArray()) { _arr.addAll((com.fasterxml.jackson.databind.node.ArrayNode) _n); }
+                else if (_n != null && !_n.isNull()) { _arr.add(_n); }
+            }
+            if (item != null && !item.isEmpty() && !"null".equals(item)) { _arr.add(_om.readTree(item)); }
+            else { _arr.addNull(); }
+            return _om.writeValueAsString(_arr);
+        } catch (Exception e) { throw new RuntimeException(e); }
     }
     // Source: string_helper_coercion.func_for_dynamic_to_json (FUNCTION) — pkg_string_helper_coercion.sql:12-41
     public String funcForDynamicToJson(String pTableName, String pWhereClause) {
@@ -70,11 +86,12 @@ public class StringHelperCoercionService {
         String vItem = null;
         Integer vIdx = Integer.valueOf(0);
         List<Map<String, Object>> vRecList = stringHelperCoercionMapper.selectFuncForDynamicToJson(pTableName, pWhereClause);
+        if (vRecList == null) vRecList = new ArrayList<>();
         for (Map<String, Object> vRec : vRecList) {
             vIdx = _toInteger(_dAdd(_toDouble(vIdx), _toDouble(1)));
             vItem = "{}";
-            vItem = String.valueOf(this.jsonObject((vRec.get("id") == null ? null : java.util.Objects.requireNonNullElse(_toLong(vRec.get("id")), 0L)), String.valueOf(vRec.get("name")), String.valueOf(vRec.get("status")), (vRec.get("amount") != null ? (vRec.get("amount") instanceof java.math.BigDecimal ? (java.math.BigDecimal) vRec.get("amount") : new java.math.BigDecimal(String.valueOf(vRec.get("amount")))) : java.math.BigDecimal.ZERO), vIdx));
-            vJson = String.valueOf(this.jsonAppend(vJson, vItem));
+            vItem = String.valueOf(this.jsonbBuildObject("id", vRec.get("id"), "name", vRec.get("name"), "status", vRec.get("status"), "amount", vRec.get("amount"), "col4", vIdx));
+            vJson = String.valueOf(this._jsonAppend(String.valueOf(vJson), String.valueOf(vItem)));
         }
         return vJson;
     }

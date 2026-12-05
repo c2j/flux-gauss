@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.Issue79UnqualifiedFnCalleeMapper;
+import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -29,7 +30,7 @@ public class Issue79UnqualifiedFnCalleeService {
         }
     }
     // Source: fnc_com_getday (FUNCTION) — issue_79_unqualified_fn_callee.sql:1-6
-    public String fncComGetday(String pIScdm, String pIDate, Long pIOffset) {
+    public String fncComGetday(String pIScdm, String pIDate, java.math.BigDecimal pIOffset) {
         return new java.text.SimpleDateFormat("yyyyMMdd").format(new java.sql.Date(_parseDate("yyyyMMdd", String.valueOf(pIDate)).getTime() + ((Number) (pIOffset)).longValue() * 86400000L));
     }
 }

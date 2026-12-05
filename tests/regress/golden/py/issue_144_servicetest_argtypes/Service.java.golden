@@ -19,36 +19,40 @@ public class Issue144ServicetestArgtypesService {
         this.issue144ServicetestArgtypesMapper = issue144ServicetestArgtypesMapper;
     }
 
-    private static Long _toLong(Object v) {
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
         if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v instanceof Character) return (long) ((Character) v);
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
         String _s = String.valueOf(v);
         if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Long.parseLong(_s);
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
     }
 
-    private static Double _toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) return ((Number) v).doubleValue();
-        if (v instanceof Character) return (double) ((Character) v);
-        String _s = String.valueOf(v);
-        if (_s.isEmpty() || "null".equals(_s)) return null;
-        return Double.parseDouble(_s);
+    private static java.math.BigDecimal _bdAdd(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.add(b); }
+    private static java.math.BigDecimal _bdSub(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.subtract(b); }
+    private static java.math.BigDecimal _bdMul(java.math.BigDecimal a, java.math.BigDecimal b) { return (a == null || b == null) ? null : a.multiply(b); }
+    private static java.math.BigDecimal _bdDiv(java.math.BigDecimal a, java.math.BigDecimal b) {
+        if (a == null || b == null) return null;
+        try {
+            return a.divide(b);
+        } catch (ArithmeticException e) {
+            if (b.signum() == 0) throw e;  // openGauss: division by zero → ERROR
+            return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
+        }
     }
-
-    private static Double _dAdd(Double a, Double b) { return (a == null || b == null) ? null : a + b; }
-    private static Double _dSub(Double a, Double b) { return (a == null || b == null) ? null : a - b; }
-    private static Double _dMul(Double a, Double b) { return (a == null || b == null) ? null : a * b; }
-    private static Double _dDiv(Double a, Double b) { return (a == null || b == null) ? null : a / b; }
     // Source: issue_144_servicetest_argtypes.prc_argtypes_defaults (PROCEDURE) — issue_144_servicetest_argtypes.sql:25-44
     @Transactional
-    public void prcArgtypesDefaults(Integer pCnt, Long pParDay, Long pParKind, Long pRate, Double pAmt, java.math.BigDecimal pDec, String pFlag, AtomicReference<String> pResult) {
-        Long vCnt = 0L;
+    public void prcArgtypesDefaults(Integer pCnt, java.math.BigDecimal pParDay, java.math.BigDecimal pParKind, java.math.BigDecimal pRate, Double pAmt, java.math.BigDecimal pDec, String pFlag, AtomicReference<String> pResult) {
+        java.math.BigDecimal vCnt = java.math.BigDecimal.ZERO;
         int _sqlRowCount = 0;
         try {
             pResult.set(null);
-            vCnt = _toLong(_dAdd(_dAdd(_toDouble(pCnt), _toDouble(pParDay)), _toDouble(pParKind)));
+            vCnt = _bdAdd(_bdAdd(_toBigDecimal(pCnt), pParDay), pParKind);
             _sqlRowCount = issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(pCnt, pParDay, pParKind, pRate, pAmt, pDec, pFlag, vCnt);
             pResult.set("ok");
         } catch (Exception e) { // EXCEPTION handlers — src: issue_144_servicetest_argtypes.sql:25

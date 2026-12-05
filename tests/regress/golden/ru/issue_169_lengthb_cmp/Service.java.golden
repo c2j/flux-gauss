@@ -1,0 +1,36 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue169LengthbCmpMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_169_lengthb_cmp.sql
+public class Issue169LengthbCmpService {
+    private static final Logger log = LoggerFactory.getLogger(Issue169LengthbCmpService.class);
+
+    private final Issue169LengthbCmpMapper issue169LengthbCmpMapper;
+
+    public Issue169LengthbCmpService(Issue169LengthbCmpMapper issue169LengthbCmpMapper) {
+        this.issue169LengthbCmpMapper = issue169LengthbCmpMapper;
+    }
+
+    // Source: issue_169_lengthb_cmp.prc_len_cmp (PROCEDURE) — {FIXTURES_ROOT}/issue_169_lengthb_cmp.sql:6-15
+    public void prcLenCmp(String pIn, AtomicReference<String> pOut) {
+        String vX = null;
+        vX = String.valueOf(pIn);
+        if ((Boolean) ((long) (/* TOBEFIX: unresolved fn LENGTHB(vX) - pkg=?, caller={FIXTURES_ROOT}/issue_169_lengthb_cmp.sql:prc_len_cmp */ fluxgaussUnresolvedFn("LENGTHB", "prc_len_cmp", 6)) > 1)) {
+            pOut.set("long");
+        } else {
+            pOut.set("short");
+        }
+    }
+
+    private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
+        throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+}
