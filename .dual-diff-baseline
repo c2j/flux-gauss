@@ -14,13 +14,15 @@
 #                +341 / 4 条变好 -32（最大 issue_144_bind_index +54、
 #                arith_null_prop +50、boxed_num_compare +35）。
 #                承接 issue #171 / Rust 语义同步轮。
-#   1841 → 1759  本 PR（issue #183）：PR#179（#176/#177 map_object ADT
+#   1841 → 1777  本 PR（issue #183）：PR#179（#176/#177 map_object ADT
 #                初值保留 + tx fail-closed）合入后 main 侧实测回落；
 #                assertNotNull 消息版本差异纳入归一化（装饰性，-60 行）；
 #                PARITY_FIXTURES 扩至 11 个 issue_144 高差异族 fixture，
 #                content 分歧开始向 parity 断言迁移。
-#                测量口径：本地 ogsql 0.11.0 + Cargo.lock 钉版 parser；
-#                CI（ogsql@main zigbuild）口径可能有小幅偏差，超限时按
-#                归因流程调整本文件而非绕过。
+#                测量口径：CI（ubuntu + ogsql@main zigbuild + Cargo.lock
+#                钉版 parser）实测 1777（24 fixtures / 58 files /
+#                engine_fails=0 / file_set_divs=0）；本地 macOS ogsql
+#                0.11.0 同代码实测 1759（-18，解析器版本口径差）。
+#                基线以 CI 权威口径 1777 为准。
 #
-1759
+1777
