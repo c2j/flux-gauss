@@ -677,6 +677,9 @@ EMPTY_BRANCH_STATS: list = []       # [(proc, file, detail)] THEN/ELSE 体丢失
 DYNAMIC_SQL_NO_CHANNEL: list = []   # [(proc, file, detail)] EXECUTE IMMEDIATE 无法执行
 DYNAMIC_SQL_OUT_USING: list = []    # [(proc, file, detail)] USING 含 OUT 参数的 stub
 DYNAMIC_SQL_CALL_OUT: list = []     # [(proc, file, detail)] #171 r9/C-1 忠实 CallableStatement OUT 通道
+# #168：调用侧表达式静默占位 `/* TODO: implement f() */ null` 逐站点分级
+# （caller/callee/行号/原因），供报告分级与映射表状态列判定。
+EXPRESSION_STUB_STATS: list = []    # [(proc_id, src_file, src_line, callee_sig, reason)]
 # r14③：发射 SQL 静态可判定的语法错误面 —— 展开即不可解析（引号不平衡 /
 # PL 命名占位符 `: name` 漏进产物）与 `'#{x}'` 引号内绑定（MyBatis 注册
 # ParameterMapping 但驱动只见引号外 ? → 绑定阶段 SQLException，非恒不匹配）。
@@ -696,7 +699,7 @@ _EMIT_STATS_SNAPSHOT_KEYS = (
     "NULL_STUB_STATS", "_MISSING_OVERLOAD_CALLSITES", "BRANCH_REACHABILITY",
     "LITERAL_TYPE_VIOLATIONS", "VARIABLE_SET_STATS",
     "GOTO_COLLAPSE_STATS", "EMPTY_BRANCH_STATS", "DYNAMIC_SQL_NO_CHANNEL",
-    "DYNAMIC_SQL_OUT_USING", "DYNAMIC_SQL_CALL_OUT",
+    "DYNAMIC_SQL_OUT_USING", "DYNAMIC_SQL_CALL_OUT", "EXPRESSION_STUB_STATS",
 )
 
 
@@ -947,6 +950,8 @@ def _add_stub_reason(proc, reason: str):
                                 if not (e[0] in _pnames and e[1] == _sf)]
     DYNAMIC_SQL_CALL_OUT[:] = [e for e in DYNAMIC_SQL_CALL_OUT
                                if not (e[0] in _pnames and e[1] == _sf)]
+    EXPRESSION_STUB_STATS[:] = [e for e in EXPRESSION_STUB_STATS
+                                if not (e[0] in _pnames and e[1] == _sf)]
     for _st in (RAISE_RETHROW_STATS, ROLLBACK_HANDLER_STATS):
         if isinstance(_st.get("sites"), list):
             _st["sites"] = [e for e in _st["sites"]
@@ -2257,6 +2262,8 @@ class ProcedureMapping:
     selection: str = ""  # "target" | "closure" | "" (no filter) — issue #120
     aborted: bool = False  # #162 r4c：abort 策略下 Service 未生成
     missing: bool = False  # #162 r4c：Service.java 未落盘（任意原因）
+    has_expression_stub: bool = False  # #168：方法体/DML 含 `/* TODO: implement */ null` 表达式占位
+    expression_stub_count: int = 0     # #168：磁盘发射行中占位标记数（报告数=磁盘数口径）
 
 
 @dataclass
@@ -17960,6 +17967,17 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                 _sig = f"ret={_ret_type}, args=[{', '.join(_arg_types)}]"
                 _hint = f"pkg={_pkg_hint}" if _pkg_hint else "pkg=?"
                 _caller = f"caller={proc.source_file}:{proc.proc_name}" if proc else "caller=?"
+                if proc is not None:
+                    _es_entry = (
+                        proc.proc_name, proc.source_file or "",
+                        getattr(proc, "_current_source_line", 0) or 0,
+                        f"{proc.package}.{proc.proc_name}" if getattr(proc, "package", "") else proc.proc_name,
+                        f"{_flatten_comment(func_name)}({_flatten_comment(args_str)})",
+                        f"unresolved_function ret={_ret_type} args=[{', '.join(_arg_types)}] pkg={_pkg_hint or '?'}")
+                    # _expr_to_java 会被条件折叠/模板解析等试探路径重复求值，
+                    # 同元组去重保证报告站点数 ≈ 磁盘 `/* TODO: implement */` 标记数。
+                    if _es_entry not in EXPRESSION_STUB_STATS:
+                        EXPRESSION_STUB_STATS.append(_es_entry)
                 return f"/* TODO: implement {_flatten_comment(func_name)}({_flatten_comment(args_str)}) — {_hint}, {_sig}, {_caller} */ null"
         elif key == "SpecialFunction":
             func_name = val.get("name", "").lower()
@@ -29766,6 +29784,16 @@ def build_conversion_report(
                     notes += f"；含 {todo_count} 个 TODO 待处理"
                 else:
                     notes = f"含 {todo_count} 个 TODO 待处理"
+            # #168：表达式占位（`/* TODO: implement f() */ null`）使过程语义
+            # 不完整 —— 状态列不得标 ✅，按磁盘发射行如实判定。
+            has_expr_stub = (
+                any("/* TODO: implement" in line for line in proc.java_logic_lines)
+                or any(d.sql_text and "/* TODO: implement" in d.sql_text
+                       for d in proc.dml_statements))
+            expr_stub_count = (
+                sum(line.count("/* TODO: implement") for line in proc.java_logic_lines)
+                + sum(d.sql_text.count("/* TODO: implement")
+                      for d in proc.dml_statements if d.sql_text))
             if _pkg_abort is not None:
                 notes = (f"❌ aborted: {_pkg_abort.get('policy') or 'unresolved_callee_policy'}=abort，"
                          f"{_pkg_abort['service']} 未生成"
@@ -29791,6 +29819,8 @@ def build_conversion_report(
                 selection=getattr(proc, '_selection', ''),
                 aborted=_pkg_abort is not None,
                 missing=_pkg_svc_missing,
+                has_expression_stub=has_expr_stub,
+                expression_stub_count=expr_stub_count,
             ))
 
     for sql_file, errors in parse_errors_map.items():
@@ -30007,7 +30037,9 @@ def _render_report_markdown(report: ConversionReport) -> str:
             for m in mappings:
                 status = ("❌ Aborted" if getattr(m, "aborted", False)
                           else "❌ Missing" if getattr(m, "missing", False)
-                          else "⚠️ Stub" if m.is_stub else "✅")
+                          else "⚠️ Stub" if m.is_stub
+                          else "⚠️ Partial" if getattr(m, "has_expression_stub", False)
+                          else "✅")
                 mapper_str = ", ".join(m.mapper_methods) if m.mapper_methods else "—"
                 if not m.notes:
                     m.notes = ""
@@ -30875,6 +30907,51 @@ def _render_report_markdown(report: ConversionReport) -> str:
         for _pk, _cn in sorted(_MISSING_OVERLOAD_CALLSITES.items()):
             lines.append(f"| `{_pk}` | {_cn} |")
 
+    # #168：throw-at-runtime 桩逐签名归口 —— 每个缺失重载的
+    # (pkg.method(sig), caller) 一一列出，即抛面不再只剩计数。
+    if _UNRESOLVED_CALLEE_POLICY == "throw-at-runtime" and _MISSING_OVERLOADS:
+        _throw_rows = []
+        for _pk, _entries in sorted(_MISSING_OVERLOADS.items()):
+            for _mn, _params, _caller in _entries:
+                _sig = ", ".join(f"{pt} {pn}" for pt, pn in _params)
+                _throw_rows.append((_pk, _mn, _sig, _caller or "?"))
+        if _throw_rows:
+            lines.append("")
+            lines.append(f"### throw-at-runtime 桩清单（{len(_throw_rows)} 个签名）")
+            lines.append("")
+            lines.append("| 包.方法(签名) | caller |")
+            lines.append("|--------------|--------|")
+            for _pk, _mn, _sig, _caller in _throw_rows:
+                lines.append(f"| `{_pk}.{_mn}({_sig})` | `{_caller}` |")
+
+    # #168：表达式占位分级 —— `/* TODO: implement f() */ null` 逐站点
+    # (caller/callee/行号/原因)，含占位的过程在映射表状态列为 ⚠️ Partial。
+    if EXPRESSION_STUB_STATS:
+        _disk_stub_total = sum(getattr(m, "expression_stub_count", 0)
+                               for m in report.procedure_mappings)
+        lines.append("")
+        lines.append(f"## 🧩 表达式占位分级（expression_stub，磁盘标记 {_disk_stub_total} 处"
+                     f" / 发射事件 {len(EXPRESSION_STUB_STATS)} 条）")
+        lines.append("")
+        lines.append("`/* TODO: implement f(…) */ null` 为调用侧表达式静默占位"
+                     "（未解析函数调用折叠为 null）。磁盘标记数按最终发射行"
+                     "（java_logic_lines + DML sql_text）逐过程计数，与产物一致；"
+                     "下表为发射期事件明细（caller/callee/源行号/原因），"
+                     "试探性求值路径可能产生重复事件，已按元组去重。"
+                     "含占位过程在上方映射表状态列记为 ⚠️ Partial，不再标 ✅。")
+        lines.append("")
+        _by_proc = {}
+        for _pn, _sf, _ln, _pid, _callee, _reason in EXPRESSION_STUB_STATS:
+            _by_proc.setdefault((_pid, _sf), []).append((_ln, _callee, _reason))
+        for (_pid, _sf), _sites in sorted(_by_proc.items()):
+            lines.append(f"### `{_pid}`（{_sf}）— {len(_sites)} 站点")
+            lines.append("")
+            lines.append("| 行号 | callee | 原因 |")
+            lines.append("|------|--------|------|")
+            for _ln, _callee, _reason in _sites:
+                lines.append(f"| {_ln or '—'} | `{_callee}` | {_reason} |")
+            lines.append("")
+
     # #162 r4c：abort 策略命中时的整体失败清单 —— 逐条列出未解析 callee
     # 签名（pkg.proc(args) + caller）与受影响 Service，供修复后重转。
     if _ABORT_FAILURES:
@@ -31441,6 +31518,7 @@ def _run_mcp_server():
         DYNAMIC_SQL_NO_CHANNEL.clear()
         DYNAMIC_SQL_OUT_USING.clear()
         DYNAMIC_SQL_CALL_OUT.clear()
+        EXPRESSION_STUB_STATS.clear()
         HANDLER_FOLD_STATS.clear()
         RAISE_LOST_STATS.clear()
         globals()["NULL_PASSTHROUGH_COUNT"] = 0
@@ -32289,6 +32367,7 @@ def main():
     DYNAMIC_SQL_NO_CHANNEL.clear()
     DYNAMIC_SQL_OUT_USING.clear()
     DYNAMIC_SQL_CALL_OUT.clear()
+    EXPRESSION_STUB_STATS.clear()
     EXECUTE_IMMEDIATE_STATS["total"] = 0
     HANDLER_FOLD_STATS.clear()
     RAISE_LOST_STATS.clear()
