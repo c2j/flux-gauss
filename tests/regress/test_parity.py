@@ -43,6 +43,13 @@ PARITY_FIXTURES = [
     # 赋值 → IF 外 concat 的折叠形状（${vFrag} 运行时替换）。
     "issue_155_concat_fragments.sql",
     "issue_165_sql_fragment_vars.sql",
+    # issue #183：issue_144 高差异族 —— 把 dual_engine_diff 的 content
+    # 分歧逐步转成 parity 对拍断言（ratchet 只减不增，PARITY 消化存量）。
+    "issue_144_bind_index.sql",
+    "issue_144_arith_null_prop.sql",
+    "issue_144_boxed_num_compare.sql",
+    "issue_144_inout_modes.sql",
+    "issue_144_cross_type_out.sql",
 ]
 
 MULTI_PACKAGE_FIXTURES = [
@@ -67,10 +74,15 @@ def _service_dir(out_dir: Path) -> Path:
 
 
 def _require_tools():
+    # issue #183：CI（parity job 显式 cargo build --release --bin fluxgauss）
+    # 下工具缺失必须 fail loud 而非静默 skip —— parity 门禁要"真正执行"。
+    in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
     if not RUST_BIN.exists():
-        pytest.skip(f"Rust binary not built: {RUST_BIN}. Run: cargo build --release -p fluxgauss")
+        msg = f"Rust binary not built: {RUST_BIN}. Run: cargo build --release -p fluxgauss"
+        pytest.fail(msg) if in_ci else pytest.skip(msg)
     if not fg.OGSQL_BIN or not os.path.exists(fg.OGSQL_BIN):
-        pytest.skip("ogsql binary not available; set OGSQL_BIN")
+        msg = "ogsql binary not available; set OGSQL_BIN"
+        pytest.fail(msg) if in_ci else pytest.skip(msg)
 
 
 def _run_python(sql_files, out_dir: Path):

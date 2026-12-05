@@ -20,6 +20,12 @@
 #                        exceed 0 up to this budget without failing the run
 #                        (engine_fails / file_set_divs always fail). Used by
 #                        CI while known P1-P3 semantic divergences remain.
+#                        When unset, the budget is read from the repo baseline
+#                        file .dual-diff-baseline (first non-comment line must
+#                        be a non-negative integer). Baseline updates MUST be
+#                        attributed in the PR (+N/-N fixture list) — issue #183.
+#   DUAL_DIFF_BASELINE  optional path override for the baseline file
+#                        (default: <repo>/.dual-diff-baseline).
 #
 # Exit code: 0 = no divergence on any compared file; 1 = divergence found;
 #            2 = tool/usage error.
@@ -56,6 +62,21 @@ command -v "$PYTHON_BIN" >/dev/null 2>&1 || { echo "dual_engine_diff: python not
 [ -x "$OGSQL_BIN" ] || { echo "dual_engine_diff: ogsql not found: $OGSQL_BIN" >&2; exit 2; }
 [ -f "$CONVERTER" ] || { echo "dual_engine_diff: converter not found: $CONVERTER" >&2; exit 2; }
 
+# issue #183：ratchet 基线文件化。DUAL_DIFF_MAX_LINES 未显式给出时从
+# 仓库基线文件读取（首个非注释行必须是非负整数）；基线更新必须在 PR 中
+# 显式归因。基线文件缺失时回退为严格模式（diff_lines 必须为 0）。
+BASELINE_FILE="${DUAL_DIFF_BASELINE:-$REPO_ROOT/.dual-diff-baseline}"
+BUDGET_SRC=""
+if [ -z "${DUAL_DIFF_MAX_LINES:-}" ] && [ -f "$BASELINE_FILE" ]; then
+    DUAL_DIFF_MAX_LINES="$(grep -vE '^[[:space:]]*(#|$)' "$BASELINE_FILE" | head -1 | tr -d '[:space:]')"
+    [ -n "$DUAL_DIFF_MAX_LINES" ] || {
+        echo "dual_engine_diff: baseline file has no budget line: $BASELINE_FILE" >&2
+        exit 2
+    }
+    export DUAL_DIFF_MAX_LINES
+    BUDGET_SRC="$BASELINE_FILE"
+fi
+
 # Normalize generated sources for cross-engine diff (P3 装饰性降噪，
 # devin-issue144-020):
 #  - strip trailing whitespace; collapse path prefix ending in .sql to the
@@ -91,6 +112,10 @@ normalize() {
             }
             $l =~ s/^\s+//;
             if ($is_test) {
+                # assertNotNull 消息实参版本差异属装饰性（issue #183）：
+                # py 侧生成 `assertNotNull(x)`、ru 侧生成
+                # `assertNotNull(x, "...")`。统一剥掉末位字符串实参。
+                $l =~ s{\bassertNotNull\((.*),\s*"(?:[^"\\]|\\.)*"\s*\)}{assertNotNull($1)}g;
                 $l =~ s{(\.(?:put|get|getOrDefault|containsKey)\(\s*")([a-z][A-Za-z0-9_]*")}
                        { my ($pre, $key) = ($1, $2);
                          $key =~ s/([a-z0-9])([A-Z])/$1 . "_" . lc($2)/ge;
@@ -223,6 +248,15 @@ for row in "${summary_rows[@]}"; do
     printf '%-38s %-12s %-28s %s\n' "$stem" "$cat" "$div" "$miss"
 done
 echo ""
+if [ -n "${DUAL_DIFF_MAX_LINES:-}" ]; then
+    if [ -n "$BUDGET_SRC" ]; then
+        echo "budget: DUAL_DIFF_MAX_LINES=$DUAL_DIFF_MAX_LINES (baseline: ${BUDGET_SRC#$REPO_ROOT/})"
+    else
+        echo "budget: DUAL_DIFF_MAX_LINES=$DUAL_DIFF_MAX_LINES (env override)"
+    fi
+else
+    echo "budget: strict (diff_lines must be 0; no DUAL_DIFF_MAX_LINES / baseline)"
+fi
 echo "totals: fixtures=$total_fixtures diverged_files=$total_diverged_files diff_lines=$total_diff_lines engine_fails=$total_engine_fails file_set_divs=$total_set_divs"
 
 # ── 分歧样例（每 fixture 前 $SAMPLE_N 条）──
@@ -242,8 +276,9 @@ fi
 
 # Issue #144 R1-R4 (PR #145 review, gh_comment 4731279926): engine failures
 # and file-set mismatches are divergence too — they must force non-zero exit.
-# DUAL_DIFF_MAX_LINES (optional) budgets known content divergences; it never
-# excuses engine_fails or file_set_divs.
+# DUAL_DIFF_MAX_LINES (optional; falls back to .dual-diff-baseline, issue
+# #183) budgets known content divergences; it never excuses engine_fails or
+# file_set_divs.
 content_ok=0
 if [ -n "${DUAL_DIFF_MAX_LINES:-}" ]; then
     case "$DUAL_DIFF_MAX_LINES" in
