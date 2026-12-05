@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_169_jsmx_count_into.sql",
+  "package_name": "issue_169_jsmx_count_into",
+  "files": {
+    "Service.java": "0656333979c1ef7f",
+    "Mapper.java": "fd52bdf96243f769",
+    "Mapper.xml": "2da9001f71410a2a",
+    "ServiceTest.java": "1fc489e9bc7915ea"
+  }
+}
