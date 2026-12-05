@@ -1,0 +1,14 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface I176177Mapper {
+
+    // {FIXTURES_ROOT}/issue_176_177_ru.sql:24 — pkg_i176_177.prc_map_local
+    int insertTI176177(@Param("pId") Long pId, @Param("vX") String vX);
+    // {FIXTURES_ROOT}/issue_176_177_ru.sql:42 — pkg_i176_177.prc_loop_escape
+    int insertTI176177_1(@Param("pId") Long pId, @Param("vI") Long vI);
+    // {FIXTURES_ROOT}/issue_176_177_ru.sql:42 — pkg_i176_177.prc_loop_escape
+    Long selectTI176177(@Param("pId") Long pId);
+}

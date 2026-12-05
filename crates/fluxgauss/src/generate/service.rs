@@ -430,7 +430,7 @@ pub fn write_service_class(
 
     let has_any_array_vars = pkg.procedures.iter().any(|p| p.has_array_vars);
 
-    for proc in &pkg.procedures {
+    for proc in pkg.procedures.iter_mut() {
         w.blank();
         let method = build_service_method(proc, &mapper_var, &object_pkg_var_names, &pkg.package_vars, debug, tx_mode);
         for line in method.split('\n') {
@@ -1961,6 +1961,9 @@ pub(crate) fn segment_transaction_commits(
     };
 
     // ── Emit ──
+    // Issue #176: keep the pre-segmentation body so the post-emit
+    // boundedness check below can fail closed to a single transaction.
+    let orig_body_lines = body_lines.clone();
     let mut out: Vec<String> = Vec::with_capacity(n + 64);
     let mut i = 0usize;
     let mut in_segment = false;
@@ -2031,9 +2034,18 @@ pub(crate) fn segment_transaction_commits(
         }
         let mut l = work;
         if l.contains("// COMMIT;") {
+            // Only commits that actually got a segment boundary (top-level
+            // splits or accepted nested units) may claim "tx segment" — a
+            // nested commit rejected by the break/continue guard stays
+            // inline and must disclose as unsegmented (issue #176).
+            let is_segmented = wrapped && (top_commits.contains(&idx) || unit_ok_commits.contains(&idx));
             l = l.replace(
                 "// COMMIT;",
-                if wrapped { "// COMMIT → tx segment" } else { "// [TRANSACTION_BOUNDARY: unsegmented] COMMIT;" },
+                if is_segmented {
+                    "// COMMIT → tx segment"
+                } else {
+                    "// [TRANSACTION_BOUNDARY: unsegmented] COMMIT;"
+                },
             );
         }
         if wrapped && epilogue_idx != Some(idx) {
@@ -2191,6 +2203,29 @@ pub(crate) fn segment_transaction_commits(
         stats.state_classes = Vec::new(); // emitted inline (local class)
     }
 
+    // Issue #176 fail-closed: the IR may prove a `while (true)` loop
+    // bounded via `break <label>`/`return`, but segmentation can drop or
+    // rebind that terminator across a `executeWithoutResult` lambda
+    // boundary — shipping that shape hangs the generated unit tests.
+    // Re-run the termination analysis on the EMITTED lines; when the
+    // pre-segmentation body was provably bounded but the emitted body is
+    // not, restore the original body and mark every commit unsegmented
+    // (single transaction + disclosure marker) rather than emit a dead
+    // loop. Bodies already unbounded before segmentation keep the
+    // historical behavior — test/IT gating disables them either way.
+    if !crate::generate::loops::has_unbounded_loop(&orig_body_lines) && crate::generate::loops::has_unbounded_loop(&out)
+    {
+        *body_lines = orig_body_lines;
+        for &c in &commit_idx {
+            body_lines[c] =
+                "// [TRANSACTION_BOUNDARY: unsegmented — emitted loop not provably bounded] COMMIT;".to_string();
+        }
+        stats.segmented_commits = 0;
+        stats.unsegmented_commits = commit_idx.len();
+        stats.used_template = false;
+        return stats;
+    }
+
     *body_lines = out;
     stats
 }
@@ -2267,7 +2302,7 @@ fn emit_tx_block(
 }
 
 fn build_service_method(
-    proc: &crate::types::ProcedureInfo,
+    proc: &mut crate::types::ProcedureInfo,
     mapper_name: &str,
     object_pkg_var_names: &[String],
     package_vars: &std::collections::HashMap<String, crate::types::VarInfo>,
@@ -2375,7 +2410,40 @@ fn build_service_method(
                 }
                 // Check if this local var was promoted to AtomicReference for OUT param usage
                 if let Some(inner_type) = proc.out_local_vars.get(&var_name.to_lowercase()) {
-                    body_lines.push(crate::generate::service::atomic_ref_decl(inner_type, &var_java));
+                    // Issue #177: a declare-section initializer
+                    // (`v_map map_object := map_object.map_object()`) must
+                    // seed the carrier — dropping it leaves a null referent
+                    // and every `.get()`-based map access NPEs. When no
+                    // initializer exists but the body uses the var as a map
+                    // (Object inner + `((Map) v).put`/`getOrDefault` reads),
+                    // seed an empty map instead of null so ADT-lowered
+                    // carriers never start null.
+                    let seed = proc
+                        .local_var_defaults
+                        .get(&var_name.to_lowercase())
+                        // TODO/unresolved-fn stub defaults keep the
+                        // type-faithful ar_seed (batch4c contract — the
+                        // stub is already graded via unresolved_calls).
+                        .filter(|d| !d.contains("fluxgaussUnresolvedFn") && !d.contains("TODO"))
+                        .map(|d| coerce_default_value(inner_type, d, Some(proc)))
+                        .or_else(|| {
+                            (inner_type.trim() == "Object"
+                                && proc.java_logic_lines.iter().any(|l| {
+                                    l.contains(&format!("((java.util.Map<String, Object>) {}).put(", var_java))
+                                        || l.contains(&format!("{}.getOrDefault(", var_java))
+                                        || l.contains(&format!("{}.put(", var_java))
+                                        || l.contains(&format!("{}.get(\"", var_java))
+                                        || l.contains(&format!("_adItem({},", var_java))
+                                        || l.contains(&format!("_adMap({}", var_java))
+                                        || l.contains(&format!("_adCount({}", var_java))
+                                }))
+                            .then(|| "new java.util.HashMap<>()".to_string())
+                        })
+                        .unwrap_or_else(|| ar_seed_literal(inner_type).to_string());
+                    body_lines.push(format!(
+                        "AtomicReference<{}> {} = new AtomicReference<>({});",
+                        inner_type, var_java, seed
+                    ));
                 } else {
                     let default_val = proc
                         .local_var_defaults
@@ -2905,6 +2973,11 @@ fn build_service_method(
         // @Transactional would nest them and defeat per-segment commit.
         result.retain(|l| l.trim() != "@Transactional");
     }
+    // Issue #176: expose the FINAL emitted body so test/IT generators can
+    // run termination analysis on what actually ships — the IR lines may
+    // prove a loop bounded via `break <label>` that segmentation dropped
+    // or rebound across a lambda boundary.
+    proc.emitted_body_lines = body_lines.clone();
     for line in indent_java_body(&body_lines, "        ") {
         result.push(line);
     }
@@ -4314,8 +4387,8 @@ mod tests {
         proc.cursor_decls.insert("c_last_inst".to_string(), "select 1".to_string());
         proc.cursor_decls.insert("a_first_cursor".to_string(), "select 1".to_string());
         let pkg_vars = std::collections::HashMap::new();
-        let out1 = build_service_method(&proc, "detCursorOrderMapper", &[], &pkg_vars, false, "segment");
-        let out2 = build_service_method(&proc, "detCursorOrderMapper", &[], &pkg_vars, false, "segment");
+        let out1 = build_service_method(&mut proc, "detCursorOrderMapper", &[], &pkg_vars, false, "segment");
+        let out2 = build_service_method(&mut proc, "detCursorOrderMapper", &[], &pkg_vars, false, "segment");
         assert_eq!(out1, out2, "two invocations must be byte-identical");
         let i_a = out1.find("Object aFirstCursor = null;").expect("aFirstCursor decl");
         let i_c1 = out1.find("Object cLastInst = null;").expect("cLastInst decl");
@@ -4489,5 +4562,101 @@ mod tests {
         assert!(content.contains("// COMMIT → tx segment"), "{}", content);
         assert!(!content.contains("[TRANSACTION_BOUNDARY: unsegmented]"), "{}", content);
         assert!(content.contains("__st.vX"), "{}", content);
+    }
+
+    #[test]
+    fn test_transaction_labeled_break_survives_segmentation() {
+        // Issue #176: `break <label>` terminating a `while (true)` must
+        // survive COMMIT segmentation — the label and the break stay inside
+        // the same segment lambda, and the emitted body must still prove
+        // bounded (no dead loop).
+        let mut proc = make_proc("goto_escape");
+        proc.local_vars.insert("vI".into(), "Long".into());
+        proc.java_logic_lines = vec![
+            "Long vI = 0L;".into(),
+            "try {".into(),
+            "    mainLoop: while (true) {".into(),
+            "        vI = vI + 1;".into(),
+            "        if (vI > 3) {".into(),
+            "            break mainLoop;".into(),
+            "        }".into(),
+            "        if (vI == 2) {".into(),
+            "            // COMMIT;".into(),
+            "        }".into(),
+            "    }".into(),
+            "} catch (Exception __e1) {".into(),
+            "    throw new BusinessException(__SQLERRM__, __e1);".into(),
+            "}".into(),
+            "return;".into(),
+        ];
+        let mut pkg = make_pkg("pkg_lblbrk", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+            "segment",
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/LblbrkService.java"))
+                .unwrap();
+        assert!(content.contains("mainLoop: while (true)"), "label must survive:\n{}", content);
+        assert!(content.contains("break mainLoop;"), "labeled break must survive:\n{}", content);
+        assert!(content.contains("executeWithoutResult(txStatus -> {"), "{}", content);
+        assert!(content.contains("// COMMIT → tx segment"), "{}", content);
+        // The emitted body — not just the IR — must prove the loop bounded.
+        let emitted = &pkg.procedures[0].emitted_body_lines;
+        assert!(!emitted.is_empty(), "emitted_body_lines must be populated");
+        assert!(
+            !crate::generate::loops::has_unbounded_loop(emitted),
+            "emitted body must not contain an unbounded loop:\n{}",
+            emitted.join("\n")
+        );
+    }
+
+    #[test]
+    fn test_transaction_commit_inside_break_unit_stays_unsegmented() {
+        // Issue #176: a nested commit whose enclosing statement contains
+        // `break`/`continue` cannot be wrapped in a lambda (the terminator
+        // would rebind) — it must disclose as unsegmented.
+        let mut proc = make_proc("break_unit");
+        proc.local_vars.insert("vX".into(), "Long".into());
+        proc.java_logic_lines = vec![
+            "Long vX = 0L;".into(),
+            "try {".into(),
+            "    while (true) {".into(),
+            "        vX = vX + 1;".into(),
+            "        if (vX > 0) {".into(),
+            "            // COMMIT;".into(),
+            "            break;".into(),
+            "        }".into(),
+            "    }".into(),
+            "} catch (Exception __e1) {".into(),
+            "    throw new BusinessException(__SQLERRM__, __e1);".into(),
+            "}".into(),
+            "return;".into(),
+        ];
+        let mut pkg = make_pkg("pkg_brk", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+            "segment",
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/BrkService.java")).unwrap();
+        assert!(content.contains("[TRANSACTION_BOUNDARY: unsegmented]"), "{}", content);
+        assert!(!content.contains("// COMMIT → tx segment"), "{}", content);
     }
 }

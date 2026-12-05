@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.I176177Mapper">
+
+    <!-- Source: {FIXTURES_ROOT}/issue_176_177_ru.sql:24-37 — pkg_i176_177.prc_map_local.insertTI176177 -->
+    <insert id="insertTI176177">
+        INSERT INTO t_i176_177 (id, v) VALUES (#{pId, jdbcType=NUMERIC, javaType=Long}, #{vX, jdbcType=VARCHAR, javaType=String})
+    </insert>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_176_177_ru.sql:42-59 — pkg_i176_177.prc_loop_escape.insertTI176177_1 -->
+    <insert id="insertTI176177_1">
+        INSERT INTO t_i176_177 (id, v) VALUES (#{pId, jdbcType=NUMERIC, javaType=Long}, 'iter' || #{vI, jdbcType=BIGINT, javaType=Long})
+    </insert>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_176_177_ru.sql:42-59 — pkg_i176_177.prc_loop_escape.selectTI176177 -->
+    <select id="selectTI176177" parameterType="long" resultType="long">
+        select COUNT(*) FROM t_i176_177 WHERE id = #{pId, jdbcType=NUMERIC, javaType=Long}
+                LIMIT 1
+    </select>
+
+</mapper>

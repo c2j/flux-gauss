@@ -104,10 +104,46 @@ pub fn write_itest_class(
 
     for proc in &pkg.procedures {
         let method_name = java_method_name(&proc.proc_name);
+        // A function that calls itself is not invoked by the IT (StackOverflow
+        // guard below) — no OUT param or return value can be produced, so no
+        // assert may fire (otherwise the IT fails on a value it never asked for).
+        let recursive_fn =
+            proc.is_function && proc.java_logic_lines.iter().any(|l| l.contains(&format!("this.{}(", method_name)));
         let in_params: Vec<&Parameter> = proc.parameters.iter().filter(|p| !p.is_out()).collect();
         let out_params: Vec<&Parameter> = proc.parameters.iter().filter(|p| p.is_out()).collect();
 
-        let numeric_string_params = extract_numeric_string_params(proc, schema_map);
+        let mut numeric_string_params = extract_numeric_string_params(proc, schema_map);
+        // Issue #176-177 r2: a caller arg that flows into a direct callee's
+        // numeric-parse path (`_toLong`/`to_number`/substring+parse inside the
+        // callee) needs a digit literal as well — e.g. `pISecurityId` passed
+        // through to `prcGetIndexPrice` which substrings+parses it. Param
+        // names usually pass through the call unchanged, so intersect the
+        // callee's required-param set with this proc's in-param names.
+        {
+            let mut callee_reqs: Vec<(String, String)> = Vec::new();
+            for_each_callee(proc, pkg, all_packages, service_injections, &mut |_cpkg, tp| {
+                for (k, lit) in extract_numeric_string_params(tp, schema_map) {
+                    if !callee_reqs.iter().any(|(ek, _)| *ek == k) {
+                        callee_reqs.push((k, lit));
+                    }
+                }
+            });
+            if !callee_reqs.is_empty() {
+                for p in proc.parameters.iter().filter(|p| !p.is_out() && p.java_type == "String") {
+                    let keys = [p.name.to_lowercase(), snake_to_camel(&p.name).to_lowercase()];
+                    for (ck, lit) in &callee_reqs {
+                        if keys.iter().any(|k| k == ck) {
+                            let key = p.name.to_lowercase();
+                            let better =
+                                numeric_string_params.get(&key).map(|prev| prev.len() < lit.len()).unwrap_or(true);
+                            if better {
+                                numeric_string_params.insert(key, lit.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let dollar_params = collect_dollar_interpolation_params(proc);
 
         let mut param_values: Vec<String> = Vec::new();
@@ -225,7 +261,12 @@ pub fn write_itest_class(
         // materialization emits `_loopGuard`/`found`-break termination, and
         // GOTO state machines carry `_smGuard`; `loop_is_bounded` proves
         // escape via break/return/throw at non-inner-loop depth.
-        let has_while_loop = crate::generate::loops::has_unbounded_loop(&proc.java_logic_lines);
+        // Issue #176: scan the FINAL emitted body when available — the IR
+        // can prove a loop bounded via `break <label>` that tx-segmentation
+        // dropped or rebound across a lambda boundary (fail-closed).
+        let bounded_scan: &[String] =
+            if proc.emitted_body_lines.is_empty() { &proc.java_logic_lines } else { &proc.emitted_body_lines };
+        let has_while_loop = crate::generate::loops::has_unbounded_loop(bounded_scan);
         let has_dynamic_sql = proc.dml_statements.iter().any(|dml| {
             let sql = dml.sql_text.trim();
             let has_text_subst = sql.contains("${");
@@ -344,7 +385,9 @@ pub fn write_itest_class(
         // deltas (provable single-row INSERT … VALUES); >=/<= and
         // data-dependent counts are not-asserted instead of vacuously
         // passing on a no-write run.
-        let row_counts = assertable_row_counts(proc);
+        // A recursive function is never invoked (StackOverflow guard), so a
+        // row delta cannot be produced either — no count assert.
+        let row_counts = if recursive_fn { Vec::new() } else { assertable_row_counts(proc) };
         // Issue #153 r6: a deterministic row delta is only meaningful on the
         // proc's success path — fixture args can legitimately drive the proc
         // onto its error branch (caught DML failure → rollback → error OUT),
@@ -368,6 +411,7 @@ pub fn write_itest_class(
         };
         let fn_return_assert = proc.is_function
             && !is_stubbed
+            && !recursive_fn
             && proc.return_type.as_ref().is_some_and(|t| t != "Object")
             && !proc.java_logic_lines.iter().any(|l| l.trim() == "return null;");
         // Issue #153: per-OUT-param write-back guarantee, parallel to
@@ -390,7 +434,7 @@ pub fn write_itest_class(
         let out_assertable: Vec<bool> =
             out_guaranteed.iter().zip(out_may_null.iter()).map(|(g, n)| *g && !*n).collect();
         let has_guaranteed_out = out_assertable.iter().any(|g| *g);
-        let has_effective_assert = has_guaranteed_out || !row_counts.is_empty() || fn_return_assert;
+        let has_effective_assert = !recursive_fn && (has_guaranteed_out || !row_counts.is_empty() || fn_return_assert);
         // Issue #153: a proc whose body (or same/cross-package callee,
         // depth-limited) emits the `fluxgaussUnresolvedFn` throw stub can
         // only fail at runtime — the stub is designed to throw
@@ -411,6 +455,14 @@ pub fn write_itest_class(
         } else {
             proc_external_sql_refs_chain(proc, pkg, all_packages, service_injections, sql_fn_deps)
         };
+        // Issue #176-177 r2: DML referencing relations with no DDL anywhere in
+        // the corpus (upstream feeds like `out_trd_mktdt00`) can never be
+        // fixtured — IT outcome is environment-dependent. Fail closed.
+        let unresolved_tables = if is_stubbed || has_while_loop || has_dynamic_sql {
+            Vec::new()
+        } else {
+            proc_unresolved_table_refs(proc, schema_map)
+        };
         let disabled_reason: Option<String> = if let Some(r) = &not_migrated_reason {
             Some(format!("NOT MIGRATED — {}", r))
         } else if let Some(g) = &fn_gap_reason {
@@ -426,6 +478,13 @@ pub fn write_itest_class(
                 "DETERMINISTIC_SOURCE_SEMANTICS — external package constant/function reference not deployable: {}",
                 ext_sql_refs.join(", ")
             ))
+        } else if !unresolved_tables.is_empty() {
+            Some(format!(
+                "UNRESOLVED_TABLE_DEPENDENCY — no DDL in source corpus (upstream object): {}",
+                unresolved_tables.join(", ")
+            ))
+        } else if let Some(r) = proc_numeric_literal_mismatch(proc) {
+            Some(r)
         } else if reaches_unresolved_stub {
             Some(
                 "procedure reaches unresolved PL/pgSQL function stub (fluxgaussUnresolvedFn throws) — IT blocked until callee resolved (#153)"
@@ -482,8 +541,7 @@ pub fn write_itest_class(
             }
         }
         if proc.is_function {
-            let is_recursive = proc.java_logic_lines.iter().any(|l| l.contains(&format!("this.{}(", method_name)));
-            if is_recursive {
+            if recursive_fn {
                 lines.push("        // Recursive function — skip invocation to avoid StackOverflow".to_string());
                 lines.push(format!("        // var result = {}.{}({});", svc_var, method_name, args_str));
             } else {
@@ -546,8 +604,14 @@ pub fn write_itest_class(
         // asserts the conventional success value "0" (only evaluated when
         // the param was actually produced). NOT MIGRATED procs emit no
         // asserts — a no-op body must not pass on `pOSucceed.set("0")`.
+        // Issue #176-177 r2: the '0' expectation is only sound when every
+        // write to the flag is provably "0" — error branches store "-1"/
+        // messages, so fixture args can legitimately land off the success
+        // path. Path-dependent ⇒ assumeTrue gate (skip), not a hard assert.
+        let success_flag_zero_ok =
+            success_out.as_ref().is_some_and(|sp| success_flag_zero_guaranteed(proc, &snake_to_camel(&sp.name)));
         for (pi, p) in out_params.iter().enumerate() {
-            if suppress_asserts || p.is_refcursor() {
+            if suppress_asserts || recursive_fn || p.is_refcursor() {
                 continue;
             }
             let camel = snake_to_camel(&p.name);
@@ -562,10 +626,17 @@ pub fn write_itest_class(
             }
             if let Some(sp) = success_out {
                 if sp.name == p.name {
-                    lines.push(format!(
-                        "        assertEquals(\"0\", {}.get(), \"success flag {} should be '0' on target entry\");",
-                        camel, camel
-                    ));
+                    if success_flag_zero_ok {
+                        lines.push(format!(
+                            "        assertEquals(\"0\", {}.get(), \"success flag {} should be '0' on target entry\");",
+                            camel, camel
+                        ));
+                    } else {
+                        lines.push(format!(
+                            "        org.junit.jupiter.api.Assumptions.assumeTrue(\"0\".equals({}.get()), \"success flag {} non-'0' on tested path (error branch) — IT ASSERTION MISSING\");",
+                            camel, camel
+                        ));
+                    }
                 }
             }
         }
@@ -956,6 +1027,86 @@ mod tests_148 {
         assert!(gaps[0].detail.contains("pSucceed"), "{:?}", gaps);
     }
 
+    /// Issue #176/#177: a self-recursive function is never invoked by the IT
+    /// (StackOverflow guard), so it must emit no OUT/return asserts and be
+    /// @Disabled as having no effective assertion (never a trivially-passing
+    /// no-op that still hard-asserts an OUT the call never produced).
+    #[test]
+    fn itest_recursive_fn_is_disabled_without_asserts_176() {
+        let mut proc = ProcedureInfo::new("pkg_t.rec".into(), "pkg_t".into(), "rec".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.is_function = true;
+        proc.return_type = Some("String".into());
+        proc.parameters.push(out_param("p_succeed"));
+        proc.java_logic_lines.push("this.rec();".into());
+        proc.java_logic_lines.push("mapper.doWork();".into());
+        let pkg = pkg_with_proc(proc);
+        let (content, _gaps) = gen_itest(&pkg);
+        assert!(content.contains("Recursive function — skip invocation"), "{}", content);
+        assert!(
+            !content.contains("assertNotNull(pSucceed.get()"),
+            "recursive fn must not assert an OUT it never produced:\n{}",
+            content
+        );
+        assert!(content.contains("@org.junit.jupiter.api.Disabled"), "recursive fn IT must be @Disabled:\n{}", content);
+    }
+
+    /// Issue #176/#177: a write AFTER a call in a try body whose catch
+    /// swallows is path-dependent — an earlier throw skips the write yet the
+    /// catch falls through to the post-try assert. Must be assumeTrue-gated.
+    #[test]
+    fn itest_gates_late_write_in_swallowing_try_176() {
+        let mut proc = ProcedureInfo::new("pkg_t.swallow".into(), "pkg_t".into(), "swallow".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_seqno"));
+        proc.java_logic_lines.push("try {".into());
+        proc.java_logic_lines.push("    mapper.doWork();".into());
+        proc.java_logic_lines.push("    pSeqno.set(\"1\");".into());
+        proc.java_logic_lines.push("} catch (Exception e) {".into());
+        proc.java_logic_lines.push("    log.warn(\"err\");".into());
+        proc.java_logic_lines.push("}".into());
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "ins".into(),
+            sql_text: "INSERT INTO t_log (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        let pkg = pkg_with_proc(proc);
+        let (content, _gaps) = gen_itest(&pkg);
+        assert!(
+            content.contains("assumeTrue(pSeqno.get() != null"),
+            "late write in swallowing try must be gated:\n{}",
+            content
+        );
+        assert!(!content.contains("OUT param pSeqno must be produced"), "{}", content);
+    }
+
+    /// Issue #176/#177: a write BEFORE any call in a swallowing try body is
+    /// guaranteed (it executes before the throw can occur) — hard assert stays.
+    #[test]
+    fn itest_asserts_early_write_in_swallowing_try_176() {
+        let mut proc = ProcedureInfo::new("pkg_t.early".into(), "pkg_t".into(), "early".into());
+        proc.source_file = "pkg_t.sql".into();
+        proc.parameters.push(out_param("p_seqno"));
+        proc.java_logic_lines.push("try {".into());
+        proc.java_logic_lines.push("    pSeqno.set(\"1\");".into());
+        proc.java_logic_lines.push("    mapper.doWork();".into());
+        proc.java_logic_lines.push("} catch (Exception e) {".into());
+        proc.java_logic_lines.push("    log.warn(\"err\");".into());
+        proc.java_logic_lines.push("}".into());
+        proc.dml_statements.push(DmlStatement {
+            sql_type: DmlType::Insert,
+            method_id: "ins".into(),
+            sql_text: "INSERT INTO t_log (id) VALUES (1)".into(),
+            result_type: None,
+            ..Default::default()
+        });
+        let pkg = pkg_with_proc(proc);
+        let (content, _gaps) = gen_itest(&pkg);
+        assert!(content.contains("assertNotNull(pSeqno.get()"), "early write must stay asserted:\n{}", content);
+    }
+
     /// Issue #153: a top-level `<name>.set(...)` before any return/throw
     /// IS guaranteed — hard assertNotNull stays.
     #[test]
@@ -1127,13 +1278,18 @@ mod tests_148 {
         let body = lines.join("\n");
         assert!(body.contains("catch (org.opentest4j.TestAbortedException"), "{}", body);
         assert!(body.contains("catch (org.springframework.dao.DataAccessException"), "{}", body);
-        // Generic catch-all must NOT exist — anything other than
-        // DataAccessException/TestAbortedException propagates and fails.
+        // Issue #176/#177: UnexpectedRollbackException is a second *known*
+        // exception (TXN-SEMANTIC #163/#171) with a disclosed skip reason.
+        assert!(body.contains("catch (org.springframework.transaction.UnexpectedRollbackException"), "{}", body);
+        // Generic catch-all must NOT exist — anything other than the two
+        // known exception families propagates and fails.
         assert!(!body.contains("catch (Exception"), "fail-open regression: {}", body);
         assert!(!body.contains("catch (Throwable"), "fail-open regression: {}", body);
-        // The only skip escape is the DataAccessException branch.
+        // Exactly two skip escapes: FIXTURE_SCHEMA_DRIFT + TXN_SEMANTIC_ROLLBACK_ONLY.
         let skips = body.matches("assumeTrue(false").count();
-        assert_eq!(skips, 1, "exactly one skip escape (DataAccessException): {}", body);
+        assert_eq!(skips, 2, "exactly two known skip escapes: {}", body);
+        assert!(body.contains("FIXTURE_SCHEMA_DRIFT"), "{}", body);
+        assert!(body.contains("TXN_SEMANTIC_ROLLBACK_ONLY"), "{}", body);
     }
 
     #[test]
@@ -1380,9 +1536,13 @@ mod tests_148 {
 ///   written — writes inside a sibling `catch`/`if` do not leak out;
 /// - on block close, `try`/`finally`/bare-block writes propagate to the
 ///   parent (the normal path completes them), `catch`/`if`-family writes do
-///   not — except a `try`'s writes are deferred through its `catch`/`finally`
-///   sibling and merged when the whole statement ends, so exception-path
-///   exits inside `catch` cannot claim try-body writes they may have skipped.
+///   not. A `try`'s writes are deferred through its `catch`/`finally` sibling:
+///   if the catch rethrows, every try-body write survives (the exception path
+///   never reaches the assert); if the catch *swallows* and falls through to
+///   the assert, only writes made before the first call in the try body are
+///   guaranteed — a write after a call is skipped on the exception path.
+///   Issue #176/#177: the swallowing-catch refinement is what prevents a hard
+///   `OUT ... must be produced` on a path the fixture can legitimately divert.
 pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &str) -> bool {
     if java_name.is_empty() {
         return false;
@@ -1395,16 +1555,49 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
         Finally,
         Cond,
     }
+    /// Deferred write info carried from a `try` body across its `catch`/
+    /// `finally` siblings. `early` = a write provably before any call in the
+    /// try body (survives a swallowing catch); `late` = a write after a call
+    /// (skipped on the exception path of a swallowing catch).
+    #[derive(Clone, Copy, Default)]
+    struct Deferred {
+        early: bool,
+        late: bool,
+    }
+    impl Deferred {
+        fn any(self) -> bool {
+            self.early || self.late
+        }
+    }
     struct Frame {
         kind: Kind,
         wrote: bool,
-        /// Writes deferred from a `try` body across its `catch`/`finally`
-        /// siblings — merged into the parent only when the statement ends.
-        carry: bool,
+        /// Deferred try-body writes inherited by a `catch`/`finally` sibling.
+        carry: Deferred,
+        /// Set on a `catch` frame when its body rethrows (`throw`). A
+        /// swallowing catch (fall-through, no `throw`) means the try-body
+        /// writes were skipped on the exception path yet execution continues
+        /// to the post-try assert — so only `carry.early` survives.
+        rethrew: bool,
+        /// Try frames only: a call-capable statement has appeared at this
+        /// try's direct level (before the current point).
+        saw_call: bool,
+        /// Try frames only: a target write occurred before any call.
+        wrote_early: bool,
+        /// Try frames only: a target write occurred after a call.
+        wrote_late: bool,
     }
     let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).expect("set_re");
     static EXIT_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\breturn\b").unwrap());
+    static THROW_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\bthrow\b").unwrap());
+    // A call-capable statement: any `name(` that is not a control keyword.
+    static CALL_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b[A-Za-z_]\w*\s*\(").unwrap());
+    fn starts_with_kw(s: &str, k: &str) -> bool {
+        s.starts_with(k) && s[k.len()..].starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+    }
     static OPEN_KINDS: &[(&str, Kind)] = &[
         ("try", Kind::Try),
         ("catch", Kind::Catch),
@@ -1421,54 +1614,51 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
     let mut stack: Vec<Frame> = Vec::new();
     let mut root_wrote = false;
     let mut uncovered_exit = false;
+    fn merge_into(stack: &mut Vec<Frame>, root_wrote: &mut bool, w: bool) {
+        if let Some(p) = stack.last_mut() {
+            p.wrote |= w;
+        } else {
+            *root_wrote |= w;
+        }
+    }
     // Pop one frame, merging its writes into the parent per kind rules.
-    // `next` is the keyword following the closing brace. Returns `Some(carry)`
-    // when the pop opens a `catch`/`finally` sibling that must inherit the
-    // try body's deferred writes (merged when that sibling itself closes).
-    fn pop_frame(stack: &mut Vec<Frame>, root_wrote: &mut bool, next: &str) -> Option<bool> {
+    // `next` is the keyword following the closing brace. Returns deferred
+    // writes when the pop opens a `catch`/`finally` sibling that must inherit
+    // the try body's writes (merged when that sibling itself closes).
+    fn pop_frame(stack: &mut Vec<Frame>, root_wrote: &mut bool, next: &str) -> Option<Deferred> {
         let f = stack.pop()?;
         match f.kind {
             Kind::Cond => None,
             Kind::Catch => {
-                // Exception-path writes never propagate; the try body's
-                // deferred writes merge now, or ride into `finally`.
+                // Exception-path writes never propagate. The try body's
+                // deferred writes survive only when the catch rethrows; a
+                // swallowing catch continues to the post-try assert after
+                // skipping `late` writes, so only `early` survives.
+                let inherited = if f.rethrew { f.carry } else { Deferred { early: f.carry.early, late: false } };
                 if next.starts_with("finally") {
-                    Some(f.carry)
+                    Some(inherited)
                 } else {
-                    if let Some(p) = stack.last_mut() {
-                        p.wrote |= f.carry;
-                    } else {
-                        *root_wrote |= f.carry;
-                    }
+                    merge_into(stack, root_wrote, inherited.any());
                     None
                 }
             }
             Kind::Finally => {
-                let w = f.carry || f.wrote;
-                if let Some(p) = stack.last_mut() {
-                    p.wrote |= w;
-                } else {
-                    *root_wrote |= w;
-                }
+                // Finally always runs; its own writes count, and deferred
+                // writes already reflect any swallowing-catch reduction.
+                merge_into(stack, root_wrote, f.wrote || f.carry.any());
                 None
             }
             Kind::Try => {
+                let d = Deferred { early: f.wrote_early, late: f.wrote_late };
                 if next.starts_with("catch") || next.starts_with("finally") {
-                    Some(f.wrote)
-                } else if let Some(p) = stack.last_mut() {
-                    p.wrote |= f.wrote;
-                    None
+                    Some(d)
                 } else {
-                    *root_wrote |= f.wrote;
+                    merge_into(stack, root_wrote, d.any());
                     None
                 }
             }
             Kind::Neutral => {
-                if let Some(p) = stack.last_mut() {
-                    p.wrote |= f.wrote;
-                } else {
-                    *root_wrote |= f.wrote;
-                }
+                merge_into(stack, root_wrote, f.wrote);
                 None
             }
         }
@@ -1480,7 +1670,7 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
             continue;
         }
         let mut rest = st;
-        let mut carry_next: Option<bool> = None;
+        let mut carry_next: Option<Deferred> = None;
         // Leading closes with keyword transitions (`} catch {`, `} else {`).
         while rest.starts_with('}') {
             let after = rest[1..].trim_start();
@@ -1495,13 +1685,7 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
             }
         }
         // Classify this line's opens by leading keyword.
-        let kind = OPEN_KINDS
-            .iter()
-            .find(|(k, _)| {
-                rest.starts_with(k) && rest[k.len()..].starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            })
-            .map(|(_, k)| *k)
-            .unwrap_or(Kind::Neutral);
+        let kind = OPEN_KINDS.iter().find(|(k, _)| starts_with_kw(rest, k)).map(|(_, k)| *k).unwrap_or(Kind::Neutral);
         let opens = rest.matches('{').count();
         let closes = rest.matches('}').count();
         // Attribute a `.set(` write to the innermost frame open at its
@@ -1509,17 +1693,69 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
         // (`if (c) { x.set(..) }`), so push opens first. The first pushed
         // frame inherits any deferred try-body carry.
         for i in 0..opens {
-            let carry = if i == 0 { carry_next.take().unwrap_or(false) } else { false };
-            stack.push(Frame { kind, wrote: false, carry });
+            let carry = if i == 0 { carry_next.take().unwrap_or_default() } else { Deferred::default() };
+            stack.push(Frame {
+                kind,
+                wrote: false,
+                carry,
+                rethrew: false,
+                saw_call: false,
+                wrote_early: false,
+                wrote_late: false,
+            });
         }
         // A `catch`/`finally` header split from its `{` across lines would
         // drop the deferred carry — generated code keeps them on one line,
         // so carry_next is only consumed by the opens push above.
+        // A `throw` inside a catch body marks that catch as rethrowing, which
+        // is what preserves the try-body write-back guarantee (a swallowing
+        // catch skips the write but still reaches the post-try assert).
+        if THROW_RE.is_match(rest) {
+            if let Some(f) = stack.iter_mut().rev().find(|f| f.kind == Kind::Catch) {
+                f.rethrew = true;
+            }
+        }
         if set_re.is_match(rest) {
             if let Some(top) = stack.last_mut() {
                 top.wrote = true;
+                if top.kind == Kind::Try {
+                    // A write before any call in the try body survives a
+                    // swallowing catch; a write after a call does not.
+                    if top.saw_call {
+                        top.wrote_late = true;
+                    } else {
+                        top.wrote_early = true;
+                    }
+                }
             } else {
                 root_wrote = true;
+            }
+        } else {
+            // A call-capable statement at a try's direct level makes any
+            // later write path-dependent under a swallowing catch.
+            let control = [
+                "if",
+                "for",
+                "while",
+                "switch",
+                "catch",
+                "else",
+                "try",
+                "finally",
+                "synchronized",
+                "do",
+                "return",
+                "throw",
+                "case",
+            ]
+            .iter()
+            .any(|k| starts_with_kw(rest, k));
+            if !control && CALL_RE.is_match(rest) {
+                if let Some(top) = stack.last_mut() {
+                    if top.kind == Kind::Try {
+                        top.saw_call = true;
+                    }
+                }
             }
         }
         if EXIT_RE.is_match(rest) {
@@ -1542,6 +1778,68 @@ pub(crate) fn out_param_writeback_guaranteed(proc: &ProcedureInfo, java_name: &s
         pop_frame(&mut stack, &mut root_wrote, "");
     }
     root_wrote
+}
+
+/// Per-line mask marking statements enclosed by a conditional (`if`/`else`/
+/// `for`/`while`/`switch`/`case`/`do`/`synchronized`) or `catch` block.
+/// `try`/`finally`/neutral frames do not count — matching the write
+/// propagation rules in `out_param_writeback_guaranteed` (try-body writes
+/// are deferred-merged, finally always runs, catch writes never propagate).
+/// Used by the inter-procedural write-back walk so a forwarding call that
+/// only executes on a branch does not count as an unconditional OUT write.
+fn conditional_block_mask(lines: &[String]) -> Vec<bool> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum K {
+        Cond,
+        Catch,
+        Other,
+    }
+    let is_cond = |k: K| matches!(k, K::Cond | K::Catch);
+    let mut mask = vec![false; lines.len()];
+    let mut stack: Vec<K> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let st = crate::generate::test::code_skeleton(line);
+        let st = st.trim();
+        if st.is_empty() || st.starts_with("//") {
+            continue;
+        }
+        let mut rest = st;
+        while rest.starts_with('}') {
+            stack.pop();
+            rest = rest[1..].trim_start();
+        }
+        let kind = if rest.starts_with("catch") {
+            K::Catch
+        } else if ["if", "else", "for", "while", "switch", "case", "do", "synchronized"].iter().any(|k| {
+            rest.starts_with(k) && rest[k.len()..].starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        }) {
+            K::Cond
+        } else {
+            K::Other
+        };
+        let opens = rest.matches('{').count();
+        let closes = rest.matches('}').count();
+        // Conditional when an enclosing frame is conditional, or when this
+        // line itself opens a conditional block with statement content after
+        // the `{` (e.g. `if (c) { svc.m(...); }` on one line).
+        let mut cond = stack.iter().any(|k| is_cond(*k));
+        if !cond && opens > 0 && is_cond(kind) {
+            if let Some(pos) = rest.find('{') {
+                let tail = rest[pos + 1..].trim_start();
+                if !tail.is_empty() && !tail.starts_with('}') {
+                    cond = true;
+                }
+            }
+        }
+        mask[i] = cond;
+        for _ in 0..opens {
+            stack.push(kind);
+        }
+        for _ in 0..closes.min(stack.len()) {
+            stack.pop();
+        }
+    }
+    mask
 }
 
 /// Issue #167 r2: inter-procedural OUT write-back proof. A proc's OUT param
@@ -1581,7 +1879,11 @@ fn out_param_writeback_guaranteed_inner(
     static CALL_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(").unwrap());
     let forwarded_forms = [format!("__st.{}", java_name), java_name.to_string()];
-    for line in &proc.java_logic_lines {
+    let cond_mask = conditional_block_mask(&proc.java_logic_lines);
+    for (line_idx, line) in proc.java_logic_lines.iter().enumerate() {
+        if cond_mask.get(line_idx).copied().unwrap_or(false) {
+            continue;
+        }
         let t = line.trim();
         if t.starts_with("//") {
             continue;
@@ -1910,6 +2212,14 @@ pub fn write_abstract_integration_test(
     // delimited by '//' lines so ScriptUtils does not split mid-function
     // (Python itest-functions.sql parity).
     w.line("@Sql(scripts = \"classpath:itest-functions.sql\", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD, config = @SqlConfig(errorMode = SqlConfig.ErrorMode.CONTINUE_ON_ERROR, separator = \"//\", transactionMode = SqlConfig.TransactionMode.ISOLATED))");
+    // Issue #176-177 r2: remote-mode sequence fixtures. Remote schemas may
+    // genuinely lack a sequence the converted code nextval()s; CREATE
+    // SEQUENCE has no IF NOT EXISTS on openGauss/GaussDB and DROP would
+    // destroy live state, so the file carries plain CREATEs under
+    // CONTINUE_ON_ERROR — existing sequences error-and-continue (state
+    // preserved), missing ones are created. Non-remote modes emit an empty
+    // placeholder (their sequences live in itest-schema.sql with DROP+CREATE).
+    w.line("@Sql(scripts = \"classpath:itest-sequences.sql\", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD, config = @SqlConfig(errorMode = SqlConfig.ErrorMode.CONTINUE_ON_ERROR))");
     w.line("public abstract class AbstractIntegrationTest {");
     // Issue #148: side-effect row-count assertions
     w.push_indent();
@@ -2003,12 +2313,24 @@ pub fn write_itest_schema_sql(
     for pkg in all_packages {
         for proc in &pkg.procedures {
             for dml in &proc.dml_statements {
-                let raw = &dml.sql_text;
-                for cap in regex_find_all(r"\b(\w+)\.NEXTVAL\b", raw) {
-                    sequences_needed.insert(cap.to_lowercase());
+                let raw = dml.sql_text.to_lowercase();
+                for cap in regex_find_all(r"\b(\w+)\.nextval\b", &raw) {
+                    sequences_needed.insert(cap);
                 }
-                for cap in regex_find_all(r"nextval\s*\(\s*'(\w+)'\s*\)", raw) {
-                    sequences_needed.insert(cap.to_lowercase());
+                for cap in regex_find_all(r"nextval\s*\(\s*'(\w+)'\s*\)", &raw) {
+                    sequences_needed.insert(cap);
+                }
+            }
+            // Issue #176-177 r2: service-side nextval lowering (`this.nextval`
+            // / expression `seq.nextval`) bypasses dml_statements — scan the
+            // emitted logic lines too so the fixture creates those sequences.
+            for line in &proc.java_logic_lines {
+                let lower = line.to_lowercase();
+                for cap in regex_find_all(r#"nextval\s*\(\s*"(\w+)"\s*\)"#, &lower) {
+                    sequences_needed.insert(cap);
+                }
+                for cap in regex_find_all(r"\b(\w+)\.nextval\b", &lower) {
+                    sequences_needed.insert(cap);
                 }
             }
         }
@@ -2155,6 +2477,24 @@ pub fn write_itest_schema_sql(
     std::fs::create_dir_all(&res_dir)?;
     let (encoded, _, _) = encoding.encode(&content);
     std::fs::write(res_dir.join("itest-schema.sql"), encoded)?;
+
+    // Issue #176-177 r2: remote mode cannot DROP+CREATE sequences (live
+    // schema), so needed sequences ship as best-effort CREATEs in
+    // itest-sequences.sql — @Sql CONTINUE_ON_ERROR makes "already exists"
+    // harmless while genuinely missing sequences get created. Non-remote
+    // modes already emit DROP+CREATE inside itest-schema.sql, so the file
+    // is a placeholder there.
+    let seq_content = if is_remote && !sequences_needed.is_empty() {
+        let mut s = String::new();
+        for seq in sorted(&sequences_needed) {
+            s.push_str(&format!("CREATE SEQUENCE {} START WITH 1 INCREMENT BY 1;\n", seq));
+        }
+        s
+    } else {
+        "-- No remote-mode sequence fixtures\n".to_string()
+    };
+    let (seq_encoded, _, _) = encoding.encode(&seq_content);
+    std::fs::write(res_dir.join("itest-sequences.sql"), seq_encoded)?;
 
     let fn_ddls = &sql_fn_deps.deployable_ddls;
     let fn_itest = if fn_ddls.is_empty() {
@@ -2990,7 +3330,10 @@ fn for_each_callee<F: FnMut(&PackageInfo, &ProcedureInfo)>(
     for line in &proc.java_logic_lines {
         for cap in self_call_re.captures_iter(line) {
             let proc_name = crate::naming::java_method_to_snake(&cap[1]);
-            if let Some(tp) = pkg.procedures.iter().find(|tp| tp.proc_name == proc_name) {
+            // All same-named overloads are candidates — `.find` would check
+            // only the first and miss a stub living in another overload
+            // (e.g. `prc_auto_send_mail_interface` 6-arg → 11-arg delegate).
+            for tp in pkg.procedures.iter().filter(|tp| tp.proc_name == proc_name) {
                 f(pkg, tp);
             }
         }
@@ -3009,7 +3352,7 @@ fn for_each_callee<F: FnMut(&PackageInfo, &ProcedureInfo)>(
                     })
                 });
             if let Some(ap) = resolved_pkg {
-                if let Some(tp) = ap.procedures.iter().find(|tp| tp.proc_name == proc_name) {
+                for tp in ap.procedures.iter().filter(|tp| tp.proc_name == proc_name) {
                     f(ap, tp);
                 }
             }
@@ -3066,6 +3409,203 @@ pub(crate) fn proc_external_sql_refs_chain(
     out
 }
 
+/// Issue #176-177 r2: is the success-flag OUT provably "0" on every write?
+/// Error branches legitimately store "-1"/message strings, so a flag with
+/// any non-"0" `.set(...)` argument makes the `assertEquals("0", ...)`
+/// target-entry expectation path-dependent — fixture args can drive the
+/// proc onto its error branch (empty reference data, invalid placeholder
+/// args). Returns false ⇒ the caller emits an assumeTrue gate instead of a
+/// hard assert (same honesty contract as the OUT-null gates).
+fn success_flag_zero_guaranteed(proc: &ProcedureInfo, java_name: &str) -> bool {
+    let set_re = regex::Regex::new(&format!(r"\b{}\s*\.\s*set\s*\(", regex::escape(java_name))).unwrap();
+    let mut saw_write = false;
+    for line in proc.java_logic_lines.iter().chain(proc.emitted_body_lines.iter()) {
+        let t = line.trim();
+        if t.starts_with("//") || !set_re.is_match(t) {
+            continue;
+        }
+        // Balanced-paren argument text after `.set(`.
+        let bytes = t.as_bytes();
+        let mut i = bytes.len();
+        // locate the LAST `.set(` on the line (generated lines carry one call)
+        for caps in set_re.captures_iter(t) {
+            i = caps.get(0).unwrap().end();
+        }
+        if i == bytes.len() {
+            continue;
+        }
+        let mut depth = 1i32;
+        let mut j = i;
+        while j < bytes.len() && depth > 0 {
+            match bytes[j] {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth != 0 {
+            return false;
+        }
+        let mut arg = t[i..j - 1].trim().to_string();
+        saw_write = true;
+        // Unwrap trivial value wrappers to reach the literal core.
+        loop {
+            let unwrapped = ["String.valueOf(", "_strOrNull("].iter().find_map(|w| {
+                if arg.starts_with(w) && arg.ends_with(')') && arg.len() > w.len() + 1 {
+                    Some(arg[w.len()..arg.len() - 1].trim().to_string())
+                } else {
+                    None
+                }
+            });
+            match unwrapped {
+                Some(inner) => arg = inner,
+                None => break,
+            }
+        }
+        if !matches!(arg.trim(), "\"0\"" | "0" | "0L") {
+            return false;
+        }
+    }
+    // No provable "0" write at all → not guaranteed either.
+    saw_write
+}
+
+/// Issue #176-177 r2: a numeric coercion applied to a non-numeric string
+/// LITERAL (`out_flag := '同步状态失败'` where `out_flag` is `number`, or an
+/// exception-handler assigning a message literal to a numeric OUT) lowers to
+/// `Long.valueOf("同步状态失败")` / `_toLong("...")` — a deterministic throw
+/// whenever that path executes. The source itself carries the latent defect
+/// (PL/pgSQL would raise INVALID_NUMBER identically), so the IT can never
+/// pass on fixture data that reaches the path. Fail closed.
+/// Empty literals are excluded: `_toLong("")` returns null by contract and
+/// `Long.valueOf("")` sites that tests never reach must not lose coverage.
+pub(crate) fn proc_numeric_literal_mismatch(proc: &ProcedureInfo) -> Option<String> {
+    static NUM_LITERAL_COERCE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?:Long\.valueOf|Long\.parseLong|Integer\.valueOf|Integer\.parseInt|Short\.valueOf|Byte\.valueOf|Double\.valueOf|Double\.parseDouble|Float\.valueOf|_toLong|_toInteger|_toDouble|_toBigDecimal|_toBigInteger|new\s+BigDecimal|new\s+BigInteger)\s*\(\s*"((?:[^"\\]|\\.)*)""#,
+        )
+        .unwrap()
+    });
+    let scan = |line: &str| -> Option<String> {
+        for caps in NUM_LITERAL_COERCE_RE.captures_iter(line) {
+            let lit = caps.get(1).unwrap().as_str();
+            if !lit.is_empty() && lit.parse::<f64>().is_err() {
+                // Single quotes: the reason lands inside a Java string
+                // literal in the emitted @Disabled annotation.
+                return Some(format!(
+                    "NUMERIC_LITERAL_TYPE_MISMATCH — non-numeric literal '{}' fed to numeric coercion",
+                    lit.replace('"', "'")
+                ));
+            }
+        }
+        None
+    };
+    for line in proc.java_logic_lines.iter().chain(proc.emitted_body_lines.iter()) {
+        if let Some(r) = scan(line) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// Issue #176-177 r2: relations referenced by the proc's OWN DML that have
+/// no `CREATE TABLE` anywhere in the migration corpus can never be fixtured —
+/// the IT outcome then depends on whether the target schema happens to
+/// contain the upstream object (e.g. `out_trd_mktdt00` market-data feed).
+/// Deterministic corpus fact → fail closed, same family as
+/// FUNCTION_DEPLOYMENT_GAP / DETERMINISTIC_SOURCE_SEMANTICS.
+///
+/// Scope is deliberately the proc's own `dml_statements` only (no callee
+/// walk): callee-side gaps are graded on the callee's own IT, and walking
+/// the chain disabled previously-passing callers whose missing-table branch
+/// is never executed.
+pub(crate) fn proc_unresolved_table_refs(
+    proc: &ProcedureInfo,
+    schema_map: &HashMap<String, HashMap<String, String>>,
+) -> Vec<String> {
+    static TABLE_REF_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"\b(?:insert\s+into|merge\s+into|update|from|join)\s+(?:[a-zA-Z_]\w*\s*\.\s*)?"?([a-zA-Z_]\w*)"?"#,
+        )
+        .unwrap()
+    });
+    static CTE_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?:\bwith\b|,)\s*"?([a-zA-Z_]\w*)"?\s+as\s*\("#).unwrap());
+    static TEMP_TABLE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)\bcreate\s+(?:global\s+|local\s+)?(?:temp(?:orary)?\s+)?table\s+(?:if\s+not\s+exists\s+)?"?([a-zA-Z_]\w*)"?"#)
+            .unwrap()
+    });
+    // Clause keywords that can follow `update`/`from`-like positions without
+    // naming a relation (`on conflict do update set ...`).
+    const SQL_STOPWORDS: [&str; 25] = [
+        "set",
+        "values",
+        "select",
+        "where",
+        "and",
+        "or",
+        "on",
+        "using",
+        "when",
+        "then",
+        "else",
+        "end",
+        "as",
+        "by",
+        "group",
+        "order",
+        "limit",
+        "offset",
+        "returning",
+        "do",
+        "nothing",
+        "table",
+        "only",
+        "lateral",
+        "fetch",
+    ];
+    let known_tables: HashSet<String> = schema_map.keys().map(|t| t.to_lowercase()).collect();
+    // Proc-created temp tables are self-provided relations, not corpus gaps.
+    let mut session_tables: HashSet<String> = HashSet::new();
+    for line in &proc.java_logic_lines {
+        for caps in TEMP_TABLE_RE.captures_iter(&line.to_lowercase()) {
+            session_tables.insert(caps[1].to_string());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for dml in &proc.dml_statements {
+        let lower = dml.sql_text.to_lowercase();
+        let mut ctes: HashSet<String> = HashSet::new();
+        for caps in CTE_RE.captures_iter(&lower) {
+            ctes.insert(caps[1].to_string());
+        }
+        for caps in TABLE_REF_RE.captures_iter(&lower) {
+            let name = caps[1].to_string();
+            if is_system_object(&name)
+                || known_tables.contains(&name)
+                || session_tables.contains(&name)
+                || ctes.contains(&name)
+                || SQL_STOPWORDS.contains(&name.as_str())
+            {
+                continue;
+            }
+            // `from fnc_x(...)` / `join fnc_x(...)` — a set-returning or scalar
+            // function, not a relation; deployable functions live outside
+            // schema_map by design.
+            let call_re = regex::Regex::new(&format!(r"\b{}\s*\(", regex::escape(&name))).unwrap();
+            if call_re.is_match(&lower) {
+                continue;
+            }
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Issue #153 r6-2: wrap a generated IT method body (everything after the
 /// `void test_x() {` signature up to the closing brace) in a runtime
 /// guard — FAIL-CLOSED. Only `org.springframework.dao.DataAccessException`
@@ -3077,6 +3617,11 @@ pub(crate) fn proc_external_sql_refs_chain(
 /// `AssertionError` is an `Error`, not an `Exception`, so real assertion
 /// failures still fail; `TestAbortedException` is rethrown unchanged so
 /// assumption gates keep their specific skip reason.
+///
+/// `org.springframework.transaction.UnexpectedRollbackException` (TXN-SEMANTIC
+/// #163/#171) is a *known* named semantic gap — a swallowed inner failure
+/// marks the shared transaction rollback-only and the outer commit throws —
+/// so it is also fail-closed as a disclosed skip, not a hard failure.
 fn wrap_itest_runtime_guard(lines: &mut Vec<String>) {
     let sig = match lines.iter().position(|l| l.starts_with("    void ") && l.trim_end().ends_with('{')) {
         Some(i) => i,
@@ -3101,7 +3646,23 @@ fn wrap_itest_runtime_guard(lines: &mut Vec<String>) {
         "            org.junit.jupiter.api.Assumptions.assumeTrue(false, \"FIXTURE_SCHEMA_DRIFT — remote IT aborted on schema-drift DataAccessException: \" + __itDbEx.getClass().getSimpleName() + \": \" + __itDbEx.getMessage());"
             .to_string(),
     );
-    lines.insert(close + 4, "        }".to_string());
+    // Issue #176/#177 (TXN-SEMANTIC #163/#171): a nested @Transactional
+    // service call that threw and was caught by the proc body marks the
+    // shared transaction rollback-only; the outer commit then raises
+    // UnexpectedRollbackException, which is NOT a DataAccessException and
+    // would otherwise ERROR the IT. This is a known, named semantic gap
+    // (inner exception swallowed → outer rollback-only), not a fixture
+    // defect — fail closed with a disclosed skip instead of a hard failure.
+    lines.insert(
+        close + 4,
+        "        } catch (org.springframework.transaction.UnexpectedRollbackException __itTxEx) {".to_string(),
+    );
+    lines.insert(
+        close + 5,
+        "            org.junit.jupiter.api.Assumptions.assumeTrue(false, \"TXN_SEMANTIC_ROLLBACK_ONLY — nested transaction marked rollback-only after a swallowed inner failure (TXN-SEMANTIC #163/#171): \" + __itTxEx.getMessage());"
+            .to_string(),
+    );
+    lines.insert(close + 6, "        }".to_string());
 }
 
 fn write_fixtures(

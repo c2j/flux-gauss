@@ -237,6 +237,12 @@ pub struct ProcedureInfo {
     pub dml_statements: Vec<DmlStatement>,
     pub service_calls: Vec<ServiceCall>,
     pub java_logic_lines: Vec<String>,
+    /// Final emitted service-method body lines (post tx-segmentation,
+    /// pre-indent), populated by `write_service_class`. Test/IT generators
+    /// use this for fail-closed termination checks: the IR lines can prove
+    /// a loop bounded via `break <label>` while segmentation drops or
+    /// rebinds it across a lambda boundary (issue #176).
+    pub emitted_body_lines: Vec<String>,
     pub imports: BTreeSet<String>,
     pub local_vars: HashMap<String, String>,
     pub local_var_defaults: HashMap<String, String>,
@@ -419,6 +425,7 @@ impl ProcedureInfo {
             dml_statements: Vec::new(),
             service_calls: Vec::new(),
             java_logic_lines: Vec::new(),
+            emitted_body_lines: Vec::new(),
             imports: BTreeSet::new(),
             local_vars: HashMap::new(),
             local_var_defaults: HashMap::new(),
