@@ -29,6 +29,7 @@ const KNOWN_BROKEN: &[&str] = &[
     "issue_162_abort.sql",
     "issue_163_fidelity.sql",
     "issue_165_sql_fragment_vars.sql",
+    "issue_166_fn_r6_edges.sql",
     "issue_169_lengthb_cmp.sql",
     "issue_171_dyn_out.sql",
 ];

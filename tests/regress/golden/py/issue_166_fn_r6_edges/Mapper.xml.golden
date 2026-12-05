@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue166FnR6EdgesMapper">
+
+    <!-- Source: issue_166_fn_r6_edges.sql:30-30 — fnc_r6_rownum_lit.selectR6TCount -->
+    <select id="selectR6TCount" resultType="java.math.BigDecimal">
+        select COUNT(*)
+        from r6_t
+        where a = 1
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:41-41 — fnc_r6_rownum_dyn.selectR6TCount_1 -->
+    <select id="selectR6TCount_1" parameterType="java.math.BigDecimal" resultType="java.math.BigDecimal">
+        select COUNT(*)
+        from r6_t
+        where rownum &lt;= #{pA, jdbcType=NUMERIC, javaType=java.math.BigDecimal}
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:52-52 — fnc_r6_reserved_col.selectR6T -->
+    <select id="selectR6T" resultType="string">
+        select #{result, jdbcType=VARCHAR, javaType=String}
+        from r6_t
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:64-64 — fnc_r7_rownum_between.selectR6TCount_2 -->
+    <select id="selectR6TCount_2" resultType="java.math.BigDecimal">
+        select COUNT(*)
+        from r6_t
+        where rownum between 1 and 5
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:73-73 — fnc_r7_rownum_in.selectR6TCount_3 -->
+    <select id="selectR6TCount_3" resultType="java.math.BigDecimal">
+        select COUNT(*)
+        from r6_t
+        where rownum in (1, 2)
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:82-82 — fnc_r7_rownum_pred.selectR6TCount_4 -->
+    <select id="selectR6TCount_4" resultType="java.math.BigDecimal">
+        select COUNT(*)
+        from r6_t
+        where a = rownum
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:94-94 — fnc_r7_reserved_unknown.selectR7UnknownT -->
+    <select id="selectR7UnknownT" resultType="string">
+        select #{result, jdbcType=VARCHAR, javaType=String}
+        from r7_unknown_t
+        where #{result, jdbcType=VARCHAR, javaType=String} = 'x'
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:103-103 — prc_r6_main.selectDual -->
+    <select id="selectDual" resultType="string">
+        select fnc_r6_concat('a')
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:104-104 — prc_r6_main.selectDual_1 -->
+    <select id="selectDual_1" resultType="string">
+        select fnc_r6_decode(#{vX, jdbcType=VARCHAR, javaType=String})
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:105-105 — prc_r6_main.selectDual_2 -->
+    <select id="selectDual_2" resultType="java.math.BigDecimal">
+        select fnc_r6_rownum_lit()
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:106-106 — prc_r6_main.selectDual_3 -->
+    <select id="selectDual_3" resultType="java.math.BigDecimal">
+        select fnc_r6_rownum_dyn(3)
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:107-107 — prc_r6_main.selectDual_4 -->
+    <select id="selectDual_4" resultType="string">
+        select fnc_r6_reserved_col()
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:108-108 — prc_r6_main.selectDual_5 -->
+    <select id="selectDual_5" resultType="java.math.BigDecimal">
+        select fnc_r7_rownum_between()
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:109-109 — prc_r6_main.selectDual_6 -->
+    <select id="selectDual_6" resultType="java.math.BigDecimal">
+        select fnc_r7_rownum_in()
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:110-110 — prc_r6_main.selectDual_7 -->
+    <select id="selectDual_7" resultType="java.math.BigDecimal">
+        select fnc_r7_rownum_pred()
+        from dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_166_fn_r6_edges.sql:111-111 — prc_r6_main.selectDual_8 -->
+    <select id="selectDual_8" resultType="string">
+        select fnc_r7_reserved_unknown()
+        from dual
+                LIMIT 1
+    </select>
+
+</mapper>

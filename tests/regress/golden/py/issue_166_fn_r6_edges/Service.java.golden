@@ -1,0 +1,119 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue166FnR6EdgesMapper;
+import java.math.BigDecimal;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue166FnR6EdgesService {
+    private static final Logger log = LoggerFactory.getLogger(Issue166FnR6EdgesService.class);
+
+    private final Issue166FnR6EdgesMapper issue166FnR6EdgesMapper;
+
+    public Issue166FnR6EdgesService(Issue166FnR6EdgesMapper issue166FnR6EdgesMapper) {
+        this.issue166FnR6EdgesMapper = issue166FnR6EdgesMapper;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
+    // Source: fnc_r6_concat (FUNCTION) — issue_166_fn_r6_edges.sql:12-17
+    public String fncR6Concat(String pA) {
+        return pA + "";
+    }
+
+    // Source: fnc_r6_decode (FUNCTION) — issue_166_fn_r6_edges.sql:19-24
+    public String fncR6Decode(String pA) {
+        return (java.util.Objects.equals(pA, "") ? "x" : "y");
+    }
+
+    // Source: fnc_r6_rownum_lit (FUNCTION) — issue_166_fn_r6_edges.sql:26-33
+    public java.math.BigDecimal fncR6RownumLit() {
+        java.math.BigDecimal vX = java.math.BigDecimal.ZERO;
+        vX = _toBigDecimal(issue166FnR6EdgesMapper.selectR6TCount());
+        if (vX == null) vX = java.math.BigDecimal.ZERO;
+        return vX;
+    }
+
+    // Source: fnc_r6_rownum_dyn (FUNCTION) — issue_166_fn_r6_edges.sql:37-44
+    public java.math.BigDecimal fncR6RownumDyn(java.math.BigDecimal pA) {
+        java.math.BigDecimal vX = java.math.BigDecimal.ZERO;
+        vX = _toBigDecimal(issue166FnR6EdgesMapper.selectR6TCount_1(pA));
+        if (vX == null) vX = java.math.BigDecimal.ZERO;
+        return vX;
+    }
+
+    // Source: fnc_r6_reserved_col (FUNCTION) — issue_166_fn_r6_edges.sql:48-55
+    public String fncR6ReservedCol() {
+        String result = null;
+        result = _strOrNull(issue166FnR6EdgesMapper.selectR6T(result));
+        return result;
+    }
+
+    // Source: fnc_r7_rownum_between (FUNCTION) — issue_166_fn_r6_edges.sql:60-67
+    public java.math.BigDecimal fncR7RownumBetween() {
+        java.math.BigDecimal vX = java.math.BigDecimal.ZERO;
+        vX = _toBigDecimal(issue166FnR6EdgesMapper.selectR6TCount_2());
+        if (vX == null) vX = java.math.BigDecimal.ZERO;
+        return vX;
+    }
+
+    // Source: fnc_r7_rownum_in (FUNCTION) — issue_166_fn_r6_edges.sql:69-76
+    public java.math.BigDecimal fncR7RownumIn() {
+        java.math.BigDecimal vX = java.math.BigDecimal.ZERO;
+        vX = _toBigDecimal(issue166FnR6EdgesMapper.selectR6TCount_3());
+        if (vX == null) vX = java.math.BigDecimal.ZERO;
+        return vX;
+    }
+
+    // Source: fnc_r7_rownum_pred (FUNCTION) — issue_166_fn_r6_edges.sql:78-85
+    public java.math.BigDecimal fncR7RownumPred() {
+        java.math.BigDecimal vX = java.math.BigDecimal.ZERO;
+        vX = _toBigDecimal(issue166FnR6EdgesMapper.selectR6TCount_4());
+        if (vX == null) vX = java.math.BigDecimal.ZERO;
+        return vX;
+    }
+
+    // Source: fnc_r7_reserved_unknown (FUNCTION) — issue_166_fn_r6_edges.sql:90-97
+    public String fncR7ReservedUnknown() {
+        String result = null;
+        result = _strOrNull(issue166FnR6EdgesMapper.selectR7UnknownT(result));
+        return result;
+    }
+
+    // Source: prc_r6_main (PROCEDURE) — issue_166_fn_r6_edges.sql:99-113
+    public void prcR6Main() {
+        String vX = null;
+        java.math.BigDecimal vN = java.math.BigDecimal.ZERO;
+        vX = _strOrNull(issue166FnR6EdgesMapper.selectDual());
+        vX = _strOrNull(issue166FnR6EdgesMapper.selectDual_1(vX));
+        vN = _toBigDecimal(issue166FnR6EdgesMapper.selectDual_2());
+        if (vN == null) vN = java.math.BigDecimal.ZERO;
+        vN = _toBigDecimal(issue166FnR6EdgesMapper.selectDual_3());
+        if (vN == null) vN = java.math.BigDecimal.ZERO;
+        vX = _strOrNull(issue166FnR6EdgesMapper.selectDual_4());
+        vN = _toBigDecimal(issue166FnR6EdgesMapper.selectDual_5());
+        if (vN == null) vN = java.math.BigDecimal.ZERO;
+        vN = _toBigDecimal(issue166FnR6EdgesMapper.selectDual_6());
+        if (vN == null) vN = java.math.BigDecimal.ZERO;
+        vN = _toBigDecimal(issue166FnR6EdgesMapper.selectDual_7());
+        if (vN == null) vN = java.math.BigDecimal.ZERO;
+        vX = _strOrNull(issue166FnR6EdgesMapper.selectDual_8());
+    }
+}

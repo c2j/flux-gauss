@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_166_fn_r6_edges.sql",
+  "package_name": "issue_166_fn_r6_edges",
+  "files": {
+    "Service.java": "97b79d1e99a2f212",
+    "Mapper.java": "4bdf98508f62cb72",
+    "Mapper.xml": "03de895e7dc9648f",
+    "ServiceTest.java": "2d8c33cb9fd549ba"
+  }
+}

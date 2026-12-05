@@ -1,0 +1,268 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue166FnR6EdgesMapper;
+import com.example.demo.service.Issue166FnR6EdgesService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_166_fn_r6_edges.sql
+class Issue166FnR6EdgesServiceTest {
+
+    @Mock
+    private Issue166FnR6EdgesMapper issue166FnR6EdgesMapper;
+
+    @InjectMocks
+    private Issue166FnR6EdgesService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR6Concat_success() {
+        String pA = "test_pA";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR6Concat(pA);
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR6Decode_success() {
+        String pA = "test_pA";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR6Decode(pA);
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR6RownumLit_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR6RownumLit();
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR6RownumDyn_success() {
+        Long pA = 100L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR6RownumDyn(pA);
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR6ReservedCol_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR6ReservedCol();
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR7RownumBetween_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR7RownumBetween();
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR7RownumIn_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR7RownumIn();
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR7RownumPred_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR7RownumPred();
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncR7ReservedUnknown_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        var result = service.fncR7ReservedUnknown();
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcR6Main_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166FnR6EdgesMapper.selectR6T()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_1(any())).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_2(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectR6T_3()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_4()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR6T_5()).thenReturn(0L);
+        when(issue166FnR6EdgesMapper.selectR7UnknownT(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_2()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_3()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_4()).thenReturn("1");
+        when(issue166FnR6EdgesMapper.selectDual_5()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_6()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_7()).thenReturn(999L);
+        when(issue166FnR6EdgesMapper.selectDual_8()).thenReturn("1");
+        service.prcR6Main();
+    }
+}
