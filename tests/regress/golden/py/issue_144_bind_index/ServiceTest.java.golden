@@ -29,8 +29,8 @@ class Issue144BindIndexServiceTest {
         String pSeqno = "1";
         String pFundId = "test_pFundId";
         var _rowTmpl = new java.util.HashMap<String,Object>();
-        when(issue144BindIndexMapper.selectPrcBindIndex(any())).thenReturn("1");
-        when(issue144BindIndexMapper.selectPrcBindIndex_1(any(), any())).thenReturn("1");
+        when(issue144BindIndexMapper.selectPrcBindIndex(any(), any())).thenReturn("1");
+        when(issue144BindIndexMapper.selectPrcBindIndex_1(any(), any(), any())).thenReturn("1");
         service.prcBindIndex(pSeqno, pFundId);
     }
 }

@@ -80,9 +80,9 @@ public class Issue144BindIndexService {
         vCol = "pk_id";
         vParaNum = java.math.BigDecimal.valueOf(2);
         if (_sqlNumEq3(vParaNum, 1)) {
-            vXmlTmp = _strOrNull(issue144BindIndexMapper.selectPrcBindIndex(pSeqno));
+            vXmlTmp = _strOrNull(issue144BindIndexMapper.selectPrcBindIndex(pSeqno, "col_a as \"A\""));
         } else {
-            vXmlTmp = _strOrNull(issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno, pFundId));
+            vXmlTmp = _strOrNull(issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno, pFundId, "col_a as \"A\""));
         }
     }
 }

@@ -284,6 +284,30 @@ def parse_table_ddl(sql_file: str) -> dict:
     return schema
 
 
+def _scan_view_columns(sql_file: str) -> None:
+    """登记 CREATE VIEW 显式列清单到 _VIEW_COLUMN_NAMES（#180）。
+
+    视图无列类型信息，不进 TYPE_OVERRIDES；仅列名供
+    _mask_table_alias_refs 判定 `alias.col` 是否确为列引用
+    （区分同名 FROM 别名遮蔽 PL 记录字段绑定的情形）。
+    """
+    try:
+        with open(sql_file, 'r', encoding='utf-8', errors='replace') as f:
+            content = f.read()
+    except Exception:
+        return
+    content_clean, _ = _mask_sql_literals(content)
+    for m in re.finditer(
+        r'create\s+(?:or\s+replace\s+)?(?:force\s+)?view\s+'
+        r'(?:\w+\.)?(\w+)\s*\(([^)]*)\)\s+as\b',
+        content_clean, re.IGNORECASE,
+    ):
+        vname = m.group(1).lower()
+        cols = {c.strip().strip('"').lower() for c in m.group(2).split(',') if c.strip()}
+        if cols:
+            _VIEW_COLUMN_NAMES.setdefault(vname, set()).update(cols)
+
+
 # ── Type Mapping ───────────────────────────────────────────────
 
 SQL_TO_JAVA = {
@@ -491,6 +515,7 @@ TYPE_OVERRIDES = {
 }
 
 _TABLE_DDL_SOURCE: dict = {}
+_VIEW_COLUMN_NAMES: dict = {}  # view_lower -> {col_lower}（CREATE VIEW 显式列清单，#180）
 
 
 def _lookup_table_columns(table_name: str, source_file: str = "") -> list:
@@ -683,6 +708,7 @@ DYNAMIC_SQL_CALL_OUT: list = []     # [(proc, file, detail)] #171 r9/C-1 忠实 
 DYNAMIC_SQL_UNPARSABLE: list = []   # [(proc, method_id, marks, src)]
 PL_PLACEHOLDER_LEAK: list = []      # [(proc, method_id, token, src)] #174 r12
 QUOTED_HASH_BINDINGS: list = []     # [(proc, method_id, count, src)]
+QUOTED_HASH_REWRITES: list = []     # [(proc, method_id, count, src)] #181 r13 改写披露
 EXECUTE_IMMEDIATE_STATS: dict = {"total": 0}  # AST ExecuteImmediate 节点数（活语句口径）
 
 
@@ -5402,8 +5428,72 @@ def _map_stmt_to_sql_line(stmt_data: dict, stmt_idx: int, proc: ProcedureInfo) -
     return _map_stmt_idx_to_sql_line(stmt_idx, proc)
 
 
+def _unquote_hash_binds(sql: str) -> tuple:
+    """#181 r13：`'#{x}'` 引号内绑定 → 绑定外移。
+
+    MyBatis 对字符串字面量内的 `#{...}` 仍注册 ParameterMapping，但 JDBC
+    驱动只看得见引号外的 `?` —— 映射数 > 占位数时绑定阶段直接抛
+    SQLException（r14 复审真库坐实）。当一个字符串字面量的内容**恰为**
+    单个 `#{...}` 绑定（无前后其他字符）时，剥去包裹引号：`'#{x}'` →
+    `#{x}`，参数按原名绑定（`?` 传参与 SQL 字符串字面量对 VARCHAR 比较
+    /函数实参语义等价，且消除注入面）。字面量内容为 `#{...}` 以外形态
+    （如 `'pre#{x}post'`）不机械改写，留待 quoted_hash_bindings 分级。
+
+    返回 (新 SQL, 改写处数)。单引号状态机处理 `''` 转义；`"..."` 标识符
+    与 `--`/`/* */` 注释不参与（注释内 `#{` 非绑定，但保守不误改 —
+    注释内容原样保留引号语义无影响）。"""
+    if "#{" not in sql or "'" not in sql:
+        return sql, 0
+    out = []
+    i, n = 0, len(sql)
+    rewrites = 0
+    while i < n:
+        c = sql[i]
+        if c == "'":
+            j = i + 1
+            while j < n:
+                if sql[j] == "'":
+                    if j + 1 < n and sql[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j >= n:
+                out.append(sql[i:])
+                break
+            inner = sql[i + 1:j]
+            if re.fullmatch(r'#\{[^{}]*\}', inner):
+                out.append(inner)
+                rewrites += 1
+            else:
+                out.append(sql[i:j + 1])
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out), rewrites
+
+
 def _add_dml(proc: ProcedureInfo, dml: DmlStatement) -> None:
     dml.source_line = getattr(proc, '_current_source_line', 0)
+    # #181 r13：'#{x}' 引号内绑定统一绑定外移（sql_text / base_sql /
+    # dynamic_conditions 片段同口径）；占位符名不变，签名与实参不受影响。
+    _proc_id = f"{getattr(proc, 'package', '')}.{proc.proc_name}"
+    _src = getattr(proc, 'source_file', '') or ''
+    _qw = 0
+    if dml.sql_text and "#{" in dml.sql_text:
+        dml.sql_text, _n = _unquote_hash_binds(dml.sql_text)
+        _qw += _n
+    if getattr(dml, 'base_sql', None) and "#{" in dml.base_sql:
+        dml.base_sql, _n = _unquote_hash_binds(dml.base_sql)
+        _qw += _n
+    for _dc in getattr(dml, 'dynamic_conditions', None) or []:
+        _frag = getattr(_dc, 'sql_fragment', '') or ''
+        if "#{" in _frag:
+            _dc.sql_fragment, _n = _unquote_hash_binds(_frag)
+            _qw += _n
+    if _qw:
+        QUOTED_HASH_REWRITES.append((_proc_id, dml.method_id or "", _qw, _src))
     proc.dml_statements.append(dml)
 
 
@@ -8850,6 +8940,13 @@ def _process_assignment(assign_data: dict, proc: ProcedureInfo, all_packages: di
     target_expr = assign_data.get("target", {})
     target = _expr_to_java(target_expr, proc, as_read=False)
     expression = assign_data.get("expression", {})
+    # #182/#174 r13：`v_sql := REPLACE(v_sql, ':token', expr)` 运行时占位符
+    # 替换建模 —— 把已登记动态 SQL 模板中的 token 改写为 `${expr}` 并登记
+    # 参数（须在后续 EXECUTE 读取模板之前完成；对齐 Rust
+    # apply_dynamic_sql_replace 的赋值期改写语义）。
+    _rep_target = _extract_var_name_from_expr(target_expr)
+    if _rep_target:
+        _apply_dynamic_sql_replace(proc, _rep_target, expression)
     # R2-P6: BOOLEAN 赋值目标需要保留 SQL UNKNOWN → Java null ——
     # `p_out := (p_x = 1)` 在 p_x 为 NULL 时应写 null 而非 false。
     _bool_ctx = False
@@ -10130,10 +10227,11 @@ def _apply_named_binds(sql: str, start_pos: int, using_args: list, proc: Procedu
     命名绑定 `:name` 必须映射到**名字在 USING 中的实际位置**（`:b` →
     `USING …, p_b` 的第 2 位），不得从位置 1 顺序重启——否则 `:1` + `:b`
     混用时 `:b` 错绑第一个实参、末位实参被静默丢弃。
-    名字匹配不到的 `:name` **保留原文**（Python 基线口径：未建模的
-    `REPLACE(v_sql, ':token', …)` 运行时占位符等非绑定冒号名必须原样
-    穿透，如 issue_144_bind_index 的 `:element_name`）。
-    返回 (新 SQL, start_pos)——保留签名以兼容逐片段续传调用点。
+    名字匹配不到的 `:name` **退回 `start_pos` 起的顺序消费**（对齐 Rust
+    `apply_named_binds` / Oracle EXECUTE IMMEDIATE USING 按绑定出现顺序
+    位置对应的语义）。`REPLACE(v_sql, ':token', …)` 运行时占位符由
+    `_apply_dynamic_sql_replace` 在赋值期改写为 `${}`，不再到达本函数。
+    返回 (新 SQL, 下一个可用顺序位置)。
     字符串字面量/注释内的 `:name` 不参与替换（`_mask_sql_literals` 掩码）。
     """
     masked, restore = _mask_sql_literals(sql)
@@ -10142,15 +10240,22 @@ def _apply_named_binds(sql: str, start_pos: int, using_args: list, proc: Procedu
         return sql, start_pos
     out = []
     last = 0
+    fallback_pos = start_pos
     for s, e in spans:
         out.append(masked[last:s])
         bind_name = masked[s + 1:e]
         matched = _find_using_pos_for_bind(bind_name, using_args)
-        rep = _using_arg_replacement(matched, using_args, proc) if matched is not None else None
-        out.append(rep if rep is not None else masked[s:e])
+        pos = matched if matched is not None else fallback_pos
+        rep = _using_arg_replacement(pos, using_args, proc)
+        if rep is not None:
+            out.append(rep)
+            if matched is None:
+                fallback_pos += 1
+        else:
+            out.append(masked[s:e])
         last = e
     out.append(masked[last:])
-    return restore("".join(out)), start_pos
+    return restore("".join(out)), fallback_pos
 
 
 def _apply_positional_binds(sql: str, using_args: list, proc: ProcedureInfo):
@@ -10175,6 +10280,99 @@ def _apply_using_binds(sql_text: str, using_args: list, proc: ProcedureInfo):
     位置（fallback 顺序消费）。返回 (新 SQL, 命名绑定下一个顺序位置)。"""
     sql_text = _apply_positional_binds(sql_text, using_args, proc)
     return _apply_named_binds(sql_text, 1, using_args, proc)
+
+
+def _expr_last_ident(expr) -> str:
+    """PlVariable/ColumnRef 形态实参 → 末段标识符；其他形态返回空串。"""
+    if not isinstance(expr, dict):
+        return ""
+    for k in ("PlVariable", "ColumnRef"):
+        if k in expr:
+            parts = expr[k] if isinstance(expr[k], list) else [expr[k]]
+            return str(parts[-1]) if parts else ""
+    return ""
+
+
+def _apply_dynamic_sql_replace(proc: ProcedureInfo, var_name: str, expression) -> bool:
+    """#182/#174 r13：`v_sql := REPLACE(v_sql, ':token', expr)` —— 动态 SQL
+    模板的运行时占位符替换（如 `:element_name` → 列清单）。把已登记模板
+    （dynamic_sql_templates / sql_concat_chain / var_assignments）中的
+    token 改写为 `${expr}` 占位符并登记参数，使 mapper XML 与 EXECUTE 前
+    REPLACE 的语义一致。对齐 Rust `apply_dynamic_sql_replace`。
+
+    返回 True 表示命中并完成改写。"""
+    if not var_name or not isinstance(expression, dict):
+        return False
+    fc = expression.get("FunctionCall")
+    if not isinstance(fc, dict):
+        return False
+    name_parts = fc.get("name", [])
+    args = fc.get("args", [])
+    if len(args) != 3 or not name_parts or str(name_parts[-1]).lower() != "replace":
+        return False
+    arg0_var = _expr_last_ident(args[0])
+    if not arg0_var or arg0_var.lower() != var_name.lower():
+        return False
+    find = ""
+    a1 = args[1]
+    if isinstance(a1, dict):
+        lit = a1.get("Literal")
+        if isinstance(lit, dict) and isinstance(lit.get("String"), str):
+            find = lit["String"]
+    if not find:
+        return False
+    # 仅当至少一个已登记存储仍含 token 时才合成占位符/参数 —— 赋值分析
+    # 与发射两遍处理、模板在 REPLACE 后被重建等场景下避免空转登记。
+    _tmpl_hit = bool(proc.dynamic_sql_templates.get(var_name)) and find in proc.dynamic_sql_templates[var_name][0]
+    _chain_hit = any(find in frag for _, frag, _ in (proc.sql_concat_chain.get(var_name) or []))
+    _va_hit = isinstance(proc.var_assignments.get(var_name), str) and find in proc.var_assignments[var_name]
+    if not (_tmpl_hit or _chain_hit or _va_hit):
+        return False
+    # 替换文本是原始 SQL 片段 → `${}` 原文替换；记录变量名供参数登记。
+    a2_var = _expr_last_ident(args[2])
+    if a2_var:
+        param_name = snake_to_camel(a2_var)
+        placeholder = "${" + param_name + "}"
+    else:
+        proc._replace_expr_n = getattr(proc, "_replace_expr_n", 0) + 1
+        param_name = f"expr_{proc._replace_expr_n}"
+        if not hasattr(proc, "_dot_access_exprs") or proc._dot_access_exprs is None:
+            proc._dot_access_exprs = {}
+        try:
+            proc._dot_access_exprs[param_name] = _expr_to_java(args[2], proc)
+        except Exception:
+            proc._dot_access_exprs[param_name] = "null"
+        placeholder = "${" + param_name + "}"
+    # expr_N 合成参数的 mapper 类型 —— template_params 只携带 (name, is_id)，
+    # 类型经 _replace_expr_types 旁路传递（var 分支类型由 local_vars 解析）。
+    if a2_var == "":
+        _ret = getattr(proc, "_replace_expr_types", None)
+        if _ret is None:
+            _ret = proc._replace_expr_types = {}
+        try:
+            _ret[param_name] = _infer_expr_type(args[2], proc) or "Object"
+        except Exception:
+            _ret[param_name] = "Object"
+    changed = False
+    tmpl = proc.dynamic_sql_templates.get(var_name)
+    if tmpl and find in tmpl[0]:
+        new_tpl, plist = tmpl
+        new_plist = list(plist)
+        if not any(n == param_name for n, _ in new_plist):
+            new_plist.append((param_name, True))
+        proc.dynamic_sql_templates[var_name] = (new_tpl.replace(find, placeholder), new_plist)
+        changed = True
+    chain = proc.sql_concat_chain.get(var_name)
+    if chain:
+        for idx, (cond, frag, ct) in enumerate(chain):
+            if find in frag:
+                chain[idx] = (cond, frag.replace(find, placeholder), ct)
+                changed = True
+    va = proc.var_assignments.get(var_name)
+    if isinstance(va, str) and find in va:
+        proc.var_assignments[var_name] = va.replace(find, placeholder)
+        changed = True
+    return changed
 
 
 def _process_cursor_open(open_data: dict, proc: ProcedureInfo, all_packages: dict, dml_counter: dict):
@@ -12987,11 +13185,12 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                     var_java = java_name.split(".", 1)[0] if "." in java_name else java_name
                     if var_java not in seen:
                         seen.add(var_java)
-                        var_type = "Integer"
-                        for vn, vt in proc.local_vars.items():
-                            if snake_to_camel(vn) == var_java:
-                                var_type = vt
-                                break
+                        var_type = getattr(proc, "_replace_expr_types", {}).get(var_java, "Integer")
+                        if var_type == "Integer":
+                            for vn, vt in proc.local_vars.items():
+                                if snake_to_camel(vn) == var_java:
+                                    var_type = vt
+                                    break
                         extra.append((var_java, var_type))
                 _dot_access_exprs = {}
                 for i, arg in enumerate(using_args):
@@ -13100,11 +13299,12 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             var_java = java_name.split(".", 1)[0] if "." in java_name else java_name
             if var_java not in seen:
                 seen.add(var_java)
-                var_type = "Integer"
-                for vn, vt in proc.local_vars.items():
-                    if snake_to_camel(vn) == var_java:
-                        var_type = vt
-                        break
+                var_type = getattr(proc, "_replace_expr_types", {}).get(var_java, "Integer")
+                if var_type == "Integer":
+                    for vn, vt in proc.local_vars.items():
+                        if snake_to_camel(vn) == var_java:
+                            var_type = vt
+                            break
                 extra.append((var_java, var_type))
         for arg in using_args:
             if isinstance(arg, dict):
@@ -13176,12 +13376,31 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             for dc in dynamic_conditions:
                 _dc_refs.update(re.findall(r'[#\$]\{(\w+)', dc.sql_fragment))
             _pa_parts = [p.strip() for p in param_args.split(",") if p.strip()]
-            _pa_names = set(_pa_parts)
-            for p in proc.parameters:
-                if not p.is_out and p.java_name in _dc_refs and p.java_name not in _pa_names:
-                    _pa_parts.append(p.java_name)
-                    _pa_names.add(p.java_name)
-            param_args = ", ".join(_pa_parts)
+            # 片段独有形参必须按「形参 → 局部变量 → extra」的签名口径
+            # 插入实参头部 —— 直接 append 会落到 expr_N 字面量/dot-access
+            # 等非形参实参之后，造成实参与 @Param 签名错位。
+            _mode_out = lambda _p: bool(_p.mode) and _p.mode.upper() == "OUT"
+            _param_java = {p.java_name for p in proc.parameters if not _mode_out(p)}
+            _decl_order = {p.java_name: i for i, p in enumerate(
+                q for q in proc.parameters if not _mode_out(q))}
+
+            def _pa_param_name(_a: str) -> str:
+                return _a[:-5] if _a.endswith(".get()") else _a
+
+            _pa_param_names = {_pa_param_name(a) for a in _pa_parts}
+            _missing = [p for p in proc.parameters
+                        if not _mode_out(p) and p.java_name in _dc_refs
+                        and p.java_name not in _pa_param_names]
+            if _missing:
+                _param_args = [a for a in _pa_parts if _pa_param_name(a) in _param_java]
+                _rest = [a for a in _pa_parts if _pa_param_name(a) not in _param_java]
+                for _mp in _missing:
+                    _param_args.append(
+                        f"{_mp.java_name}.get()"
+                        if _mp.mode and _mp.mode.upper() == "INOUT"
+                        else _mp.java_name)
+                _param_args.sort(key=lambda a: _decl_order.get(_pa_param_name(a), 1 << 30))
+                param_args = ", ".join(_param_args + _rest)
         base_sql = sql_text
 
         into_targets = execute_data.get("into_targets", [])
@@ -13255,7 +13474,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             for m in re.finditer(r'\$\{(\w+)', dc.sql_fragment):
                 if m.group(1) not in seen_names:
                     seen_names.add(m.group(1))
-                    extra.append((m.group(1), "String"))
+                    extra.append((m.group(1), getattr(proc, "_replace_expr_types", {}).get(m.group(1), "String")))
         for arg in using_args:
             if isinstance(arg, dict):
                 if _using_arg_sql_literal(arg.get("argument", {})) is not None:
@@ -16704,6 +16923,14 @@ def _localdate_to_sql_date(expr: str) -> str:
     return f"java.sql.Date.valueOf({inner})"
 
 
+def _is_list_java_type(java_type: str) -> bool:
+    """List/集合类型判定 —— 容忍 `java.util.` 限定名前缀
+    （`java.util.List<String>` 与 `List<String>` 同义）。"""
+    return re.match(
+        r'^(?:java\.util\.)?(?:List|ArrayList|LinkedList|Vector|Set|HashSet|Collection|Iterable|Deque|Queue)<',
+        (java_type or "").strip()) is not None
+
+
 def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_packages: dict = None, _bool_value: bool = False) -> str:
     """Convert an AST expression to Java code.
 
@@ -17634,7 +17861,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                     if p.name.lower() == func_name_lower:
                         idx_expr = args_java[0] if args_java else "0"
                         _recv = f"{p.java_name}.get()" if p.is_out else p.java_name
-                        if p.java_type.startswith("List<"):
+                        if _is_list_java_type(p.java_type):
                             return f"{_recv}.get({_to_int_cast_idx(idx_expr, proc)} - 1)"
                         if "Map<" in p.java_type:
                             # numlist-style Map carrier: elements live under
@@ -17647,7 +17874,7 @@ def _expr_to_java(expr, proc: ProcedureInfo = None, as_read: bool = True, all_pa
                         if var_type.startswith("AtomicReference<"):
                             _vjava = f"{_vjava}.get()"
                             var_type = var_type[len("AtomicReference<"):-1]
-                        if var_type.startswith("List<"):
+                        if _is_list_java_type(var_type):
                             return f"{_vjava}.get({_to_int_cast_idx(idx_expr, proc)} - 1)"
                         if "Map<" in var_type:
                             return f"{_vjava}.get(String.valueOf({idx_expr}))"
@@ -20273,8 +20500,11 @@ def _clean_sql(sql: str) -> str:
         _cmt_slots.append(m.group(0))
         return f"__CMT_{len(_cmt_slots) - 1}__"
     sql = re.sub(r'--[^\n]*', _stash_line_comment, sql)
-    sql = re.sub(r'\s*\.\s*', '.', sql)
-    sql = re.sub(r'\s*\(\s*', '(', sql)
+    # #180：`\s` 含换行 —— `\s*\(\s*` 会把 `--注释\n (select` 的换行吃掉，
+    # 注释哨兵还原后 `(select` 落回注释行被整行吞掉（deleteMidYjqsDetail_3
+    # `xwdm in --注释(select` → `in from` 语法错误）。只折叠行内空白。
+    sql = re.sub(r'[ \t]*\.[ \t]*', '.', sql)
+    sql = re.sub(r'[ \t]*\([ \t]*', '(', sql)
     sql = re.sub(r'\n[ \t]+\)', '\n)', sql)
     sql = re.sub(r'([^\n])[ \t]*\)', r'\1)', sql)
     sql = re.sub(r' {2,}', ' ', sql)
@@ -20317,11 +20547,21 @@ def _format_sql(sql: str) -> str:
     # #165 r8b：字符串字面量对 formatter 是不透明叶子 token，但重建动态 SQL
     # 里的 `' AND ' ||` 拼接残段会让 ogsql 把字面量内容当关键字重排
     # （`X ' AND '` 被规范化成 `' AND '::X` cast）。掩码后再 format。
+    # #180：注释直接置空格剥离——ogsql format 本身会丢弃/重排 `--` 注释，
+    # 而哨兵标识符会被 formatter 当列别名重写（`) __SQLCMT_0__` → `) AS
+    # __SQLCMT_0__`，pf3/pf76 族语法错误回归）。注释语义为纯空白，剥离
+    # 与 formatter 主导行为一致且确定无腐坏。
     _lit_slots = []
-    def _stash_lit(m):
-        _lit_slots.append(m.group(0))
+    def _stash_tok(m):
+        tok = m.group(0)
+        if tok.startswith("--") or tok.startswith("/*"):
+            return " "
+        _lit_slots.append(tok)
         return f"__SQLLIT_{len(_lit_slots) - 1}__"
-    sql = re.sub(r"'(?:[^'\\]|\\.|'')*'", _stash_lit, sql)
+    sql = re.sub(
+        r"'(?:[^'\\]|\\.|'')*'|--[^\n]*|/\*.*?\*/",
+        _stash_tok, sql, flags=re.DOTALL,
+    )
     try:
         result = subprocess.run(
             [OGSQL_BIN, "format"],
@@ -20879,6 +21119,11 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
         _arr_idx_repl,
         sql,
     )
+    # #180：`#{_bN}.field`（`p_i_map.item_list(i).name` 类记录/Map 元素
+    # 字段访问，元素经 <bind> 绑定后 `.field` 残留在绑定外）→
+    # `#{_bN.field}` —— MyBatis 对 #{} 内 OGNL 属性路径求值，否则 JDBC
+    # 侧产生 `?.field` 非法 SQL（探针 NULL.name 语法错误族）。
+    sql = re.sub(r'#\{(_b\d+)\}\.(\w+)', r'#{\1.\2}', sql)
     if _arr_binds:
         _bind_xml = "\n".join(
             f'<bind name="{_bn}" value="{_arr}[{_idx} - 1]"/>'
@@ -21110,6 +21355,186 @@ def _mask_sql_literals(sql: str):
     return masked, restore
 
 
+_ALIAS_SCOPE_STOP = _FROM_STOP_KW | frozenset({
+    'as', 'lateral', 'tablesample', 'with', 'ordinality', 'is', 'not',
+})
+
+
+def _mask_table_alias_refs(sql: str, names):
+    """FROM 表别名与 PL 名同名时的作用域遮蔽（#180）。
+
+    `FOR s IN (...)` 记录变量与 `FROM V_MY_TAB_COLUMNS s` 表别名冲突时，
+    `_convert_params_to_mybatis` 会把别名位置的裸 `s` 误绑成 `#{s}`
+    （mapper XML 出现 `V_MY_TAB_COLUMNS AS #{s}`），`s.col` 同理误绑。
+    本函数按 UNION 分支作用域遮蔽：
+
+    - 作用域内裸别名 token 一律遮蔽（别名/整表复合体引用，非变量）；
+    - `alias.col` 仅当别名底层表在列目录中且 col 为已知列时遮蔽
+      （确为列引用）；表未知或列不在目录时保留绑定（记录字段回退，
+      如 `s.forest_no` 解析为 FOR 记录字段）。
+
+    返回 (masked_sql, restore)；无冲突别名时返回 None。
+    输入应为 _mask_sql_literals 之后的 SQL（字面量/注释已是哨兵）。
+    """
+    names_l = {str(n).lower() for n in names}
+    if not names_l:
+        return None
+    n = len(sql)
+    depth = [0] * (n + 1)
+    _d = 0
+    for _i, _ch in enumerate(sql):
+        depth[_i] = _d
+        if _ch == '(':
+            _d += 1
+        elif _ch == ')':
+            _d -= 1
+    depth[n] = _d
+
+    def _skip_parens(pos: int) -> int:
+        _dd = 0
+        _k = pos
+        while _k < n:
+            if sql[_k] == '(':
+                _dd += 1
+            elif sql[_k] == ')':
+                _dd -= 1
+                if _dd == 0:
+                    return _k + 1
+            _k += 1
+        return n
+
+    # 收集 FROM/JOIN 列表中的别名定义：(alias, astart, aend, tbl, kw_start, kw_end, depth)
+    defs = []
+    for _m in re.finditer(r'\b(?:from|join)\b', sql, re.IGNORECASE):
+        _ks, _ke = _m.start(), _m.end()
+        _kd = depth[_ks]
+        j = _ke
+        while j < n:
+            while j < n and sql[j].isspace():
+                j += 1
+            if j >= n or depth[j] < _kd:
+                break
+            if sql[j] == '(':
+                j = _skip_parens(j)
+                tbl = ''
+            else:
+                tm = re.match(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', sql[j:])
+                if not tm:
+                    break
+                tbl = tm.group(0).rstrip('.').split('.')[-1].lower()
+                j += tm.end()
+                k = j
+                while k < n and sql[k].isspace():
+                    k += 1
+                if k < n and sql[k] == '(':
+                    j = _skip_parens(k)
+                    tbl = ''
+            # 可选别名：AS x / 裸 x（x 不得是子句/连接关键字）
+            k = j
+            while k < n and sql[k].isspace():
+                k += 1
+            am = re.match(r'[A-Za-z_]\w*', sql[k:])
+            alias = astart = aend = None
+            if am:
+                w, wl = am.group(0), am.group(0).lower()
+                if wl == 'as':
+                    k2 = k + am.end()
+                    while k2 < n and sql[k2].isspace():
+                        k2 += 1
+                    am2 = re.match(r'[A-Za-z_]\w*', sql[k2:])
+                    if am2 and am2.group(0).lower() not in _ALIAS_SCOPE_STOP:
+                        alias, astart, aend = am2.group(0), k2, k2 + am2.end()
+                elif wl not in _ALIAS_SCOPE_STOP:
+                    alias, astart, aend = w, k, k + am.end()
+            if alias:
+                defs.append((alias.lower(), astart, aend, tbl, _ks, _ke, _kd))
+                j = aend
+            k = j
+            while k < n and sql[k].isspace():
+                k += 1
+            if k < n and sql[k] == ',':
+                j = k + 1
+                continue
+            break
+
+    hit_defs = [df for df in defs if df[0] in names_l]
+    if not hit_defs:
+        return None
+
+    _term_re = re.compile(
+        r'\b(?:union|intersect|except|order|limit|offset|fetch)\b',
+        re.IGNORECASE)
+
+    def _branch_span(kw_start: int, kd: int):
+        bs = -1
+        for sm in re.finditer(r'\bselect\b', sql[:kw_start], re.IGNORECASE):
+            if depth[sm.start()] == kd:
+                bs = sm.start()
+        if bs < 0:
+            semi = sql.rfind(';', 0, kw_start)
+            bs = semi + 1
+        be = n
+        for tm in _term_re.finditer(sql, kw_start):
+            if depth[tm.start()] == kd:
+                be = tm.start()
+                break
+        i = kw_start
+        while i < n:
+            ch = sql[i]
+            if ch == ';' or (ch == ')' and depth[i] == kd):
+                if i < be:
+                    be = i
+                break
+            i += 1
+        return bs, be
+
+    cat = _catalog_table_cols()
+    spans = []
+    for al, _as, _ae, tbl, ks, _ke, kd in hit_defs:
+        bs, be = _branch_span(ks, kd)
+        pat = re.compile(
+            rf'(?<![\w.]){re.escape(al)}(?:\s*\.\s*(\w+))?(?![\w.])',
+            re.IGNORECASE)
+        tbl_cols = cat.get(tbl)
+        if tbl_cols is None:
+            tbl_cols = _VIEW_COLUMN_NAMES.get(tbl)
+        for mm in pat.finditer(sql):
+            if not (bs <= mm.start() < be):
+                continue
+            col = mm.group(1)
+            if col is not None:
+                if tbl_cols is None or col.lower() not in tbl_cols:
+                    continue
+            spans.append(mm.span())
+    if not spans:
+        return None
+    spans.sort()
+    merged = []
+    for s0, e0 in spans:
+        if merged and s0 <= merged[-1][1]:
+            if e0 > merged[-1][1]:
+                merged[-1] = (merged[-1][0], e0)
+        else:
+            merged.append((s0, e0))
+    out = []
+    slots = []
+    pos = 0
+    for s0, e0 in merged:
+        out.append(sql[pos:s0])
+        slots.append(sql[s0:e0])
+        out.append(f'\x01{len(slots) - 1}\x01')
+        pos = e0
+    out.append(sql[pos:])
+    masked = ''.join(out)
+
+    def restore(s: str) -> str:
+        for _i, frag in enumerate(slots):
+            s = s.replace(f'\x01{_i}\x01', frag)
+        return s
+
+    return masked, restore
+
+
 def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) -> str:
     """Convert SQL parameter references to MyBatis #{{paramName}} syntax with optional jdbcType/javaType.
 
@@ -21125,6 +21550,14 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
             all_names[var_name] = snake_to_camel(var_name)
 
     sql, _restore_lits = _mask_sql_literals(sql)
+
+    # #180：FROM 表别名与 PL 变量/记录同名时按 UNION 分支作用域遮蔽，
+    # 防止别名位置的裸名/已知列引用被误绑成 #{alias}/#{alias.col}。
+    _alias_masked = _mask_table_alias_refs(sql, all_names)
+    if _alias_masked is not None:
+        sql, _alias_restore = _alias_masked
+    else:
+        _alias_restore = None
 
     composite_pattern = None
     if all_names:
@@ -21178,7 +21611,10 @@ def _convert_params_to_mybatis(sql: str, params: list, local_vars: dict = None) 
     sql = re.sub(r'(\S+)\s*::\s*(NUMERIC|DECIMAL|VARCHAR2?|CHAR|BPCHAR)\s*\(([^)]+)\)', r'CAST(\1 AS \2(\3))', sql, flags=re.IGNORECASE)
     sql = re.sub(r'(#[\w, ={}]+})\s+(?:DATE|TIMESTAMP|INTEGER|BIGINT|VARCHAR|TEXT|BOOLEAN|NUMERIC|DECIMAL|FLOAT|DOUBLE|REAL|SMALLINT|BYTEA|JSONB|JSON|UUID)\b', r'\1', sql, flags=re.IGNORECASE)
     sql = re.sub(r':\s+(\d+)', lambda m: f'#{{param{m.group(1)}}}', sql)
-    return _restore_lits(sql)
+    sql = _restore_lits(sql)
+    if _alias_restore is not None:
+        sql = _alias_restore(sql)
+    return sql
 
 
 def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: dict, all_packages: dict = None):
@@ -29945,7 +30381,10 @@ def build_conversion_report(
             _proc_id = f"{pkg.package_name}.{proc.proc_name}"
             _src = proc.source_file or ""
             for dml in proc.dml_statements:
-                _marks, _qh = _scan_emit_sql_marks(dml.sql_text or "")
+                _scan_sql = dml.sql_text or ""
+                for _dc in getattr(dml, "dynamic_conditions", None) or []:
+                    _scan_sql += "\n" + (getattr(_dc, "sql_fragment", "") or "")
+                _marks, _qh = _scan_emit_sql_marks(_scan_sql)
                 if _marks:
                     DYNAMIC_SQL_UNPARSABLE.append(
                         (_proc_id, dml.method_id or "", ",".join(sorted(set(_marks))), _src))
@@ -30931,10 +31370,22 @@ def _render_report_markdown(report: ConversionReport) -> str:
     lines.append("")
     lines.append("### quoted_hash_bindings（`'#{x}'` 引号内绑定 → 绑定阶段 SQLException）")
     lines.append("")
+    # #181 r13：转换期已把"字面量恰为单绑定"的 `'#{x}'` 改写为 `#{x}`
+    # （绑定外移）；此处仅列剩余无法机械改写的形态。
+    _qhr_seen = set()
+    _qhr_n = 0
+    for _e in QUOTED_HASH_REWRITES:
+        if _e not in _qhr_seen:
+            _qhr_seen.add(_e)
+            _qhr_n += _e[2]
+    _qhr_line = (f"转换期已改写 **{_qhr_n}** 处 `'#{{x}}'` → `#{{x}}`"
+                 f"（字面量恰为单绑定，绑定外移；逐站点："
+                 + ", ".join(f"`{p}` {m} ×{c}" for p, m, c, _f in sorted(_qhr_seen)[:20])
+                 + (" …" if len(_qhr_seen) > 20 else "") + "）。") if _qhr_seen else ""
     lines.append(f"共 **{_qh_n}** 条语句 / **{_qh_total}** 处 `#{{...}}` 落在字符串"
                  f"字面量内：MyBatis 仍注册 ParameterMapping 但 JDBC 驱动只见引号外"
                  f" `?`，映射数 > 占位数时绑定阶段直接抛 SQLException"
-                 f"（r14 复审真库坐实，非静默恒不匹配）：")
+                 f"（r14 复审真库坐实，非静默恒不匹配）。{_qhr_line}")
     lines.append("")
     for _p, _mid, _qh, _f in QUOTED_HASH_BINDINGS[:50]:
         lines.append(f"- `{_p}` {_mid} ×{_qh} [{_f}]")
@@ -31544,11 +31995,13 @@ def _run_mcp_server():
         # ── Set global state ──
         global BASE_PACKAGE, BASE_DIR, _SOURCE_ENCODING, DEBUG_MODE, _LOGGER_CONFIG
         global TYPE_OVERRIDES, _TABLE_DDL_SOURCE, _PACKAGE_CONSTANTS, _PACKAGE_VARIABLES, _PACKAGE_VAR_WRITTEN
+        global _VIEW_COLUMN_NAMES
         global STUB_PROCEDURES, STUB_REASONS, UNRESOLVED_CALLS, UNSUPPORTED_FUNCTIONS, TODO_SUMMARY
 
         saved_state = (
             BASE_PACKAGE, BASE_DIR, _SOURCE_ENCODING, DEBUG_MODE, _LOGGER_CONFIG,
             TYPE_OVERRIDES.copy(), _TABLE_DDL_SOURCE.copy(),
+            {k: set(v) for k, v in _VIEW_COLUMN_NAMES.items()},
             _PACKAGE_CONSTANTS.copy(), _PACKAGE_VARIABLES.copy(), _PACKAGE_VAR_WRITTEN.copy(),
             STUB_PROCEDURES.copy(), STUB_REASONS.copy(),
             UNRESOLVED_CALLS.copy(), UNSUPPORTED_FUNCTIONS.copy(), TODO_SUMMARY.copy(),
@@ -31563,6 +32016,7 @@ def _run_mcp_server():
         _LOGGER_CONFIG = None  # reset, will be set from config if present
         TYPE_OVERRIDES.clear()
         _TABLE_DDL_SOURCE.clear()
+        _VIEW_COLUMN_NAMES.clear()
         _PACKAGE_CONSTANTS.clear()
         _PACKAGE_VARIABLES.clear()
         _PACKAGE_VAR_WRITTEN.clear()
@@ -31573,6 +32027,7 @@ def _run_mcp_server():
         TODO_SUMMARY.clear()
         FIDELITY_STUBS.clear()
         DYNAMIC_SQL_VARS.clear()
+        QUOTED_HASH_REWRITES.clear()
         DIV_ZERO_NULL_PROCS.clear()
         SELECT_INTO_COERCIONS.clear()
         RAISE_RETHROW_STATS["source"] = 0
@@ -31643,6 +32098,11 @@ def _run_mcp_server():
                                 _TABLE_DDL_SOURCE[(tbl, col)] = sql_file
                     except Exception:
                         pass
+                if re.search(
+                    r"create\s+(?:or\s+replace\s+)?(?:force\s+)?view",
+                    _content, re.IGNORECASE,
+                ):
+                    _scan_view_columns(sql_file)
 
             # ── Phase 1: Validate (optional) ──
             if not skip_validation:
@@ -31917,7 +32377,7 @@ def _run_mcp_server():
             # Restore global state
             (
                 BASE_PACKAGE, BASE_DIR, _SOURCE_ENCODING, DEBUG_MODE, _LOGGER_CONFIG,
-                TYPE_OVERRIDES, _TABLE_DDL_SOURCE,
+                TYPE_OVERRIDES, _TABLE_DDL_SOURCE, _VIEW_COLUMN_NAMES,
                 _PACKAGE_CONSTANTS, _PACKAGE_VARIABLES, _PACKAGE_VAR_WRITTEN,
                 STUB_PROCEDURES, STUB_REASONS,
                 UNRESOLVED_CALLS, UNSUPPORTED_FUNCTIONS, TODO_SUMMARY,
@@ -32187,6 +32647,11 @@ def main():
                 for col, col_type in cols.items():
                     TYPE_OVERRIDES[(tbl, col)] = col_type
                     _TABLE_DDL_SOURCE[(tbl, col)] = sql_file
+        if re.search(
+            r'create\s+(?:or\s+replace\s+)?(?:force\s+)?view',
+            _content, re.IGNORECASE,
+        ):
+            _scan_view_columns(sql_file)
 
     # ── Phase 1: Parse SQL files (use cache for unchanged) ──
     packages = []

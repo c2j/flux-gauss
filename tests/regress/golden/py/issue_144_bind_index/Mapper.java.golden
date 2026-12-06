@@ -6,7 +6,7 @@ import org.apache.ibatis.annotations.*;
 public interface Issue144BindIndexMapper {
 
         // issue_144_bind_index.sql:13 — issue_144_bind_index.prc_bind_index
-String selectPrcBindIndex(@Param("pSeqno") String pSeqno);
+String selectPrcBindIndex(@Param("pSeqno") String pSeqno, @Param("expr_1") String expr_1);
 // issue_144_bind_index.sql:13 — issue_144_bind_index.prc_bind_index
-String selectPrcBindIndex_1(@Param("pSeqno") String pSeqno, @Param("pFundId") String pFundId);
+String selectPrcBindIndex_1(@Param("pSeqno") String pSeqno, @Param("pFundId") String pFundId, @Param("expr_1") String expr_1);
 }
