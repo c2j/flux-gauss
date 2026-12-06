@@ -83,6 +83,9 @@ run_case() {
 }
 
 PY_STUB="PYTHON_BIN=$WORK/py_ok.sh"
+# Strict-mode cases pin DUAL_DIFF_BASELINE to a missing file so the repo
+# baseline (.dual-diff-baseline, issue #183) cannot relax them.
+NO_BASELINE="DUAL_DIFF_BASELINE=$WORK/no_such_baseline"
 
 echo "dual_engine_diff exit-code contract:"
 run_case identical 0 \
@@ -92,7 +95,7 @@ run_case engine_fail nonzero \
 run_case file_set_miss nonzero \
     "$PY_STUB" "RUST_BIN=$WORK/ru_ok.sh" "STUB_MODE=empty"
 run_case content_diff nonzero \
-    "$PY_STUB" "RUST_BIN=$WORK/ru_diff.sh"
+    "$PY_STUB" "RUST_BIN=$WORK/ru_diff.sh" "$NO_BASELINE"
 # DUAL_DIFF_MAX_LINES budgets content divergence only — never engine/file-set.
 run_case budget_content_ok 0 \
     "$PY_STUB" "RUST_BIN=$WORK/ru_diff.sh" "DUAL_DIFF_MAX_LINES=1000"
@@ -100,6 +103,16 @@ run_case budget_still_fails_engine nonzero \
     "$PY_STUB" "RUST_BIN=$WORK/ru_fail.sh" "DUAL_DIFF_MAX_LINES=1000"
 run_case budget_still_fails_fileset nonzero \
     "$PY_STUB" "RUST_BIN=$WORK/ru_ok.sh" "STUB_MODE=empty" "DUAL_DIFF_MAX_LINES=1000"
+# issue #183：基线文件机制 —— env 缺省时读 DUAL_DIFF_BASELINE；
+# 文件缺失回退严格模式（diff_lines 必须为 0）；空文件/仅注释 → exit 2。
+printf '1000\n' > "$WORK/baseline_ok"
+printf '# only comments\n\n' > "$WORK/baseline_empty"
+run_case baseline_file_budget_ok 0 \
+    "$PY_STUB" "RUST_BIN=$WORK/ru_diff.sh" "DUAL_DIFF_BASELINE=$WORK/baseline_ok"
+run_case baseline_file_missing_strict nonzero \
+    "$PY_STUB" "RUST_BIN=$WORK/ru_diff.sh" "$NO_BASELINE"
+run_case baseline_file_empty nonzero \
+    "$PY_STUB" "RUST_BIN=$WORK/ru_diff.sh" "DUAL_DIFF_BASELINE=$WORK/baseline_empty"
 
 echo ""
 echo "passed=$PASS failed=$FAIL"

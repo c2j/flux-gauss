@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue176177RuMapper">
+
+    <!-- Source: issue_176_177_ru.sql:34-34 — pkg_i176_177.prc_map_local.insertTI176177 -->
+    <insert id="insertTI176177">
+        insert into t_i176_177 (id, v) values (#{pId, jdbcType=NUMERIC, javaType=java.math.BigDecimal}, #{vX, jdbcType=VARCHAR, javaType=String})
+    </insert>
+
+    <!-- Source: issue_176_177_ru.sql:52-52 — pkg_i176_177.prc_loop_escape.insertTI176177_1 -->
+    <insert id="insertTI176177_1">
+        insert into t_i176_177 (id, v) values (#{pId, jdbcType=NUMERIC, javaType=java.math.BigDecimal}, 'iter' || #{vI, jdbcType=NUMERIC, javaType=java.math.BigDecimal})
+    </insert>
+
+    <!-- Source: issue_176_177_ru.sql:57-57 — pkg_i176_177.prc_loop_escape.selectTI176177Count -->
+    <select id="selectTI176177Count" parameterType="java.math.BigDecimal" resultType="java.math.BigDecimal">
+        select COUNT(*)
+        from t_i176_177
+        where id = #{pId, jdbcType=NUMERIC, javaType=java.math.BigDecimal}
+                LIMIT 1
+    </select>
+
+</mapper>
