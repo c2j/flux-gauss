@@ -24,5 +24,16 @@
 #                engine_fails=0 / file_set_divs=0）；本地 macOS ogsql
 #                0.11.0 同代码实测 1759（-18，解析器版本口径差）。
 #                基线以 CI 权威口径 1777 为准。
+#   1777 → 1779  PR#186 r14（issue180-182-py 收口轮）：py 侧
+#                `_apply_dynamic_sql_replace` 新建模
+#                `v_sql := REPLACE(v_sql, ':token', expr)` —— token 重写为
+#                `${expr_N}` 运行时参数并进入 mapper 签名。逐 fixture 归因：
+#                仅 issue_144_bind_index +2（本地 92→94；CI 1777→1779），
+#                其余 23 个 fixture 零变化。本 fixture py 产出为
+#                `xmlforest(${expr_1})` + `expr_1` 形参（语义更贴近源 SQL），
+#                ru 侧（pre-#170 crates）仍发射
+#                `__fluxgauss_unresolved_table_name__` 未解析占位符 ——
+#                文本差异 +2 属预期改善（py 分支修复 REPLACE-token 泄漏，
+#                见 #182），非回归；待 Rust 引擎同步该建模后回落。
 #
-1777
+1779

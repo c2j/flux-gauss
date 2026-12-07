@@ -1,0 +1,18 @@
+        package com.example.demo.mapper;
+
+        import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+        import org.apache.ibatis.annotations.*;
+
+        @Mapper
+        public interface Issue169JsmxCountIntoMapper {
+
+                // issue_169_jsmx_count_into.sql:10 — pkg_issue169.p_jsmx
+        List<Map<String, Object>> selectPJsmx();
+        // issue_169_jsmx_count_into.sql:10 — pkg_issue169.p_jsmx
+        java.math.BigDecimal selectPJsmx_1(@Param("r1") Object r1);
+        // issue_169_jsmx_count_into.sql:10 — pkg_issue169.p_jsmx
+        int insertTJsmxHis(@Param("r1") Map<String, Object> r1);
+        }

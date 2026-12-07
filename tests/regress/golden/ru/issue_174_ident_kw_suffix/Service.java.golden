@@ -1,0 +1,36 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue174ikMapper;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_174_ident_kw_suffix.sql
+public class Issue174ikService {
+    private static final Logger log = LoggerFactory.getLogger(Issue174ikService.class);
+
+    private final Issue174ikMapper issue174ikMapper;
+
+    public Issue174ikService(Issue174ikMapper issue174ikMapper) {
+        this.issue174ikMapper = issue174ikMapper;
+    }
+
+    // Source: pkg_issue174ik.prc_ident_kw (PROCEDURE) — {FIXTURES_ROOT}/issue_174_ident_kw_suffix.sql:18-31
+    public void prcIdentKw(String pInFundCode) {
+        Long vCnt = 0L;
+        Object cIdent = null;
+        // for rIdent in cursor c_ident
+        List<Map<String, Object>> rIdentList = issue174ikMapper.selectPrcIdentKw(pInFundCode);
+        if (rIdentList == null) rIdentList = new ArrayList<>();
+        for (Map<String, Object> rIdent : rIdentList) {
+            vCnt = vCnt + 1;
+        }
+    }
+}

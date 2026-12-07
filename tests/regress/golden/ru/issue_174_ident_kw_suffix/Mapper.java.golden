@@ -1,0 +1,12 @@
+package com.example.demo.mapper;
+
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue174ikMapper {
+
+    // {FIXTURES_ROOT}/issue_174_ident_kw_suffix.sql:18 — pkg_issue174ik.prc_ident_kw
+    List<Map<String, Object>> selectPrcIdentKw(@Param("pInFundCode") String pInFundCode);
+}

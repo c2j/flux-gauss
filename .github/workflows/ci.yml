@@ -287,6 +287,11 @@ jobs:
         #    main 实测回落；assertNotNull 消息版本差异纳入归一化（装饰性，
         #    双引擎测试文本对齐），PARITY_FIXTURES 扩容开始把 content
         #    分歧转成 parity 断言。
+        #  - 1777→1779（PR#186 r14）：py `_apply_dynamic_sql_replace` 建模
+        #    REPLACE-token→${expr_N}；仅 issue_144_bind_index +2（本地
+        #    92→94），py 产出语义更贴近源 SQL（ru 仍发射
+        #    __fluxgauss_unresolved_table_name__ 占位符）——预期改善，
+        #    详见 .dual-diff-baseline 沿革。
         run: |
           PYTHON_BIN=python3 \
           RUST_BIN=target/release/fluxgauss \

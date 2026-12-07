@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue174IdentKwSuffixMapper">
+
+    <!-- Source: issue_174_ident_kw_suffix.sql:28-28 — pkg_issue174ik.prc_ident_kw.selectPrcIdentKw -->
+    <select id="selectPrcIdentKw" parameterType="string" resultType="java.util.LinkedHashMap">
+        select
+          t1.ACCOUNT_CODE_IN,
+          t1.DATA_SOURCE_ALL,
+          t1.REGION_OF
+        from dat_ident_kw AS t1
+        where t1.fund_code = #{pInFundCode, jdbcType=VARCHAR, javaType=String}
+          AND t1.data_source_all = 'DATA_SOURCE_ALL'
+    </select>
+
+</mapper>

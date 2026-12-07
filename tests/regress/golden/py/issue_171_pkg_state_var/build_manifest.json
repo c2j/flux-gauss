@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_171_pkg_state_var.sql",
+  "package_name": "issue_171_pkg_state_var",
+  "files": {
+    "Service.java": "20aae18116add58b",
+    "Mapper.java": "3251a411c3ac3aeb",
+    "Mapper.xml": "51907fe315b5eb21",
+    "ServiceTest.java": "9ddde68c10e9ad27"
+  }
+}

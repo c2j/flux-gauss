@@ -142,8 +142,10 @@ public class Issue176177RuService {
             vMap.put("k9", "tail");
             _sqlRowCount = issue176177RuMapper.insertTI176177(pId, vX);
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {
@@ -155,8 +157,10 @@ public class Issue176177RuService {
         try {
             _unresolvedProcCall("map_object.ad_item");
         } catch (RuntimeException | Error _txEx1) {
-            _txErr1 = true;
-            transactionManager.rollback(_txSt1);
+            if (!_txErr1) {
+                _txErr1 = true;
+                transactionManager.rollback(_txSt1);
+            }
             throw _txEx1;
         } finally {
             if (!_txErr1) {
@@ -195,8 +199,10 @@ public class Issue176177RuService {
             if (vHit == null) vHit = java.math.BigDecimal.ZERO;
             pId = _toBigDecimal(vHit);
         } catch (RuntimeException | Error _txEx0) {
-            _txErr0 = true;
-            transactionManager.rollback(_txSt0);
+            if (!_txErr0) {
+                _txErr0 = true;
+                transactionManager.rollback(_txSt0);
+            }
             throw _txEx0;
         } finally {
             if (!_txErr0) {

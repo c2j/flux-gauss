@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_174_ident_kw_suffix.sql",
+  "package_name": "issue_174_ident_kw_suffix",
+  "files": {
+    "Service.java": "307b653161dbda44",
+    "Mapper.java": "659f74c16c071e15",
+    "Mapper.xml": "076ba88d6bfdc61e",
+    "ServiceTest.java": "cd39d54ccb5c252f"
+  }
+}
