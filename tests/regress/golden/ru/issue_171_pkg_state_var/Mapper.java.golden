@@ -1,0 +1,14 @@
+package com.example.demo.mapper;
+
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue171Mapper {
+
+    // {FIXTURES_ROOT}/issue_171_pkg_state_var.sql:10 — pkg_issue171.p_rpt
+    List<Map<String, Object>> selectPRpt();
+    // {FIXTURES_ROOT}/issue_171_pkg_state_var.sql:10 — pkg_issue171.p_rpt
+    int insertTDateDst(@Param("rDate") Map<String, Object> rDate, @Param("vCnt") Long vCnt);
+}

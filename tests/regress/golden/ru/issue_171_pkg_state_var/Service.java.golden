@@ -1,0 +1,45 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue171Mapper;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_171_pkg_state_var.sql
+public class Issue171Service {
+    private static final Logger log = LoggerFactory.getLogger(Issue171Service.class);
+
+    private final Issue171Mapper issue171Mapper;
+
+    public Issue171Service(Issue171Mapper issue171Mapper) {
+        this.issue171Mapper = issue171Mapper;
+    }
+
+    // Source: pkg_issue171.p_rpt (PROCEDURE) — {FIXTURES_ROOT}/issue_171_pkg_state_var.sql:10-28
+    @Transactional
+    public void rpt() {
+        Long vCnt = 0L;
+        Object cDate = null;
+        // for rDate in cursor c_date
+        List<Map<String, Object>> rDateList = issue171Mapper.selectPRpt();
+        if (rDateList == null) rDateList = new ArrayList<>();
+        for (Map<String, Object> rDate : rDateList) {
+            if (Arrays.asList("1", "2").contains(rDate.getOrDefault("depositType", rDate.get("deposit_type")))) {
+                if (java.util.Optional.ofNullable((Number) (rDate.getOrDefault("beginDate", rDate.get("begin_date")))).map(Number::longValue).orElse(0L) < java.util.Optional.ofNullable((Number) (rDate.getOrDefault("endDate", rDate.get("end_date")))).map(Number::longValue).orElse(0L)) {
+                    vCnt = vCnt + 1;
+                }
+            }
+        }
+        if (vCnt > 0) {
+            issue171Mapper.insertTDateDst(null,  vCnt);
+        }
+    }
+}

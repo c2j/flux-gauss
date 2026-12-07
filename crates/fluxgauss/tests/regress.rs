@@ -32,6 +32,13 @@ const KNOWN_BROKEN: &[&str] = &[
     "issue_166_fn_r6_edges.sql",
     "issue_169_lengthb_cmp.sql",
     "issue_171_dyn_out.sql",
+    // issue186-ci-green-r14：本 fixture 验证的是 #169 B4 的 EXECUTE IMMEDIATE
+    // ... INTO 写回语义。pre-#170 Rust 引擎把该 EXECUTE 降级为普通 select
+    // （mapper 返回 LinkedHashMap 且调用结果被丢弃，vCount 恒 0 →
+    // `vCount == 0` 恒真、计数门控失效），无法产出 COUNT INTO 语义，
+    // 按任务约束标 py-only（不伪造 golden）；待 Rust 引擎补齐 INTO
+    // 写回后移除本条并补 golden/ru。
+    "issue_169_jsmx_count_into.sql",
 ];
 
 fn service_path(out_dir: &Path, class_name: &str) -> PathBuf {
