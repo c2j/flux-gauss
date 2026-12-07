@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.6.34] - 2026-12-07
+
+### Fixed
+- issue #156–#159 (both engines) — four silent-semantics-loss families removed from `pg → Java` conversion: `SELECT … INTO` now emits a typed coercion (`_toBigDecimal`/`_toLong`/`String.valueOf`) instead of dropping the row, `RAISE` rethrows with the original `SQLERRM` instead of a synthesized message, `NULL` operands propagate through arithmetic instead of folding to `0`, and `COMMIT`/`ROLLBACK` split the generated method into explicit transaction segments that respect `break <label>`
+- issue #161/#162 (Python + Rust) — `return null` stub family eliminated: unresolved branches now abort at runtime (`throw`-at-runtime default) or fail closed at conversion time, with disk/report consistency and a true fail-fast abort policy instead of a silent `return null`
+- issue #165/#169 rounds 4–8 (both engines) — GOTO recovery: targets that sit at a loop head re-enter via labeled `continue` (no longer terminate the cursor loop); `EXECUTE`/`EXECUTE IMMEDIATE` denominato/grade accounting, `SUBSTRB` overflow, `LENGTHB` NULL handling, DST-safe `DATE - DATE`, `IN`-side `BigDecimal` coercion, real `RAISE` scan, `TXN-SEMANTIC` markers, and `_toBigDecimal` restore
+- issue #169 round 12 + #174 (Python) — `EXECUTE … INTO` result write-back, concat condition-fragment fidelity, package state variables inside loop records, and REPLACE modelling restricted to `:token` form so composite `REPLACE` (`'xmlforest(:element_name)'`) no longer swallows a shared template's `SELECT` list
+- issue #169 B3/B5 (Python) — runtime dynamic-SQL execution channel: `_execDynamicValue` / `_execDynamicUpdate` / `_rewriteDynamicBinds` rewrite `:N` (by index) and `:name` (by occurrence) to JDBC `?`, honouring string literals, comments and `::` casts; `JdbcTemplate` is injected on demand and `CALL` goes through `CallableStatement`. `[DYNAMIC-SQL-NO-CHANNEL]` sites drop from 5 to 0 on the 567-fragment corpus; discarded mapper return values drop from 28 to 3, each annotated `[B5-INTENTIONAL-DISCARD]`
+- issue #171 (both engines) — `OUT`-in-`USING` now goes through a faithful `CallableStatement` channel, rebuilt SQL identifiers keep keyword suffixes, and the transaction scaffold gained a second-rollback guard
+- issue #174/#180/#181/#182 (Python) — mapper statements no longer emit an empty `SELECT` list, `RETURNING … INTO` is stripped and the expression aliased (`RETURNING (-1) * t.group_id AS expr0`) so the service writes the returned row back, comment swallowing no longer hides dynamic SQL, and quoted `:bind` occurrences are preserved
+- issue #176/#177 (both engines) — strict/DG integration tests fail closed uniformly: rollback-only paths, `OUT` write-back, recursive functions and transaction segmentation (`break <label>`) are gated instead of reporting a false pass
+- issue #166/#167 (Rust) — Oracle `CREATE FUNCTION` bodies are mechanically migrated to openGauss (`FUNCTION_DEPLOYMENT_GAP` framework), `EXECUTE IMMEDIATE` inside function bodies lowers to plpgsql `EXECUTE`, and the 16 verify16 seeds are re-graded (7 `MIGRATED`, the rest `partial` / `NOT_MIGRATED` with per-seed unblock conditions)
+- issue #152 (Python) — `Map.get()` assigned to `String` keeps `NULL` semantics (no more `"null"` literal), predicate-fragment placeholder aliases are reused, collection elements get null guards, and `GET DIAGNOSTICS ROW_COUNT` declares `_sqlRowCount`
+- issue #145/#147/#148/#149/#151 (Rust) — external-review blockers: overload disambiguation, `XML`/`@Lazy` handling, `GOTO`/`MERGE`/`TRUNCATE`/`%ROWTYPE` coverage, `TOBEFIX` degrade instead of a phantom `this.*` call, post-analyze closure validation with file-level fallback re-conversion, and `compile_breaking` grading for missing callees
+- issue #153 — `sql_function_dependency` grading for mapper SQL (fail closed on deployment gaps), `itest` fixture/schema drift guard, `--allow-unresolved` now hard-fails, and conversion-report "effective oracle" accounting distinguishes gated methods from converted ones
+
+### Added
+- `scripts/dual_engine_diff.sh` ratchet is now file-based (`.dual-diff-baseline`, currently 1779 lines) with a dedicated CI job and comment-level attribution required for any increase
+- regression corpus grown to 24 `issue_144_*` fixtures plus per-issue fixtures for #166/#169/#174/#180, each with Python goldens; Rust goldens are regenerated only where the Rust engine has an equivalent capability, otherwise the fixture is marked `KNOWN_BROKEN` (py-only) rather than shipping a fabricated golden
+- bilingual documentation site (Oink, offline bundle) and a reproducible review-environment guide for the openGauss integration container
+
+### Performance
+- analyze/generate regex compilation is precompiled and cached, fixing the multi-minute hang on the 16-package / 567-fragment corpus
+
 ## [0.6.33] - 2026-12-01
 
 ### Fixed

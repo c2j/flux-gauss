@@ -7,8 +7,8 @@ description: FluxGauss 发布说明与可下载产物。
 
 当前源码版本：
 
-- Rust workspace（`crates/fluxgauss`、`crates/fluxgauss-mcp`）：`0.6.33`（`Cargo.toml` 的 `[workspace.package]`）。
-- Python 包（`pyproject.toml`）：`0.6.24`。
+- Rust workspace（`crates/fluxgauss`、`crates/fluxgauss-mcp`）：`0.6.34`（`Cargo.toml` 的 `[workspace.package]`）。
+- Python 包（`pyproject.toml`）：`0.6.34`。
 
 > [!NOTE]
 > 两个版本号独立维护——安装某个组件时请以对应清单文件中的值为准。

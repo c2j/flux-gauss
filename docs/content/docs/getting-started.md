@@ -20,7 +20,7 @@ git clone https://github.com/c2j/flux-gauss.git
 cd flux-gauss
 ```
 
-Or install the Python package (version `0.6.24` per `pyproject.toml`):
+Or install the Python package (version `0.6.34` per `pyproject.toml`):
 
 ```bash
 pip install -e .        # installs the `fluxgauss` console script

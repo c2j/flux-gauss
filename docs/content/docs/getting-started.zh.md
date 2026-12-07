@@ -20,7 +20,7 @@ git clone https://github.com/c2j/flux-gauss.git
 cd flux-gauss
 ```
 
-或安装 Python 包（`pyproject.toml` 中版本为 `0.6.24`）：
+或安装 Python 包（`pyproject.toml` 中版本为 `0.6.34`）：
 
 ```bash
 pip install -e .        # 安装 `fluxgauss` 命令行脚本
