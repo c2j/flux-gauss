@@ -1,0 +1,40 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue169DynChannelMapper;
+import com.example.demo.service.Issue169DynChannelService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.jdbc.core.JdbcTemplate;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue169DynChannelServiceTest {
+
+    @Mock
+    private Issue169DynChannelMapper issue169DynChannelMapper;
+
+    @Mock
+    private JdbcTemplate jdbcTemplate;
+
+    @InjectMocks
+    private Issue169DynChannelService service;
+
+    @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_runQuery_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("sql_text", 1); _rowTmpl.put("k1", 1); _rowTmpl.put("k2", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.put("sql_text", 1); m.put("k1", 1); m.put("k2", 1); m.putAll(_rowTmpl); when(issue169DynChannelMapper.selectRunQuery()).thenReturn(java.util.List.of(m)).thenReturn(java.util.List.of()); }
+        when(issue169DynChannelMapper.updateTDynDst(any(), any())).thenReturn(1);
+        service.runQuery();
+        verify(issue169DynChannelMapper, atLeast(0)).updateTDynDst(any(), any());
+    }
+}

@@ -1,0 +1,12 @@
+package com.example.demo.mapper;
+
+import java.math.BigDecimal;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue174SelectListFragMapper {
+
+        // issue_174_select_list_frag.sql:20 — pkg_issue174sl.prc_sel_frag
+String selectPrcSelFrag(@Param("pInstNum") java.math.BigDecimal pInstNum, @Param("pDate") String pDate, @Param("vCols") String vCols);
+}

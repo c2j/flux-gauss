@@ -1,0 +1,11 @@
+package com.example.demo.mapper;
+
+import java.util.Map;
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue174slMapper {
+
+    // {FIXTURES_ROOT}/issue_174_select_list_frag.sql:20 — pkg_issue174sl.prc_sel_frag
+    Map<String, Object> selectPrcSelFrag(@Param("pInstNum") Long pInstNum, @Param("pDate") String pDate, @Param("expr_1") Object expr_1);
+}

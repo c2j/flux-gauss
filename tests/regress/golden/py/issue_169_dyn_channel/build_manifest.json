@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_169_dyn_channel.sql",
+  "package_name": "issue_169_dyn_channel",
+  "files": {
+    "Service.java": "86c2d8f331b67689",
+    "Mapper.java": "95e939f04181fe4e",
+    "Mapper.xml": "af58275a3c1e0039",
+    "ServiceTest.java": "b03c38db91554a4a"
+  }
+}

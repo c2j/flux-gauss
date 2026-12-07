@@ -709,6 +709,8 @@ DYNAMIC_SQL_UNPARSABLE: list = []   # [(proc, method_id, marks, src)]
 PL_PLACEHOLDER_LEAK: list = []      # [(proc, method_id, token, src)] #174 r12
 QUOTED_HASH_BINDINGS: list = []     # [(proc, method_id, count, src)]
 QUOTED_HASH_REWRITES: list = []     # [(proc, method_id, count, src)] #181 r13 改写披露
+MAPPER_SQL_VIOLATIONS: list = []    # [(proc, method_id, mark, src)] #174/#180 r15 发射断言
+DYNAMIC_SQL_RUNTIME_CHANNEL: list = []  # [(proc, file, detail)] #169 r15/B3 运行时 JdbcTemplate 通道
 EXECUTE_IMMEDIATE_STATS: dict = {"total": 0}  # AST ExecuteImmediate 节点数（活语句口径）
 
 
@@ -974,6 +976,8 @@ def _add_stub_reason(proc, reason: str):
                                 if not (e[0] in _pnames and e[1] == _sf)]
     DYNAMIC_SQL_CALL_OUT[:] = [e for e in DYNAMIC_SQL_CALL_OUT
                                if not (e[0] in _pnames and e[1] == _sf)]
+    DYNAMIC_SQL_RUNTIME_CHANNEL[:] = [e for e in DYNAMIC_SQL_RUNTIME_CHANNEL
+                                      if not (e[0] in _pnames and e[1] == _sf)]
     for _st in (RAISE_RETHROW_STATS, ROLLBACK_HANDLER_STATS):
         if isinstance(_st.get("sites"), list):
             _st["sites"] = [e for e in _st["sites"]
@@ -9478,6 +9482,11 @@ def _process_perform(perform_data: dict, proc: ProcedureInfo, all_packages: dict
                         # BigDecimal —— mapper 形参仍是 bigint Long，
                         # 经 _toLong 受控转换（null 透传）。
                         proc.java_logic_lines.append(f"mapper.pgAdvisoryUnlock(_toLong({_arg_j}));")
+                        # #169 B5：PERFORM 语义即丢弃返回值 —— 显式标注，避免
+                        # 「丢弃 mapper 返回值」审计把它当成丢失赋值（28 处族）。
+                        proc.java_logic_lines.append(
+                            "// [B5-INTENTIONAL-DISCARD] PERFORM pg_advisory_unlock(...)"
+                            " —— Boolean 返回值无调用方语义，按源 PERFORM 丢弃")
                         if not any(e[0] == "pgAdvisoryUnlock"
                                    for e in getattr(_owner_pkg, '_extra_mapper_methods', [])):
                             _owner_pkg._extra_mapper_methods.append((
@@ -10320,6 +10329,14 @@ def _apply_dynamic_sql_replace(proc: ProcedureInfo, var_name: str, expression) -
         if isinstance(lit, dict) and isinstance(lit.get("String"), str):
             find = lit["String"]
     if not find:
+        return False
+    # #174 r15：仅建模 `:token` 形态的占位符替换。复合片段 REPLACE
+    # （如 `REPLACE(v_sql, 'xmlforest(:element_name)', 'null')`）是 IF/ELSE
+    # 互斥分支的整体片段交换，若无条件套用到共享模板会吞掉
+    # `xmlforest(...)` 包装并与 else 分支的 `:element_name`→列清单
+    # 替换互相破坏（selectCheckDataFormat_123 select 列表被注释成空）。
+    # 复合 find 跳过 —— 留给 `:token` 形 REPLACE 正常建模。
+    if not re.fullmatch(r":\w+", find):
         return False
     # 仅当至少一个已登记存储仍含 token 时才合成占位符/参数 —— 赋值分析
     # 与发射两遍处理、模板在 REPLACE 后被重建等场景下避免空转登记。
@@ -13630,8 +13647,8 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
         elif _using_out:
             proc.java_logic_lines.append(f"// [DYNAMIC-SQL-CALL-OUT] Dynamic SQL CALL OUT 降级 stub（dynamic_sql_out_policy={_DYNAMIC_SQL_OUT_POLICY}"
                                          + ("" if _DYNAMIC_SQL_OUT_POLICY != "call" else "，OUT 类型不可推知") + "）")
-        else:
-            proc.java_logic_lines.append("// [DYNAMIC-SQL-NO-CHANNEL] Dynamic SQL could not be resolved at conversion time")
+        # #169 r15/B3：NO-CHANNEL 标记延迟到通道判定之后发射（可静态重建
+        # 失败但运行时通道可执行的站点不再误标 stub）。
         proc.java_logic_lines.append(f"// Original: EXECUTE IMMEDIATE {var_name}" + (f" USING {', '.join(_using_names)}" if _using_names else "") + (f" INTO {', '.join(_into_names)}" if _into_names else ""))
         proc.java_logic_lines.append(f"// Resolved variables:")
         proc.java_logic_lines.append(f"//   SQL: {vn_camel} (determined at runtime)")
@@ -13648,6 +13665,7 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
             if _into_camel:
                 proc.java_logic_lines.append(f"//   3. Capture result into {', '.join(_into_camel)}")
             proc.java_logic_lines.append(f"// Example: jdbcTemplate.update({vn_camel}" + (", " + ", ".join(_using_names) if _using_names else "") + ");")
+        _chan_emitted = False  # #169 r15/B3：无 OUT 分支的运行时通道标记
         if _using_out:
             # #171 r11/P0：dynamic_sql_out_policy 门控 + OUT 类型分级。
             # call(默认)：全部 OUT 位置类型可推知 → 忠实通道；任一不可推知
@@ -13732,15 +13750,79 @@ def _process_execute(execute_data: dict, proc: ProcedureInfo, all_packages: dict
                 proc.java_logic_lines.append(
                     "//   3. Write back OUT values to " + ", ".join(_using_out))
         else:
-            DYNAMIC_SQL_NO_CHANNEL.append(
-                (proc.proc_name, getattr(proc, "source_file", "") or "",
-                 f"var={var_name}" + (f" INTO={','.join(_into_names)}" if _into_names else "")))
+            # #169 r15/B3 最小落地：无 OUT 参数的不可静态重建 EXECUTE IMMEDIATE
+            # → 运行时 JdbcTemplate 通道（`_execDynamicValue`/`_execDynamicUpdate`，
+            # `:name`/`:N` 绑定在运行期按出现顺序重写为 `?`）。SQL 表达式含
+            # 未解析标记（TODO/注释残片）时才回退 stub + 分级。
+            _chan_emitted = False
+            try:
+                _sql_java = _expr_to_java(string_expr, proc, all_packages=all_packages)
+            except Exception:
+                _sql_java = ""
+            _sj = (_sql_java or "").strip()
+            if (_sj and "TODO" not in _sj and "FunctionCall" not in _sj
+                    and "/*" not in _sj and "//" not in _sj):
+                # USING 实参直接按 AST → Java 表达式（记录字段 → r1.get("col")，
+                # 形参 → pA，字面量内联）；不可转换的实参退回名字/`null`。
+                _arg_exprs = []
+                for _arg2 in using_args:
+                    if not isinstance(_arg2, dict):
+                        _arg_exprs.append("null")
+                        continue
+                    _aexpr = ""
+                    try:
+                        _aexpr = (_expr_to_java(_arg2.get("argument", {}), proc,
+                                                all_packages=all_packages) or "").strip()
+                    except Exception:
+                        _aexpr = ""
+                    if _aexpr and "TODO" not in _aexpr and "/*" not in _aexpr:
+                        _arg_exprs.append(_aexpr)
+                    else:
+                        _a_name = _extract_var_name_from_expr(_arg2.get("argument", {}))
+                        _a_j = snake_to_camel(_a_name) if _a_name else ""
+                        _arg_exprs.append(
+                            f"{_a_j}.get()" if _a_j in _out_jnames
+                            else (_a_j or "null"))
+                _args_arr = ", ".join(_arg_exprs)
+                if len(_into_names) == 1:
+                    _iv = _into_names[0]
+                    _ivt = (_lookup_var_type(proc, _iv) or "Object").strip()
+                    _val_expr = f"_execDynamicValue({_sj}, new Object[]{{{_args_arr}}})"
+                    if _ivt == "String":
+                        _val_expr = f"_strOrNull({_val_expr})"
+                    elif "BigDecimal" in _ivt:
+                        _val_expr = f"_toBigDecimal({_val_expr})"
+                    _emit_assignment(proc, snake_to_camel(_iv), _val_expr)
+                    proc.java_logic_lines.append(
+                        "// [DYNAMIC-SQL-CHANNEL] EXECUTE IMMEDIATE → _execDynamicValue"
+                        "（queryForList 首行首列写回）")
+                    DYNAMIC_SQL_RUNTIME_CHANNEL.append(
+                        (proc.proc_name, getattr(proc, "source_file", "") or "",
+                         f"var={var_name} INTO={_iv} → _execDynamicValue"))
+                    _chan_emitted = True
+                elif not _into_names:
+                    proc._needs_rowcount_var = True
+                    proc.java_logic_lines.append(
+                        f"_sqlRowCount = _execDynamicUpdate({_sj}, new Object[]{{{_args_arr}}});")
+                    proc.java_logic_lines.append(
+                        "// [DYNAMIC-SQL-CHANNEL] EXECUTE IMMEDIATE → _execDynamicUpdate")
+                    DYNAMIC_SQL_RUNTIME_CHANNEL.append(
+                        (proc.proc_name, getattr(proc, "source_file", "") or "",
+                         f"var={var_name} → _execDynamicUpdate"))
+                    _chan_emitted = True
+            if not _chan_emitted:
+                proc.java_logic_lines.append("// [DYNAMIC-SQL-NO-CHANNEL] Dynamic SQL could not be resolved at conversion time")
+                DYNAMIC_SQL_NO_CHANNEL.append(
+                    (proc.proc_name, getattr(proc, "source_file", "") or "",
+                     f"var={var_name}" + (f" INTO={','.join(_into_names)}" if _into_names else "")))
         # #169 r8/B3+B4：INTO 目标显式置 null（对象类型），禁止静默保留旧值。
         _PRIM = {"int", "long", "boolean", "double", "float", "short", "byte", "char"}
         for _iv in _into_names:
             _ivt = (_lookup_var_type(proc, _iv) or "").strip()
             if not _ivt or _ivt in _PRIM:
                 continue  # 原始/未知类型不能赋 null —— 仅注释披露
+            if _chan_emitted:
+                continue  # #169 r15/B3：通道已真实写回，不再置 null
             proc.java_logic_lines.append(
                 f"{snake_to_camel(_iv)} = null; // [DYNAMIC-SQL-NO-CHANNEL] INTO 目标未接收")
         _record_todo("EXECUTE_UNRESOLVED", proc, f"var={var_name}")
@@ -19669,6 +19751,8 @@ def generate_project(output_dir: str, packages: list, changed_packages: set = No
     base_path.mkdir(parents=True, exist_ok=True)
     # #162 r4c：每次生成前清空 abort 失败清单（进程内多次调用不累积）。
     _ABORT_FAILURES.clear()
+    # #174/#180 r15：发射断言违规清单同步清零。
+    MAPPER_SQL_VIOLATIONS.clear()
 
     global _ON_DIV_ZERO_MODE, _TRANSACTION_MODE, _UNRESOLVED_CALLEE_POLICY, _DYNAMIC_SQL_OUT_POLICY
     _ON_DIV_ZERO_MODE = str((config or {}).get("on_div_zero", "error")).strip().lower() or "error"
@@ -20449,6 +20533,10 @@ def _write_mapper_xml(base_path: Path, pkg: PackageInfo):
                 continue  # duplicate — already written from another procedure
             _xml_method_ids.add(dml.method_id)
             stmt_xml = _build_mapper_statement(proc, dml)
+            for _v in _scan_mapper_stmt_violations(stmt_xml):
+                MAPPER_SQL_VIOLATIONS.append(
+                    (f"{pkg.package_name}.{proc.proc_name}",
+                     dml.method_id or "", _v, proc.source_file or ""))
             statements.append(stmt_xml)
 
     stmts_xml = "\n\n".join(statements) if statements else f"<!-- No statements for {pkg.package_name} -->"
@@ -20460,6 +20548,9 @@ def _write_mapper_xml(base_path: Path, pkg: PackageInfo):
         xml_lines = [f'<select id="{method_name}" resultType="{rt_alias}">']
         xml_lines.append(f'        {sql}')
         xml_lines.append('</select>')
+        for _v in _scan_mapper_stmt_violations("\n".join(xml_lines)):
+            MAPPER_SQL_VIOLATIONS.append(
+                (f"{pkg.package_name}.__extra__", method_name, _v, ""))
         extra_stmts.append("\n".join(xml_lines))
 
     lines = []
@@ -20694,6 +20785,60 @@ def _stub_unresolved_dyn_tables(sql_text: str, proc: ProcedureInfo,
     return re.sub(r'\$\{(\w+)\}', _repl_frag, out)
 
 
+_RETURNING_INTO_TARGET = (
+    r'(?:#\{[^}]+\}|\?|\w+(?:\.\w+)?)(?:\s*,\s*(?:#\{[^}]+\}|\?|\w+(?:\.\w+)?))*'
+)
+
+
+def _strip_returning_into(sql: str, returning_cols) -> str:
+    """剥除 PL/pgSQL `RETURNING <expr> INTO <vars>` 的 INTO 子句（#180 r15）。
+
+    - `returning_cols` 非空：保留 `RETURNING <expr>`；单列且列名为合法标识符
+      时追加 `AS <col>`——`_row.get(col)` 写回依赖该列名（表达式 RETURNING
+      如 `RETURNING(-1)*t.group_id` 在 PG 端默认列名 `?column?`，必须别名）。
+    - `returning_cols` 为空：整段 `RETURNING … INTO …` 移除（无写回通道）。
+    `RETURNING` 与表达式间允许无空格（`RETURNING(-1)…`），INTO 目标兼容
+    `#{param}`/`?`/`v_var`/`v_var.field` 及逗号多目标。字符串字面量先掩码。
+    """
+    _slots = []
+
+    def _stash(m):
+        _slots.append(m.group(0))
+        return f"__RETS_{len(_slots) - 1}__"
+
+    out = re.sub(r"'(?:[^'\\]|\\.)*'", _stash, sql)
+    if returning_cols:
+        _cols = list(returning_cols)
+
+        def _keep(m):
+            _e = m.group(1).strip()
+            # 仅当返回表达式不是裸列引用时才补 `AS <col>` —— 裸列 PG 端
+            # 原生返回列名，无需别名（避免 `RETURNING id AS id` 噪音与
+            # 双引擎 diff）；表达式（`(-1)*t.col` 等）默认列名 `?column?`，
+            # 必须别名才能让 `_row.get(col)` 写回命中。
+            _bare_col = bool(re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?', _e))
+            if (len(_cols) == 1
+                    and re.fullmatch(r'[A-Za-z_]\w*', _cols[0] or '')
+                    and not (_bare_col and _e.split(".")[-1] == _cols[0])):
+                return f'RETURNING {_e} AS {_cols[0]}'
+            return f'RETURNING {_e}'
+
+        out = re.sub(
+            rf'\bRETURNING\b\s*(.+?)\s+\bINTO\b\s+{_RETURNING_INTO_TARGET}',
+            _keep, out, flags=re.IGNORECASE)
+        out = re.sub(
+            r'\bRETURNING\s*(\w+(?:\s*,\s*\w+)*)\s+INTO\s+'
+            r'(?:#\{[^}]+\}|\?)',
+            r'RETURNING \1', out, flags=re.IGNORECASE)
+    else:
+        out = re.sub(
+            rf'\bRETURNING\b\s*.*?\bINTO\b\s+{_RETURNING_INTO_TARGET}',
+            '', out, flags=re.IGNORECASE | re.DOTALL)
+    for _i, _s in enumerate(_slots):
+        out = out.replace(f"__RETS_{_i}__", _s)
+    return out
+
+
 def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
     sql = _clean_sql(dml.sql_text.strip())
     if sql.endswith(";"):
@@ -20703,20 +20848,7 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
     sql = re.sub(r'"#[{][^}]*}"', lambda m: m.group(0).strip('"'), sql)
 
     # Strip PL/pgSQL "RETURNING col INTO #{param}" early so bare-insert/ROW handlers see clean SQL
-    _early_ret_slots = []
-    def _stash_early_ret(m):
-        _early_ret_slots.append(m.group(0))
-        return f"__ERETS_{len(_early_ret_slots) - 1}__"
-    sql = re.sub(r"'(?:[^'\\]|\\.)*'", _stash_early_ret, sql)
-    if dml.returning_cols:
-        sql = re.sub(r'\bRETURNING\b\s+(.+?)\s+\bINTO\b\s+\w+(?:\.\w+)?(?:\s*,\s*\w+(?:\.\w+)?)*', r'RETURNING \1', sql, flags=re.IGNORECASE)
-    else:
-        sql = re.sub(r'\bRETURNING\b\s+.*?\bINTO\b\s+(?:#\{[^}]+\}|\?|\w+(?:\.\w+)?)(?:\s*,\s*(?:#\{[^}]+\}|\?|\w+(?:\.\w+)?))*', '', sql, flags=re.IGNORECASE | re.DOTALL)
-        sql = re.sub(r'\bRETURNING\s+(\w+(?:\s*,\s*\w+)*)\s+INTO\s+\w+(?:\.\w+)?(?:\s*,\s*\w+(?:\.\w+)?)*', r'RETURNING \1', sql, flags=re.IGNORECASE)
-    sql = re.sub(r'\bRETURNING\s+(\w+)\s+INTO\s+#\{[^}]+\}', r'RETURNING \1', sql, flags=re.IGNORECASE)
-    sql = re.sub(r'\bRETURNING\s+(\w+)\s+INTO\s+\?', r'RETURNING \1', sql, flags=re.IGNORECASE)
-    for _eri, _ers in enumerate(_early_ret_slots):
-        sql = sql.replace(f"__ERETS_{_eri}__", _ers)
+    sql = _strip_returning_into(sql, dml.returning_cols)
 
     _row_match = re.search(r'\bSET\s+ROW\s*=\s*(#\{[^}]+\}|\w+)', sql, re.IGNORECASE | re.DOTALL)
     if _row_match:
@@ -20949,18 +21081,9 @@ def _build_mapper_statement(proc: ProcedureInfo, dml: DmlStatement) -> str:
         sql = '${' + _full_match.group(1) + '}'
 
     # Strip PL/pgSQL "RETURNING col INTO #{param}" → standard SQL "RETURNING col"
-    # Protect string literals first so RETURNING inside quotes isn't matched
-    _ret_str_slots = []
-    def _stash_ret_str(m):
-        _ret_str_slots.append(m.group(0))
-        return f"__RETS_{len(_ret_str_slots) - 1}__"
-    _ret_protected = re.sub(r"'(?:[^'\\]|\\.)*'", _stash_ret_str, sql)
-    _ret_protected = re.sub(r'\bRETURNING\s+(\w+)\s+INTO\s+#\{[^}]+\}', r'RETURNING \1', _ret_protected, flags=re.IGNORECASE)
-    _ret_protected = re.sub(r'\bRETURNING\s+(\w+)\s+INTO\s+\?', r'RETURNING \1', _ret_protected, flags=re.IGNORECASE)
-    _ret_protected = re.sub(r'\bRETURNING\b\s+.*?\bINTO\b\s+(?:#\{[^}]+\}|\?)(?:\s*,\s*(?:#\{[^}]+\}|\?))*', '', _ret_protected, flags=re.IGNORECASE | re.DOTALL)
-    for _ri, _rs in enumerate(_ret_str_slots):
-        _ret_protected = _ret_protected.replace(f"__RETS_{_ri}__", _rs)
-    sql = _ret_protected
+    # （#180 r15：与早期剥除同一实现 —— `RETURNING(expr)` 无空格形态、
+    # 表达式列 `AS 别名` 写回对齐、INTO 目标兼容 #{}/?/{var}。）
+    sql = _strip_returning_into(sql, dml.returning_cols)
 
     sql = re.sub(r'([(,])\s*(date|user|order|performance|type)\s*([,)])', r'\1 "\2" \3', sql, flags=re.IGNORECASE)
 
@@ -21766,7 +21889,9 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         all_imports.add("import org.springframework.transaction.TransactionDefinition;")
         all_imports.add("import org.springframework.transaction.support.DefaultTransactionDefinition;")
     # #171 r9/C-1：动态 CALL+USING OUT 通道需要 JdbcTemplate 注入
-    _needs_jdbc = "_callDynamicWithOut(" in _all_method_text
+    _needs_jdbc = ("_callDynamicWithOut(" in _all_method_text
+                   or "_execDynamicValue(" in _all_method_text
+                   or "_execDynamicUpdate(" in _all_method_text)
     if _needs_jdbc:
         all_imports.add("import org.springframework.jdbc.core.JdbcTemplate;")
 
@@ -22082,6 +22207,108 @@ def _write_service_class(base_path: Path, pkg: PackageInfo, service_injections: 
         lines.append("                    throw new BusinessException(\"DYNAMIC-CALL-OUT: \" + e.getMessage());")
         lines.append("                }")
         lines.append("            }));")
+        lines.append("    }")
+    if "_execDynamicValue(" in all_body_text or "_execDynamicUpdate(" in all_body_text:
+        lines.append("")
+        lines.append("    // #169 r15/B3：动态 SQL 运行时执行通道 —— PL/pgSQL")
+        lines.append("    // `EXECUTE IMMEDIATE <runtime-sql> [USING …] [INTO v]` 的")
+        lines.append("    // 最小可行形状。绑定标记 `:N` 按序号取 USING 第 N 实参、")
+        lines.append("    // `:name` 按出现顺序取下一未用实参（Oracle USING 位置语义），")
+        lines.append("    // 统一重写为 JDBC `?`；字符串字面量/注释/`::` cast 内的 `:` 不动。")
+        lines.append("    private static final class _DynBind {")
+        lines.append("        String sql; Object[] args;")
+        lines.append("    }")
+        lines.append("    private _DynBind _rewriteDynamicBinds(String sql, Object[] args) {")
+        lines.append("        _DynBind _r = new _DynBind();")
+        lines.append("        String _src = sql == null ? \"\" : sql;")
+        lines.append("        StringBuilder _sb = new StringBuilder(_src.length());")
+        lines.append("        java.util.List<Object> _ord = new java.util.ArrayList<>();")
+        lines.append("        int _na = args == null ? 0 : args.length;")
+        lines.append("        int _nextFree = 0;")
+        lines.append("        int i = 0, n = _src.length();")
+        lines.append("        while (i < n) {")
+        lines.append("            char c = _src.charAt(i);")
+        lines.append("            if (c == '\\'') {")
+        lines.append("                _sb.append(c); i++;")
+        lines.append("                while (i < n) {")
+        lines.append("                    char d = _src.charAt(i); _sb.append(d); i++;")
+        lines.append("                    if (d == '\\'' && i < n && _src.charAt(i) == '\\'') { _sb.append('\\''); i++; continue; }")
+        lines.append("                    if (d == '\\'') break;")
+        lines.append("                }")
+        lines.append("                continue;")
+        lines.append("            }")
+        lines.append("            if (c == '-' && i + 1 < n && _src.charAt(i + 1) == '-') {")
+        lines.append("                while (i < n && _src.charAt(i) != '\\n') { _sb.append(_src.charAt(i)); i++; }")
+        lines.append("                continue;")
+        lines.append("            }")
+        lines.append("            if (c == '/' && i + 1 < n && _src.charAt(i + 1) == '*') {")
+        lines.append("                _sb.append(\"/*\"); i += 2;")
+        lines.append("                while (i + 1 < n && !(_src.charAt(i) == '*' && _src.charAt(i + 1) == '/')) { _sb.append(_src.charAt(i)); i++; }")
+        lines.append("                if (i + 1 < n) { _sb.append(\"*/\"); i += 2; }")
+        lines.append("                continue;")
+        lines.append("            }")
+        lines.append("            if (c == ':') {")
+        lines.append("                if (i + 1 < n && _src.charAt(i + 1) == ':') { _sb.append(\"::\"); i += 2; continue; }")
+        lines.append("                int j = i + 1;")
+        lines.append("                if (j < n && Character.isDigit(_src.charAt(j))) {")
+        lines.append("                    int num = 0;")
+        lines.append("                    while (j < n && Character.isDigit(_src.charAt(j))) { num = num * 10 + (_src.charAt(j) - '0'); j++; }")
+        lines.append("                    _ord.add(num >= 1 && num <= _na ? args[num - 1] : null);")
+        lines.append("                    _sb.append('?'); i = j; continue;")
+        lines.append("                }")
+        lines.append("                if (j < n && (Character.isLetter(_src.charAt(j)) || _src.charAt(j) == '_')) {")
+        lines.append("                    while (j < n && (Character.isLetterOrDigit(_src.charAt(j)) || _src.charAt(j) == '_')) j++;")
+        lines.append("                    while (_nextFree < _na && _used(_nextFree)) _nextFree++;")
+        lines.append("                    _ord.add(_nextFree < _na ? args[_nextFree] : null);")
+        lines.append("                    if (_nextFree < _na) _markUsed(_nextFree);")
+        lines.append("                    _sb.append('?'); i = j; continue;")
+        lines.append("                }")
+        lines.append("            }")
+        lines.append("            _sb.append(c); i++;")
+        lines.append("        }")
+        lines.append("        _r.sql = _sb.toString();")
+        lines.append("        _r.args = _ord.toArray(new Object[0]);")
+        lines.append("        return _r;")
+        lines.append("    }")
+        lines.append("    private final java.util.Set<Integer> _dynBindUsed = new java.util.HashSet<>();")
+        lines.append("    private boolean _used(int i) { return _dynBindUsed.contains(i); }")
+        lines.append("    private void _markUsed(int i) { _dynBindUsed.add(i); }")
+        lines.append("    private java.util.List<java.util.Map<String, Object>> _execDynamicQuery(Object sql, Object[] args) {")
+        lines.append("        _dynBindUsed.clear();")
+        lines.append("        // sql 实参可能是 Map 取值（Object）——统一在此收窄为 String，")
+        lines.append("        // 避免每个调用点重复 _strOrNull（r15 编译回归：Object→String 不兼容）。")
+        lines.append("        String _sql = sql == null ? \"\" : String.valueOf(sql);")
+        lines.append("        _DynBind _b = _rewriteDynamicBinds(_sql, args);")
+        lines.append("        return jdbcTemplate.queryForList(_b.sql, _b.args);")
+        lines.append("    }")
+        lines.append("    private Object _execDynamicValue(Object sql, Object[] args) {")
+        lines.append("        // EXECUTE IMMEDIATE … INTO v：单行单列写回（首行首列，LinkedHashMap 保序）")
+        lines.append("        java.util.List<java.util.Map<String, Object>> _rows = _execDynamicQuery(sql, args);")
+        lines.append("        if (_rows == null || _rows.isEmpty()) return null;")
+        lines.append("        java.util.Map<String, Object> _row = _rows.get(0);")
+        lines.append("        return _row == null || _row.isEmpty() ? null : _row.values().iterator().next();")
+        lines.append("    }")
+        lines.append("    private int _execDynamicUpdate(Object sql, Object[] args) {")
+        lines.append("        _dynBindUsed.clear();")
+        lines.append("        String _sql = sql == null ? \"\" : String.valueOf(sql);")
+        lines.append("        _DynBind _b = _rewriteDynamicBinds(_sql, args);")
+        lines.append("        if (_b.sql.trim().toLowerCase().startsWith(\"call \")) {")
+        lines.append("            // openGauss/PG CALL 需 CallableStatement（无 OUT 参数）")
+        lines.append("            Integer _rc = jdbcTemplate.execute(")
+        lines.append("                (org.springframework.jdbc.core.ConnectionCallback<Integer>) (con -> {")
+        lines.append("                    try (java.sql.CallableStatement cs = con.prepareCall(_b.sql)) {")
+        lines.append("                        for (int i = 0; i < _b.args.length; i++) {")
+        lines.append("                            if (_b.args[i] != null) cs.setObject(i + 1, _b.args[i]);")
+        lines.append("                            else cs.setNull(i + 1, java.sql.Types.VARCHAR);")
+        lines.append("                        }")
+        lines.append("                        cs.execute();")
+        lines.append("                        return 0;")
+        lines.append("                    } catch (java.sql.SQLException e) {")
+        lines.append("                        throw new BusinessException(\"DYNAMIC-SQL: \" + e.getMessage());")
+        lines.append("                    }")
+        lines.append("                }));")
+        lines.append("        }")
+        lines.append("        return jdbcTemplate.update(_b.sql, _b.args);")
         lines.append("    }")
     if "_xmlConcat(" in all_body_text:
         lines.append("")
@@ -25282,6 +25509,14 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
     _needs_txmanager = any(getattr(p, "_txn_segmented", False) for p in pkg.procedures)
     if _needs_txmanager:
         imports.add("import org.springframework.transaction.PlatformTransactionManager;")
+    # #169 r15/B3：动态 SQL 运行时通道需要 JdbcTemplate 注入（Service 构造
+    # 函数已含该参数；测试侧 @InjectMocks 需对应 @Mock 否则注入 null → NPE）。
+    _needs_jdbc_t = any(
+        "_callDynamicWithOut(" in ln or "_execDynamicValue(" in ln
+        or "_execDynamicUpdate(" in ln
+        for proc in pkg.procedures for ln in (proc.java_logic_lines or []))
+    if _needs_jdbc_t:
+        imports.add("import org.springframework.jdbc.core.JdbcTemplate;")
 
     test_methods = []
     seen_method_names: dict = {}
@@ -25351,6 +25586,11 @@ def _write_service_test(base_path: Path, pkg: PackageInfo, service_injections: d
         lines.append("")
         lines.append("    @Mock")
         lines.append("    private PlatformTransactionManager transactionManager;")
+
+    if _needs_jdbc_t:
+        lines.append("")
+        lines.append("    @Mock")
+        lines.append("    private JdbcTemplate jdbcTemplate;")
 
     lines.append("")
     lines.append(f"    @InjectMocks")
@@ -30255,6 +30495,30 @@ def _scan_emit_sql_marks(sql: str) -> tuple:
     return marks, quoted_hash
 
 
+def _scan_mapper_stmt_violations(sql: str) -> list:
+    """r15：最终 mapper 语句静态断言 —— 发射后仍不可执行的形态。
+
+    返回 mark 列表：
+    - `empty_select_list`：SELECT 关键字后仅跟空白/注释即 FROM（select 列表
+      被 fidelityStub 注释整段吞掉，运行期必然 SQLException）。
+    - `returning_into`：`RETURNING … INTO …` 残留（PL 写回语法不可执行）。
+    - `select_into`：`SELECT … INTO …`（INTO 先于 FROM，PL select-into 形态
+      漏进 mapper；INSERT/UPDATE 的 INTO 在 SELECT 之前，不误报）。
+    判定前剥离字符串字面量与注释，避免字面量/注释内关键字误报。
+    """
+    marks = []
+    masked = re.sub(r"'(?:[^'\\]|\\.)*'", "''", sql)
+    masked = re.sub(r'/\*.*?\*/', ' ', masked, flags=re.DOTALL)
+    masked = re.sub(r'--[^\n]*', ' ', masked)
+    if re.search(r'(?is)\bselect\b\s+from\b', masked):
+        marks.append("empty_select_list")
+    if re.search(r'(?is)\breturning\b[^;]*?\binto\b', masked):
+        marks.append("returning_into")
+    if re.search(r'(?is)\bselect\b(?:(?!\bfrom\b)[^;])*?\binto\b', masked):
+        marks.append("select_into")
+    return marks
+
+
 def build_conversion_report(
     output_dir: str, packages: list, all_skipped: list, parse_errors_map: dict,
     config_path: str = "", parse_warnings_map: dict = None,
@@ -31278,8 +31542,24 @@ def _render_report_markdown(report: ConversionReport) -> str:
             lines.append(f"- `{_p}` ({_f}): {_d}")
     else:
         lines.append("无（✅）—— 全部 EXECUTE IMMEDIATE 均有执行通道"
-                     "（mapper `${}` 插值或参数化重建）。")
+                     "（mapper `${}` 插值、参数化重建或运行时 JdbcTemplate 通道）。")
     lines.append("")
+    # #169 r15/B3：运行期动态 SQL 通道 —— SQL 文本完全由数据/变量运行期
+    # 构造、无法静态重建进 mapper 的 EXECUTE IMMEDIATE，经 `_execDynamicValue`
+    # （INTO 单目标 → queryForList 首行首列写回）/ `_execDynamicUpdate`
+    # （无 INTO → update；`call ` 前缀走 CallableStatement）执行；
+    # `:N`/`:name` 绑定运行期按 USING 位置语义重写为 `?`。
+    if DYNAMIC_SQL_RUNTIME_CHANNEL:
+        lines.append(f"### dynamic_sql_runtime_channel（运行时 JdbcTemplate 通道）")
+        lines.append("")
+        lines.append(f"共 **{len(DYNAMIC_SQL_RUNTIME_CHANNEL)}** 处："
+                     "`_execDynamicValue`/`_execDynamicUpdate`（`_rewriteDynamicBinds` "
+                     "运行期 `:N`/`:name`→`?` 位置重写 + `jdbcTemplate.queryForList`/"
+                     "`update`；`call ` 前缀走 `CallableStatement`）：")
+        lines.append("")
+        for _p, _f, _d in DYNAMIC_SQL_RUNTIME_CHANNEL:
+            lines.append(f"- `{_p}` ({_f}): {_d}")
+        lines.append("")
     # #171 r10/C-1：USING 含 OUT 参数 → 忠实 CallableStatement 通道
     # （审核方 openGauss 探针证实动态 CALL + USING OUT 可回填；r8 的
     # 硬失败理由不成立）。IN/OUT 模式由 AST using_args[].mode 静态确定。
@@ -31391,6 +31671,21 @@ def _render_report_markdown(report: ConversionReport) -> str:
         lines.append(f"- `{_p}` {_mid} ×{_qh} [{_f}]")
     if _qh_n > 50:
         lines.append(f"- … 其余 {_qh_n - 50} 条略")
+    lines.append("")
+
+    # r15：发射期静态断言 —— 最终 mapper 语句仍不可执行的形态逐站点列出。
+    _mv_n = len(MAPPER_SQL_VIOLATIONS)
+    lines.append("### mapper_emit_violations（发射 SQL 不可执行形态断言）")
+    lines.append("")
+    lines.append(f"共 **{_mv_n}** 处命中：`empty_select_list`（SELECT 后仅跟"
+                 f"注释/空白即 FROM）、`returning_into`（`RETURNING … INTO`"
+                 f"残留）、`select_into`（`SELECT … INTO` 先于 FROM）。"
+                 f"目标值为 0；非 0 即生成期缺陷，须修复或显式分级。")
+    lines.append("")
+    for _p, _mid, _mk, _f in MAPPER_SQL_VIOLATIONS[:50]:
+        lines.append(f"- `{_p}` {_mid} `{_mk}` [{_f}]")
+    if _mv_n > 50:
+        lines.append(f"- … 其余 {_mv_n - 50} 处略")
     lines.append("")
 
     # ── #161/#159：事务边界分段 ──

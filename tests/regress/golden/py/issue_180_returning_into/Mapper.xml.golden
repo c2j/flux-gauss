@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue180ReturningIntoMapper">
+
+    <!-- Source: issue_180_returning_into.sql:22-22 — pkg_issue180ri.prc_retn_into.updateDatRetnSrc -->
+    <select id="updateDatRetnSrc" resultType="java.util.LinkedHashMap">
+        update dat_retn_src AS t set t.group_id = (-1) * t.group_id where t.inst_num = #{pInstNum, jdbcType=NUMERIC, javaType=java.math.BigDecimal} AND t.data_type = '1' AND exists (select '1' from dat_retn_src AS s where s.inst_group_num = t.group_id) returning (-1) * t.group_id AS expr0
+    </select>
+
+    <!-- Source: issue_180_returning_into.sql:29-29 — pkg_issue180ri.prc_retn_into.selectDatRetnSrcCount1 -->
+    <select id="selectDatRetnSrcCount1" resultType="java.math.BigDecimal">
+        select COUNT(1)
+        from dat_retn_src AS t
+        where t.group_id = #{pGroupId, jdbcType=NUMERIC, javaType=java.math.BigDecimal}
+                LIMIT 1
+    </select>
+
+</mapper>

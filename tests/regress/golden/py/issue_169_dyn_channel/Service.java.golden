@@ -1,0 +1,189 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue169DynChannelMapper;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue169DynChannelService {
+    private static final Logger log = LoggerFactory.getLogger(Issue169DynChannelService.class);
+
+    private final Issue169DynChannelMapper issue169DynChannelMapper;
+    private final JdbcTemplate jdbcTemplate;
+
+    public Issue169DynChannelService(Issue169DynChannelMapper issue169DynChannelMapper, JdbcTemplate jdbcTemplate) {
+        this.issue169DynChannelMapper = issue169DynChannelMapper;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    // #169 r15/B3：动态 SQL 运行时执行通道 —— PL/pgSQL
+    // `EXECUTE IMMEDIATE <runtime-sql> [USING …] [INTO v]` 的
+    // 最小可行形状。绑定标记 `:N` 按序号取 USING 第 N 实参、
+    // `:name` 按出现顺序取下一未用实参（Oracle USING 位置语义），
+    // 统一重写为 JDBC `?`；字符串字面量/注释/`::` cast 内的 `:` 不动。
+    private static final class _DynBind {
+        String sql; Object[] args;
+    }
+    private _DynBind _rewriteDynamicBinds(String sql, Object[] args) {
+        _DynBind _r = new _DynBind();
+        String _src = sql == null ? "" : sql;
+        StringBuilder _sb = new StringBuilder(_src.length());
+        java.util.List<Object> _ord = new java.util.ArrayList<>();
+        int _na = args == null ? 0 : args.length;
+        int _nextFree = 0;
+        int i = 0, n = _src.length();
+        while (i < n) {
+            char c = _src.charAt(i);
+            if (c == '\'') {
+                _sb.append(c); i++;
+                while (i < n) {
+                    char d = _src.charAt(i); _sb.append(d); i++;
+                    if (d == '\'' && i < n && _src.charAt(i) == '\'') { _sb.append('\''); i++; continue; }
+                    if (d == '\'') break;
+                }
+                continue;
+            }
+            if (c == '-' && i + 1 < n && _src.charAt(i + 1) == '-') {
+                while (i < n && _src.charAt(i) != '\n') { _sb.append(_src.charAt(i)); i++; }
+                continue;
+            }
+            if (c == '/' && i + 1 < n && _src.charAt(i + 1) == '*') {
+                _sb.append("/*"); i += 2;
+                while (i + 1 < n && !(_src.charAt(i) == '*' && _src.charAt(i + 1) == '/')) { _sb.append(_src.charAt(i)); i++; }
+                if (i + 1 < n) { _sb.append("*/"); i += 2; }
+                continue;
+            }
+            if (c == ':') {
+                if (i + 1 < n && _src.charAt(i + 1) == ':') { _sb.append("::"); i += 2; continue; }
+                int j = i + 1;
+                if (j < n && Character.isDigit(_src.charAt(j))) {
+                    int num = 0;
+                    while (j < n && Character.isDigit(_src.charAt(j))) { num = num * 10 + (_src.charAt(j) - '0'); j++; }
+                    _ord.add(num >= 1 && num <= _na ? args[num - 1] : null);
+                    _sb.append('?'); i = j; continue;
+                }
+                if (j < n && (Character.isLetter(_src.charAt(j)) || _src.charAt(j) == '_')) {
+                    while (j < n && (Character.isLetterOrDigit(_src.charAt(j)) || _src.charAt(j) == '_')) j++;
+                    while (_nextFree < _na && _used(_nextFree)) _nextFree++;
+                    _ord.add(_nextFree < _na ? args[_nextFree] : null);
+                    if (_nextFree < _na) _markUsed(_nextFree);
+                    _sb.append('?'); i = j; continue;
+                }
+            }
+            _sb.append(c); i++;
+        }
+        _r.sql = _sb.toString();
+        _r.args = _ord.toArray(new Object[0]);
+        return _r;
+    }
+    private final java.util.Set<Integer> _dynBindUsed = new java.util.HashSet<>();
+    private boolean _used(int i) { return _dynBindUsed.contains(i); }
+    private void _markUsed(int i) { _dynBindUsed.add(i); }
+    private java.util.List<java.util.Map<String, Object>> _execDynamicQuery(Object sql, Object[] args) {
+        _dynBindUsed.clear();
+        // sql 实参可能是 Map 取值（Object）——统一在此收窄为 String，
+        // 避免每个调用点重复 _strOrNull（r15 编译回归：Object→String 不兼容）。
+        String _sql = sql == null ? "" : String.valueOf(sql);
+        _DynBind _b = _rewriteDynamicBinds(_sql, args);
+        return jdbcTemplate.queryForList(_b.sql, _b.args);
+    }
+    private Object _execDynamicValue(Object sql, Object[] args) {
+        // EXECUTE IMMEDIATE … INTO v：单行单列写回（首行首列，LinkedHashMap 保序）
+        java.util.List<java.util.Map<String, Object>> _rows = _execDynamicQuery(sql, args);
+        if (_rows == null || _rows.isEmpty()) return null;
+        java.util.Map<String, Object> _row = _rows.get(0);
+        return _row == null || _row.isEmpty() ? null : _row.values().iterator().next();
+    }
+    private int _execDynamicUpdate(Object sql, Object[] args) {
+        _dynBindUsed.clear();
+        String _sql = sql == null ? "" : String.valueOf(sql);
+        _DynBind _b = _rewriteDynamicBinds(_sql, args);
+        if (_b.sql.trim().toLowerCase().startsWith("call ")) {
+            // openGauss/PG CALL 需 CallableStatement（无 OUT 参数）
+            Integer _rc = jdbcTemplate.execute(
+                (org.springframework.jdbc.core.ConnectionCallback<Integer>) (con -> {
+                    try (java.sql.CallableStatement cs = con.prepareCall(_b.sql)) {
+                        for (int i = 0; i < _b.args.length; i++) {
+                            if (_b.args[i] != null) cs.setObject(i + 1, _b.args[i]);
+                            else cs.setNull(i + 1, java.sql.Types.VARCHAR);
+                        }
+                        cs.execute();
+                        return 0;
+                    } catch (java.sql.SQLException e) {
+                        throw new BusinessException("DYNAMIC-SQL: " + e.getMessage());
+                    }
+                }));
+        }
+        return jdbcTemplate.update(_b.sql, _b.args);
+    }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
+    // Source: issue_169_dyn_channel.run_query (PROCEDURE) — issue_169_dyn_channel.sql:12-40
+    @Transactional
+    public void runQuery() {
+        String vVal = null;
+        java.math.BigDecimal vCnt = java.math.BigDecimal.ZERO;
+        boolean found = false;
+        int _sqlRowCount = 0;
+        int c1Idx = 0;
+        List<Map<String, Object>> c1Result = null;
+        int _loopGuard1 = 0;
+        Map<String, Object> r1 = new HashMap<>();
+        java.util.Map<String, Object> _row = null;
+        c1Result = issue169DynChannelMapper.selectRunQuery();
+        c1Idx = 0;
+        if (c1Result == null) c1Result = new java.util.ArrayList<>();
+        while (true) {
+            if (++_loopGuard1 > 1000) { break; }
+            found = c1Idx < c1Result.size();
+            if (found) {
+                _row = c1Result.get(c1Idx);
+                c1Idx++;
+                r1 = (Map<String, Object>) _row;
+            }
+            if (!(c1Idx < c1Result.size())) { break; }
+            try {
+                // Original: EXECUTE IMMEDIATE sql_text USING k1, k2 INTO v_val
+                // Resolved variables:
+                //   SQL: sqlText (determined at runtime)
+                //   USING: k1, k2
+                //   INTO: vVal
+                // Manual implementation:
+                //   1. Resolve the SQL string in sqlText at runtime
+                //   2. Execute via mapper method or JdbcTemplate
+                //   3. Capture result into vVal
+                // Example: jdbcTemplate.update(sqlText, k1, k2);
+                vVal = _strOrNull(_execDynamicValue(String.valueOf(r1.get("sql_text")).concat(String.valueOf(" AND handle_date = :1")), new Object[]{r1.get("k1"), r1.get("k2")}));
+                // [DYNAMIC-SQL-CHANNEL] EXECUTE IMMEDIATE → _execDynamicValue（queryForList 首行首列写回）
+                if (vVal != null) {
+                    _sqlRowCount = issue169DynChannelMapper.updateTDynDst(vVal, r1);
+                }
+            } catch (Exception e) { // OTHERS
+                // WHEN OTHERS
+                vVal = "";
+            }
+            try {
+                // Original: EXECUTE IMMEDIATE sql_text USING k1, k2
+                // Resolved variables:
+                //   SQL: sqlText (determined at runtime)
+                //   USING: k1, k2
+                // Manual implementation:
+                //   1. Resolve the SQL string in sqlText at runtime
+                //   2. Execute via mapper method or JdbcTemplate
+                // Example: jdbcTemplate.update(sqlText, k1, k2);
+                _sqlRowCount = _execDynamicUpdate(String.valueOf(r1.get("sql_text")).concat(String.valueOf(" WHERE id = :2")), new Object[]{r1.get("k1"), r1.get("k2")});
+                // [DYNAMIC-SQL-CHANNEL] EXECUTE IMMEDIATE → _execDynamicUpdate
+            } catch (Exception e2) { // OTHERS
+                // WHEN OTHERS
+            }
+        }
+        // cursor c1 closed
+    }
+}

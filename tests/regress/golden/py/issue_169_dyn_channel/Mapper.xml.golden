@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue169DynChannelMapper">
+
+    <!-- Source: issue_169_dyn_channel.sql:18-18 — issue_169_dyn_channel.run_query.selectRunQuery -->
+    <select id="selectRunQuery" resultType="java.util.LinkedHashMap">
+        select
+          sql_text,
+          k1,
+          k2
+        from t_dyn_src
+    </select>
+
+    <!-- Source: issue_169_dyn_channel.sql:27-27 — issue_169_dyn_channel.run_query.updateTDynDst -->
+    <update id="updateTDynDst">
+        update t_dyn_dst set note = #{vVal, jdbcType=VARCHAR, javaType=String} where id = #{r1.k1}
+    </update>
+
+</mapper>

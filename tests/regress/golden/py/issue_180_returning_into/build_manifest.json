@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_180_returning_into.sql",
+  "package_name": "issue_180_returning_into",
+  "files": {
+    "Service.java": "895729c45e9768bd",
+    "Mapper.java": "6e7d885a09a73261",
+    "Mapper.xml": "c718cff54cea36d3",
+    "ServiceTest.java": "84560ec9613e8e00"
+  }
+}

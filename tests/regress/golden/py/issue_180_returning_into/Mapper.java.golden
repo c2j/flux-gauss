@@ -1,0 +1,15 @@
+        package com.example.demo.mapper;
+
+        import java.math.BigDecimal;
+import java.util.Map;
+
+        import org.apache.ibatis.annotations.*;
+
+        @Mapper
+        public interface Issue180ReturningIntoMapper {
+
+                // issue_180_returning_into.sql:19 — pkg_issue180ri.prc_retn_into
+        Map<String, Object> updateDatRetnSrc(@Param("pInstNum") java.math.BigDecimal pInstNum, @Param("pGroupId") BigDecimal pGroupId);
+        // issue_180_returning_into.sql:19 — pkg_issue180ri.prc_retn_into
+        java.math.BigDecimal selectDatRetnSrcCount1(@Param("pInstNum") java.math.BigDecimal pInstNum, @Param("pGroupId") BigDecimal pGroupId);
+        }

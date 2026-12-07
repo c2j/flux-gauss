@@ -1,0 +1,39 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue180ReturningIntoMapper;
+import com.example.demo.service.Issue180ReturningIntoService;
+import java.math.BigDecimal;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue180ReturningIntoServiceTest {
+
+    @Mock
+    private Issue180ReturningIntoMapper issue180ReturningIntoMapper;
+
+    @InjectMocks
+    private Issue180ReturningIntoService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcRetnInto_success() {
+        java.math.BigDecimal pInstNum = new java.math.BigDecimal("99.99");
+        AtomicReference<BigDecimal> pGroupId = new AtomicReference<>(null);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("expr0", 1);
+        { var m = new java.util.HashMap<String,Object>(); m.putAll(_rowTmpl); m.put("expr0", 1); when(issue180ReturningIntoMapper.updateDatRetnSrc(any(), any())).thenReturn(m).thenReturn(null); }
+        when(issue180ReturningIntoMapper.selectDatRetnSrcCount1(any(), any())).thenReturn(java.math.BigDecimal.TEN);
+        service.prcRetnInto(pInstNum, pGroupId);
+        verify(issue180ReturningIntoMapper, atLeast(0)).updateDatRetnSrc(any(), any());
+    }
+}

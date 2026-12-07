@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_174_select_list_frag.sql",
+  "package_name": "issue_174_select_list_frag",
+  "files": {
+    "Service.java": "0899c8f06b83abaa",
+    "Mapper.java": "10267823395d7c04",
+    "Mapper.xml": "d654735a97e163d5",
+    "ServiceTest.java": "23ba25f5a15997de"
+  }
+}
