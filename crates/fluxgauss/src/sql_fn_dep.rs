@@ -881,6 +881,50 @@ fn rewrite_body_dialect(body: &str) -> String {
     s
 }
 
+/// `EXECUTE IMMEDIATE expr [INTO …]` → plpgsql `EXECUTE expr [INTO …]`.
+/// Statements carrying Oracle-only clauses (`USING` bind lists, `BULK
+/// COLLECT`, `RETURNING`) have no mechanical equivalent and are left
+/// untouched so the residual EXECUTE IMMEDIATE check keeps the function
+/// in GAP. Operates on the literal/comment-masked text so `;`/keywords
+/// inside strings or comments cannot confuse statement boundaries.
+fn rewrite_execute_immediate(body: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    static CLAUSE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?i)\bEXECUTE\s+IMMEDIATE\b").unwrap());
+    let clause = CLAUSE_RE.get_or_init(|| Regex::new(r"(?i)\b(?:USING|BULK|RETURNING)\b").unwrap());
+    let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
+    // Collect keyword spans first — positions stay valid while rebuilding.
+    let mut edits: Vec<(usize, usize)> = Vec::new();
+    for m in re.find_iter(&masked) {
+        // `FOR rec IN EXECUTE IMMEDIATE q` is cursor syntax, not a
+        // statement — the word before the keyword is `IN`; leave it.
+        let before = masked[..m.start()].trim_end();
+        if before.split_whitespace().last().is_some_and(|w| w.eq_ignore_ascii_case("in")) {
+            continue;
+        }
+        // Statement tail runs to the next `;` (masked literals/comments
+        // contain none). No `;` → not a plain statement, leave it.
+        let Some(semi) = masked[m.end()..].find(';').map(|i| m.end() + i) else { continue };
+        let tail = &masked[m.end()..semi];
+        if clause.is_match(tail) {
+            continue;
+        }
+        edits.push((m.start(), m.end()));
+    }
+    if edits.is_empty() {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(masked.len());
+    let mut last = 0usize;
+    for (s, e) in edits {
+        out.push_str(&masked[last..s]);
+        out.push_str("EXECUTE");
+        last = e;
+    }
+    out.push_str(&masked[last..]);
+    crate::generate::mapper::restore_sql_literals(&out, &spans)
+}
+
 /// Rewrite Oracle type keywords in PL/pgSQL *declaration* lines
 /// (`v_days NUMBER(6);`, `v_name VARCHAR2(8) := …`). Only lines whose first
 /// two tokens are `ident TYPE` are touched, so DML/SQL text is unaffected.
@@ -977,7 +1021,6 @@ pub struct FnTranslateCtx<'a> {
 /// blocker in FUNCTION_DEPLOYMENT_GAP reasons.
 fn hard_gap_tag(masked: &str) -> Option<&'static str> {
     const CHECKS: &[(&str, &str)] = &[
-        (r"(?i)EXECUTE\s+IMMEDIATE", "EXECUTE IMMEDIATE"),
         (r"(?i)\bDBMS_[A-Z0-9_]*", "DBMS_ 调用"),
         (r"(?i)\bUTL_[A-Z0-9_]*", "UTL_ 调用"),
         (r"(?i)\bPRAGMA\b|AUTONOMOUS_TRANSACTION", "PRAGMA/AUTONOMOUS_TRANSACTION"),
@@ -997,6 +1040,7 @@ fn hard_gap_tag(masked: &str) -> Option<&'static str> {
 /// literals/comments never false-positive.
 fn residual_gap_tag(masked: &str) -> Option<&'static str> {
     const CHECKS: &[(&str, &str)] = &[
+        (r"(?i)\bEXECUTE\s+IMMEDIATE\b", "EXECUTE IMMEDIATE（不可翻译形态）"),
         (r"(?i)\bNVL2\s*\(", "NVL2（重写失败）"),
         (r"(?i)\bDECODE\s*\(", "DECODE（重写失败）"),
         (r"(?i)\bROWNUM\b", "ROWNUM（不可翻译形态）"),
@@ -2938,6 +2982,9 @@ fn translate_oracle_fn_ddl_diag(ddl: &str, ctx: &FnTranslateCtx) -> Result<Strin
         return Err("声明类型无法映射为 openGauss 类型".to_string());
     };
     let body = rewrite_body_dialect(&body);
+    // #166 r9: EXECUTE IMMEDIATE → plpgsql EXECUTE (USING/BULK/RETURNING
+    // forms stay and are caught by the residual check below).
+    let body = rewrite_execute_immediate(&body);
     // B1: NVL2/DECODE → CASE.
     let body = rewrite_case_fns(&body);
     // Oracle '' ≡ NULL.
@@ -3153,7 +3200,10 @@ mod tests {
     fn issue_166_untranslatable_constructs_stay_gap() {
         for body in [
             "BEGIN GOTO done; <<done>> NULL; END;",
-            "BEGIN EXECUTE IMMEDIATE 'SELECT 1'; END;",
+            // EXECUTE IMMEDIATE forms without a mechanical equivalent:
+            // USING bind lists and FOR..IN cursor syntax stay GAP.
+            "BEGIN EXECUTE IMMEDIATE 'SELECT :1' USING v_x; END;",
+            "BEGIN FOR r IN EXECUTE IMMEDIATE v_q LOOP NULL; END LOOP; END;",
             "BEGIN DBMS_OUTPUT.PUT_LINE('x'); END;",
             // Explicit cursor ops have no mechanical equivalent.
             "CURSOR c IS SELECT 1 FROM t; v_x NUMBER; BEGIN OPEN c; FETCH c INTO v_x; CLOSE c; END;",
@@ -3164,6 +3214,25 @@ mod tests {
         ] {
             let ddl = format!("CREATE OR REPLACE FUNCTION f(a VARCHAR2) RETURN VARCHAR2 IS\n{body}\n/");
             assert!(translate_oracle_fn_ddl(&ddl).is_none(), "should reject: {body}");
+        }
+    }
+
+    #[test]
+    fn issue_166r9_execute_immediate_lowers_to_execute() {
+        // Plain `EXECUTE IMMEDIATE expr;` / `… INTO v;` → plpgsql EXECUTE.
+        let ddl = "CREATE OR REPLACE FUNCTION f(p_v VARCHAR2) RETURN VARCHAR2 IS\n  v_sql VARCHAR2(100) := 'select 1';\n  v_x NUMBER;\nBEGIN\n  EXECUTE IMMEDIATE v_sql;\n  EXECUTE IMMEDIATE 'SELECT 1' INTO v_x;\n  RETURN p_v;\nEND;";
+        let sql = translate_oracle_fn_ddl(ddl).expect("should translate");
+        assert!(sql.contains("EXECUTE v_sql;"), "{sql}");
+        assert!(sql.contains("EXECUTE 'SELECT 1' INTO v_x;"), "{sql}");
+        assert!(!sql.contains("IMMEDIATE"), "{sql}");
+        // USING/BULK/RETURNING tails and FOR..IN cursor forms stay GAP.
+        for body in [
+            "BEGIN EXECUTE IMMEDIATE 'SELECT :1' USING p_v; END;",
+            "BEGIN EXECUTE IMMEDIATE 'DELETE FROM t WHERE id=:1' USING p_v; END;",
+            "BEGIN FOR r IN EXECUTE IMMEDIATE p_v LOOP NULL; END LOOP; END;",
+        ] {
+            let d = format!("CREATE OR REPLACE FUNCTION g(p_v VARCHAR2) RETURN VARCHAR2 IS\n{body}\n/");
+            assert!(translate_oracle_fn_ddl(&d).is_none(), "should reject: {body}");
         }
     }
 
