@@ -1,0 +1,49 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue180ReturningIntoMapper;
+import java.math.BigDecimal;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue180ReturningIntoService {
+    private static final Logger log = LoggerFactory.getLogger(Issue180ReturningIntoService.class);
+
+    private final Issue180ReturningIntoMapper issue180ReturningIntoMapper;
+
+    public Issue180ReturningIntoService(Issue180ReturningIntoMapper issue180ReturningIntoMapper) {
+        this.issue180ReturningIntoMapper = issue180ReturningIntoMapper;
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        // mapper スカラー結果 → BigDecimal。null は null のまま返す
+        // （String.valueOf(null)="null" のパースクラッシュを防ぐ）
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try {
+            return new java.math.BigDecimal(_s);
+        } catch (NumberFormatException _nfe) {
+            throw new BusinessException("INVALID_NUMBER: " + _s, _nfe);
+        }
+    }
+    // Source: pkg_issue180ri.prc_retn_into (PROCEDURE) — issue_180_returning_into.sql:19-31
+    @Transactional
+    public void prcRetnInto(java.math.BigDecimal pInstNum, AtomicReference<BigDecimal> pGroupId) {
+        java.math.BigDecimal vCnt = java.math.BigDecimal.ZERO;
+        int _sqlRowCount = 0;
+        java.util.Map<String, Object> _row = null;
+        _row = issue180ReturningIntoMapper.updateDatRetnSrc(pInstNum, pGroupId.get());
+        if (_row == null) _row = java.util.Collections.emptyMap();
+        _sqlRowCount = (_row != null && !_row.isEmpty()) ? 1 : 0;
+        pGroupId.set(_toBigDecimal((Object) _row.get("expr0")));
+        vCnt = _toBigDecimal(issue180ReturningIntoMapper.selectDatRetnSrcCount1(pInstNum, pGroupId.get()));
+        if (vCnt == null) vCnt = java.math.BigDecimal.ZERO;
+    }
+}

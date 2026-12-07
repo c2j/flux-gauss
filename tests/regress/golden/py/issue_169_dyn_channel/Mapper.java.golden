@@ -1,0 +1,15 @@
+        package com.example.demo.mapper;
+
+        import java.util.List;
+import java.util.Map;
+
+        import org.apache.ibatis.annotations.*;
+
+        @Mapper
+        public interface Issue169DynChannelMapper {
+
+                // issue_169_dyn_channel.sql:12 — issue_169_dyn_channel.run_query
+        List<Map<String, Object>> selectRunQuery();
+        // issue_169_dyn_channel.sql:12 — issue_169_dyn_channel.run_query
+        int updateTDynDst(@Param("vVal") String vVal, @Param("r1") Map<String, Object> r1);
+        }

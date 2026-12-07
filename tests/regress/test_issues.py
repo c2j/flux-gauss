@@ -2915,3 +2915,179 @@ class TestIssue171R12_PkgStateVar:
             "FOR..IN cursor loop record iteration missing"
         # 日期字段比较 Timestamp 强转（.get() 返回 Object 不可直接 before/after）
         assert "((java.sql.Timestamp)" in svc, "temporal comparison missing Timestamp cast"
+
+
+class TestIssue169R15_DynamicChannel:
+    """#169 r15/B3: EXECUTE IMMEDIATE <runtime sql> [USING …] [INTO v] whose
+    SQL text cannot be statically reconstructed must emit the runtime
+    JdbcTemplate channel (_execDynamicValue/_execDynamicUpdate +
+    _rewriteDynamicBinds :N/:name→? position rewrite), not a
+    DYNAMIC-SQL-NO-CHANNEL stub with the INTO target dropped."""
+
+    def _convert(self, tmp_path):
+        out_dir = _run_cli_pipeline(["issue_169_dyn_channel.sql"], tmp_path)
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue169DynChannel"))
+        assert svc, "service not generated"
+        return svc
+
+    def test_channel_emission_shape(self, tmp_path):
+        svc = self._convert(tmp_path)
+        assert "_execDynamicValue(" in svc
+        assert "_execDynamicUpdate(" in svc
+        assert "_rewriteDynamicBinds(" in svc
+        assert "import org.springframework.jdbc.core.JdbcTemplate;" in svc
+        assert "private final JdbcTemplate jdbcTemplate;" in svc
+        # INTO 目标真实写回（不得置 null 丢弃）
+        assert "vVal = _strOrNull(_execDynamicValue(" in svc
+        assert 'new Object[]{r1.get("k1"), r1.get("k2")}' in svc
+        assert "[DYNAMIC-SQL-NO-CHANNEL] INTO 目标未接收" not in svc
+        # 无 INTO 的 DML → _execDynamicUpdate 行计数通道
+        assert "_sqlRowCount = _execDynamicUpdate(" in svc
+
+    def test_runtime_bind_rewrite_and_writeback(self, tmp_path):
+        """javac harness: stub JdbcTemplate records sql+args — verify
+        :N ordinal / :name sequential binds → ?, literal/comment/::cast
+        immunity, and INTO first-row-first-col write-back."""
+        svc = self._convert(tmp_path)
+        start = svc.index("    private static final class _DynBind")
+        ustart = svc.index("    private int _execDynamicUpdate", start)
+        end = svc.index("\n    }\n", ustart) + len("\n    }\n")
+        helpers = svc[start:end]
+
+        stub_dir = tmp_path / "stub" / "org" / "springframework" / "jdbc" / "core"
+        stub_dir.mkdir(parents=True)
+        (stub_dir / "JdbcTemplate.java").write_text(
+            "package org.springframework.jdbc.core;\n"
+            "import java.util.*;\n"
+            "public class JdbcTemplate {\n"
+            "    public List<Map<String,Object>> queryForList(String sql, Object... args) { return null; }\n"
+            "    public int update(String sql, Object... args) { return 0; }\n"
+            "    public <T> T execute(ConnectionCallback<T> cb) { return null; }\n"
+            "}\n", encoding="utf-8")
+        (stub_dir / "ConnectionCallback.java").write_text(
+            "package org.springframework.jdbc.core;\n"
+            "import java.sql.*;\n"
+            "public interface ConnectionCallback<T> {\n"
+            "    T doInConnection(Connection con) throws SQLException;\n"
+            "}\n", encoding="utf-8")
+
+        harness = tmp_path / "Harness.java"
+        harness.write_text(
+            "import java.util.*;\n"
+            "public class Harness {\n"
+            "    static String seenSql;\n"
+            "    static Object[] seenArgs;\n"
+            "    static List<Map<String,Object>> rows = new ArrayList<>();\n"
+            "    static class FakeJdbc extends org.springframework.jdbc.core.JdbcTemplate {\n"
+            "        @Override public List<Map<String,Object>> queryForList(String sql, Object... args) {\n"
+            "            seenSql = sql; seenArgs = args; return rows;\n"
+            "        }\n"
+            "        @Override public int update(String sql, Object... args) {\n"
+            "            seenSql = sql; seenArgs = args; return 7;\n"
+            "        }\n"
+            "    }\n"
+            "    static class BusinessException extends RuntimeException { BusinessException(String m) { super(m); } }\n"
+            "    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate = new FakeJdbc();\n"
+            + helpers +
+            "    public static void main(String[] x) {\n"
+            "        Harness h = new Harness();\n"
+            "        // :N 序号绑定 + :name 顺序绑定 + 字面量/注释/::cast 免疫\n"
+            "        int rc = h._execDynamicUpdate(\n"
+            "            \"update t set a=:2, b=:1, c=:nm, d='x:y', e=t::int -- :cmt\\nwhere z=:3\",\n"
+            "            new Object[]{\"A\",\"B\",\"C\"});\n"
+            "        String want = \"update t set a=?, b=?, c=?, d='x:y', e=t::int -- :cmt\\nwhere z=?\";\n"
+            "        if (!want.equals(seenSql)) throw new AssertionError(\"rewrite: \" + seenSql);\n"
+            "        if (rc != 7) throw new AssertionError(\"rowcount: \" + rc);\n"
+            "        // :2→args[1]=B, :1→args[0]=A, :nm→nextFree=args[0]=A, :3→args[2]=C\n"
+            "        if (!\"B\".equals(seenArgs[0]) || !\"A\".equals(seenArgs[1])\n"
+            "            || !\"A\".equals(seenArgs[2]) || !\"C\".equals(seenArgs[3]))\n"
+            "            throw new AssertionError(\"arg order: \" + Arrays.toString(seenArgs));\n"
+            "        // INTO 写回：首行首列\n"
+            "        Map<String,Object> row = new LinkedHashMap<>();\n"
+            "        row.put(\"error_detail\", \"E1\"); row.put(\"other\", \"X\");\n"
+            "        rows.add(row);\n"
+            "        Object v = h._execDynamicValue(\"select error_detail from t where id=:1\", new Object[]{42});\n"
+            "        if (!\"E1\".equals(v)) throw new AssertionError(\"value writeback: \" + v);\n"
+            "        rows.clear();\n"
+            "        if (h._execDynamicValue(\"select 1\", new Object[0]) != null)\n"
+            "            throw new AssertionError(\"empty result must yield null\");\n"
+            "        System.out.println(\"OK\");\n"
+            "    }\n"
+            "}\n", encoding="utf-8")
+
+        javac = os.environ.get("JAVAC") or "javac"
+        if subprocess.run([javac, "-version"], capture_output=True).returncode != 0:
+            pytest.skip("javac not available")
+        classes = tmp_path / "classes"
+        classes.mkdir()
+        cp = subprocess.run(
+            [javac, "-d", str(classes),
+             str(stub_dir / "JdbcTemplate.java"), str(stub_dir / "ConnectionCallback.java"),
+             str(harness)],
+            capture_output=True, text=True)
+        assert cp.returncode == 0, f"javac failed:\n{cp.stderr}"
+        run = subprocess.run(["java", "-cp", str(classes), "Harness"],
+                             capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0 and "OK" in run.stdout + run.stderr, \
+            f"runtime dynamic-channel check failed:\n{run.stdout}{run.stderr}"
+
+
+class TestIssue174R15_SelectListFragment:
+    """#174 r15：条件分支内的复合 REPLACE（`'xmlforest(:element_name)'` 整体
+    片段交换）不得吞掉 select 列表 → 发射 SQL 不能出现「select + 仅注释 + from」。"""
+
+    def _convert(self, tmp_path):
+        out_dir = _run_cli_pipeline(["issue_174_select_list_frag.sql"], tmp_path)
+        xml = _read_generated(out_dir, _xml_path(out_dir, "Issue174sl"))
+        assert xml, "mapper not generated"
+        # 源注释会被复制进 mapper，断言前先剥 XML 注释，避免注释里的示例文本误命中
+        return re.sub(r"<!--.*?-->", " ", xml, flags=re.S)
+
+    def test_no_empty_select_list(self, tmp_path):
+        xml = self._convert(tmp_path)
+        assert not re.search(r"(?is)\bselect\b\s*(?:/\*.*?\*/\s*)+from\b", xml), (
+            "select 列表被注释成空 → 运行期必然 SQLException")
+        assert "fidelityStub: unbound dynamic fragment" not in xml, (
+            "动态片段不应退化成 stub 注释")
+
+    def test_fragment_wrapper_preserved(self, tmp_path):
+        xml = self._convert(tmp_path)
+        # 复合 REPLACE 的 ELSE 分支（:element_name → 列清单）必须建模成 ${}
+        assert "xmlforest(${" in xml, "xmlforest 包装被吞掉"
+        assert "${vCols}" in xml, "REPLACE 片段变量未按 ${} 内联"
+
+
+class TestIssue180R15_ReturningInto:
+    """#180 r15：Oracle `UPDATE … RETURNING <expr> INTO <var>` 不得原样发射进
+    mapper；须剥 INTO、必要时补列别名，并由 service 从返回行写回。"""
+
+    def _convert(self, tmp_path):
+        out_dir = _run_cli_pipeline(["issue_180_returning_into.sql"], tmp_path)
+        xml = _read_generated(out_dir, _xml_path(out_dir, "Issue180ri"))
+        svc = _read_generated(out_dir, _service_path(out_dir, "Issue180ri"))
+        assert xml and svc, "mapper/service not generated"
+        # 源注释会原样复制进 mapper（含 `RETURNING … INTO` 示例），断言前剥掉
+        return re.sub(r"<!--.*?-->", " ", xml, flags=re.S), svc
+
+    def test_returning_into_stripped(self, tmp_path):
+        xml, _ = self._convert(tmp_path)
+        assert not re.search(r"(?is)\breturning\b[^;]*?\binto\b", xml), (
+            "`RETURNING … INTO` 泄漏进 mapper（openGauss/JDBC 不可执行）")
+        assert re.search(r"(?is)\breturning\b", xml), (
+            "RETURNING 子句被整段丢弃，写回语义丢失")
+
+    def test_returned_value_written_back(self, tmp_path):
+        xml, svc = self._convert(tmp_path)
+        # 表达式 RETURNING 在 PG 端默认列名 ?column?，必须有别名供写回命中
+        m = re.search(r"(?is)\breturning\b\s*(.+?)\s+as\s+(\w+)", xml)
+        assert m, "表达式 RETURNING 缺少列别名（_row.get(col) 无法命中）"
+        col = m.group(2)
+        assert f'_row.get("{col}")' in svc, (
+            f"返回列 {col} 未在 service 侧写回（OUT 参数保持旧值/ null）")
+
+    def test_no_select_into_in_mapper(self, tmp_path):
+        xml, _ = self._convert(tmp_path)
+        masked = re.sub(r"/\*.*?\*/", " ", xml, flags=re.S)
+        masked = re.sub(r"--[^\n]*", " ", masked)
+        assert not re.search(r"(?is)\bselect\b(?:(?!\bfrom\b)[^;])*?\binto\b", masked), (
+            "`SELECT … INTO` 泄漏进 mapper")

@@ -1,0 +1,42 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue174SelectListFragMapper;
+import java.math.BigDecimal;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue174SelectListFragService {
+    private static final Logger log = LoggerFactory.getLogger(Issue174SelectListFragService.class);
+
+    private final Issue174SelectListFragMapper issue174SelectListFragMapper;
+
+    public Issue174SelectListFragService(Issue174SelectListFragMapper issue174SelectListFragMapper) {
+        this.issue174SelectListFragMapper = issue174SelectListFragMapper;
+    }
+
+    private static String _oracleStrReplace(Object a0, Object a1, Object a2) {
+        // Oracle REPLACE：任一实参 NULL → 结果 NULL（String.replace 对 null 抛 NPE）
+        if (a0 == null || a1 == null || a2 == null) return null;
+        return String.valueOf(a0).replace(String.valueOf(a1), String.valueOf(a2));
+    }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
+    // Source: pkg_issue174sl.prc_sel_frag (PROCEDURE) — issue_174_select_list_frag.sql:20-34
+    public void prcSelFrag(java.math.BigDecimal pInstNum, String pDate) {
+        String vSql = null;
+        String vCols = null;
+        String vXml = null;
+        vCols = "col_a, col_b";
+        vSql = "select xmlforest(:element_name) from dat_sel_frag t " + "where t.inst_num = :1 and t.inst_data_date = :2 and t.usage = 'T'";
+        if (vCols == null) {
+            vSql = _oracleStrReplace(vSql, "xmlforest(:element_name)", "null");
+        } else {
+            vSql = _oracleStrReplace(vSql, ":element_name", vCols);
+        }
+        vXml = _strOrNull(issue174SelectListFragMapper.selectPrcSelFrag(pInstNum, pDate, vCols));
+    }
+}

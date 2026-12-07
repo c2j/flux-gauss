@@ -1,0 +1,12 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue180riMapper {
+
+    // {FIXTURES_ROOT}/issue_180_returning_into.sql:19 — pkg_issue180ri.prc_retn_into
+    int updateDatRetnSrc(@Param("pInstNum") Long pInstNum, @Param("pGroupId") Long pGroupId);
+    // {FIXTURES_ROOT}/issue_180_returning_into.sql:19 — pkg_issue180ri.prc_retn_into
+    Long selectDatRetnSrc(@Param("pInstNum") Long pInstNum, @Param("pGroupId") Long pGroupId);
+}

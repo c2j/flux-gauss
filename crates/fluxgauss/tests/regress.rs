@@ -39,6 +39,12 @@ const KNOWN_BROKEN: &[&str] = &[
     // 按任务约束标 py-only（不伪造 golden）；待 Rust 引擎补齐 INTO
     // 写回后移除本条并补 golden/ru。
     "issue_169_jsmx_count_into.sql",
+    // issue174-180-169-py-r15：本 fixture 验证 #169 B3 的运行时动态 SQL 执行
+    // 通道（`_execDynamicValue`/`_execDynamicUpdate` + `:N`/`:name` → `?`
+    // 位置重写 + JdbcTemplate 注入）。Rust 引擎目前无该通道（EXECUTE
+    // IMMEDIATE 仍降级为普通 mapper 调用），无法产出等价语义，按约束标
+    // py-only（不伪造 golden）；待 Rust 补齐动态通道后移除本条并补 golden/ru。
+    "issue_169_dyn_channel.sql",
 ];
 
 fn service_path(out_dir: &Path, class_name: &str) -> PathBuf {

@@ -1,0 +1,36 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue174slMapper;
+import com.example.demo.service.Issue174slService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_174_select_list_frag.sql
+class Issue174slServiceTest {
+
+    @Mock
+    private Issue174slMapper issue174slMapper;
+
+    @InjectMocks
+    private Issue174slService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcSelFrag_success() {
+        Long pInstNum = 100L;
+        String pDate = "20240101";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        { var m = new java.util.HashMap<String,Object>(); m.put("expr_1", 1); m.putAll(_rowTmpl); when(issue174slMapper.selectPrcSelFrag(any(), any(), any())).thenReturn(m).thenReturn(null); }
+        service.prcSelFrag(pInstNum, pDate);
+    }
+}

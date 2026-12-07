@@ -1,0 +1,35 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue174slMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_174_select_list_frag.sql
+public class Issue174slService {
+    private static final Logger log = LoggerFactory.getLogger(Issue174slService.class);
+
+    private final Issue174slMapper issue174slMapper;
+
+    public Issue174slService(Issue174slMapper issue174slMapper) {
+        this.issue174slMapper = issue174slMapper;
+    }
+
+    // Source: pkg_issue174sl.prc_sel_frag (PROCEDURE) — {FIXTURES_ROOT}/issue_174_select_list_frag.sql:20-34
+    public void prcSelFrag(long pInstNum, String pDate) {
+        String vCols = null;
+        String vSql = null;
+        String vXml = null;
+        vCols = "col_a, col_b";
+        vSql = String.valueOf("select xmlforest(:element_name) from dat_sel_frag t ").concat(String.valueOf("where t.inst_num = :1 and t.inst_data_date = :2 and t.usage = 'T'"));
+        if (vCols == null) {
+            vSql = vSql.replace("xmlforest(:element_name)", "null");
+        } else {
+            vSql = vSql.replace(":element_name", vCols);
+        }
+        issue174slMapper.selectPrcSelFrag(pInstNum,  pDate,  "null");
+    }
+}

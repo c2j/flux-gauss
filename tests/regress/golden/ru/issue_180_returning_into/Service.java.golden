@@ -1,0 +1,29 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue180riMapper;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_180_returning_into.sql
+public class Issue180riService {
+    private static final Logger log = LoggerFactory.getLogger(Issue180riService.class);
+
+    private final Issue180riMapper issue180riMapper;
+
+    public Issue180riService(Issue180riMapper issue180riMapper) {
+        this.issue180riMapper = issue180riMapper;
+    }
+
+    // Source: pkg_issue180ri.prc_retn_into (PROCEDURE) — {FIXTURES_ROOT}/issue_180_returning_into.sql:19-31
+    @Transactional
+    public void prcRetnInto(long pInstNum, AtomicReference<Long> pGroupId) {
+        Long vCnt = ((Number)(0L)).longValue();
+        issue180riMapper.updateDatRetnSrc(pInstNum,  pGroupId.get());
+        { Object _val = issue180riMapper.selectDatRetnSrc(pInstNum,  pGroupId.get()); if (_val != null) vCnt = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+    }
+}

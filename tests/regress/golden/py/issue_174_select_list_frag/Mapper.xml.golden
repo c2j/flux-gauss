@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue174SelectListFragMapper">
+
+    <!-- Source: issue_174_select_list_frag.sql:33-33 — pkg_issue174sl.prc_sel_frag.selectPrcSelFrag -->
+    <select id="selectPrcSelFrag" resultType="string">
+        select xmlforest(${vCols})
+        from dat_sel_frag AS t
+        where t.inst_num = #{pInstNum, jdbcType=NUMERIC, javaType=java.math.BigDecimal}
+          AND t.inst_data_date = #{pDate, jdbcType=VARCHAR, javaType=String}
+          AND t.usage = 'T'
+                LIMIT 1
+    </select>
+
+</mapper>
