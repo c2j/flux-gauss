@@ -180,6 +180,7 @@ java_packages:                    # optional: map SQL files to different Java pa
 | Rust 转换器 | `crates/fluxgauss` | cargo fmt + clippy（无新增 warning）+ cargo test |
 | 解析器依赖 | `Cargo.toml` 中 ogsql-parser rev | 问题路由上游 `c2j/ogsql-parser` |
 | 生成物质量 | `dest_*` | 完整验证链（见 §3） |
+| 方言垫片 / 字面量保真 | `crates/fluxgauss/src/generate/mapper.rs`、`sql_fn_dep.rs` | cargo test + **目标库执行型 smoke**（见 §12 / §13） |
 
 ### 1. 测试纪律
 
@@ -272,6 +273,8 @@ ogsql validate → 转换 → mvn compile → mvn test → DB_PASSWORD=... mvn v
 - [ ] 门禁已跑：Python 改动 → ruff + pytest；Rust 改动 → fmt + clippy（无新增）+ cargo test；生成逻辑改动 → §3 完整验证链
 - [ ] **生成逻辑改动（必过）**：`python3 -m pytest tests/regress/test_demo_migration.py -v --tb=short -m demo_migration` 通过（Rust 引擎需先 `cargo build --release --bin fluxgauss`）；且 demo 全流程 `mvn compile` 唯一错误位置数为 **0**、`mvn test` **0 failures/0 errors**
 - [ ] 跨引擎契约改动（JSON AST 消费 / YAML schema / 生成物）：`golden/py` 与 `golden/ru` parity 都要跑
+- [ ] 涉及 SQL 方言改写：先在目标库跑**负数用例**确认原构造确实被拒（§12），并按 §10 探针命令留证据
+- [ ] 涉及字面量/哨兵/占位符：非 ASCII、`''`、`NULL` 搜索、嵌套调用四类断言齐全（§13），且产物扫过 NUL
 - [ ] 无草稿、调试输出、无主 lockfile 变更被带入
 - [ ] 汇报含具体证据：改动文件清单 + 实际执行的命令与结果（不写「测过了」）
 
@@ -320,6 +323,17 @@ cargo test --test regress
 # Rust lint（CI 不跑，本地必跑；按 §6「新增代码零新增 warning」）
 cargo fmt --all -- --check
 cargo clippy --all --all-targets
+
+# 二进制基线（§14：仓内 target/release 可能是旧版本，先重建再确认）
+cargo build --release -p fluxgauss && ./target/release/fluxgauss --version
+
+# ---------- 目标库方言探针（openGauss 容器；密码取自容器 env GS_PASSWORD） ----------
+GS_PWD=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' pagila | sed -n 's/^GS_PASSWORD=//p')
+docker exec pagila bash -lc "gsql -d pagila -U gaussdb -W '$GS_PWD' -tAc \
+  \"select decode(null,null,'x','y'), nvl(null,'a'), add_months(date '2026-01-31',1), sysdate;\""
+# 反例探针（目标库确实拒绝的构造，用于判断改写是否必要）
+docker exec pagila bash -lc "gsql -d pagila -U gaussdb -W '$GS_PWD' -tAc 'select date(now());'"        # 期望报错
+docker exec pagila bash -lc "gsql -d pagila -U gaussdb -W '$GS_PWD' -tAc 'select xmlelement(\"X\", 1);'" # 期望报错
 ```
 
 > ⚠️ **CI 只有 3 个 job**：`Build ogsql (Linux)` / `Rust tests` / `Python tests`。
@@ -374,6 +388,80 @@ Red），再写最少实现，最后在该层测试全绿后重构——一次�
 - 我是否在测行为，而不是私有实现细节？
 - 我是否用 skip、更宽断言、吞异常、golden 盲收换绿？
 - 命令是否来自 §10，而不是我编的？
+
+### 12. 目标库方言（2026-12 增补，见 #190）
+
+**前提**：迁移对象是 **openGauss 存过**（`SYS_REFCURSOR` / `%ROWTYPE` / package body），不是 Oracle 存过；
+源 SQL 在目标库本来就能执行。转换器的职责是 **Java / MyBatis 适配**（`#{}` 绑定、`INTO` 剥离、
+`RETURNING` 改写），**不是 SQL 方言翻译**。
+
+**唯一判据**：这条 SQL **目标库能否原样执行**。`PG 是否支持` / `Oracle 是否专有` 都不是判据。
+
+openGauss 5.0.0 实测（`opengauss/opengauss:5.0.0`）：
+
+| 构造 | 目标库 | 处置 |
+|---|---|---|
+| `DECODE(e,s1,r1,…,d)`（含 NULL-safe 搜索） | ✅ 原生 | 不得改写 |
+| `NVL` / `ADD_MONTHS` / `SYSDATE` / `EMPTY_BLOB()` | ✅ 原生 | 不得改写 |
+| `a.col(+)` Oracle 外连接 | ✅ 原生 | 不得删 `(+)`；要改写必须生成 `LEFT JOIN` |
+| `DATE(x)` 函数调用 | ❌ 语法错 | 改 `CAST(x AS DATE)` |
+| `xmlelement("X", …)` 双引号名 | ❌ 语法错 | 改字符串字面量 |
+| `ON CONFLICT (…) DO UPDATE` | ❌ 语法错 | 改 `ON DUPLICATE KEY UPDATE` |
+| `SYSTIMESTAMP` | ❌ 不存在 | 改 `CURRENT_TIMESTAMP` |
+
+**Never**
+- 凭 PostgreSQL 经验给 mapper SQL 加方言正则（本仓库的 `fix_postgresql_syntax` 就是这么长出来的）。
+- 静默删除 `(+)`：`t.col(+)` → `t.col` 等于把外连接改成内连接，是**无标记错数**。
+- 把「目标库原生支持」的构造判成缺陷（审计单里的 `M-PY-07 DECODE 未转 CASE` 就是误判）。
+
+**Always**
+- 新增/修改任何方言改写前，先写「目标库负数用例」：在 openGauss 容器里跑**原始构造**，确认它真的被拒（§10 探针命令），红→绿。
+- 改写的验收标准是**语义等价**，不是「能跑」：NULL 语义、排序/截断、时区、连接类型逐项对照。
+- 方言差异按目标版本维护；GaussDB 商业版与 openGauss 发布版可能不同，换目标库要重跑矩阵。
+- 双引擎（py/ru）分叉必须能指认「哪个引擎对、为什么」；指不出来就是缺陷，不是特性。
+
+### 13. 字面量与哨兵保真（#188 / #189 / #190）
+
+**哨兵与占位符**
+- Never 用「单次调用内的局部序号」做哨兵：`\x00<idx>\x00`、`__PHPROT_<i>__`、`__ALIASPROT_<i>__`
+  都属于这一类。同一函数被嵌套调用即索引空间重叠 → 串台 + 残留。
+- Never 用「逐索引 `replace`」还原：它无法区分「本层哨兵」与「外层哨兵」。
+- Always 全局唯一 token（`AtomicU64`/uuid 前缀，或私用区字符）＋**单次线性扫描**解析还原。
+- Always 入口防护：`mask` 收到已含哨兵的输入直接报错/短路（禁止二次掩码）；`write_mapper_xml`
+  落盘前断言文本不含 `\x00`（NUL 是 XML 1.0 非法字符，坏产物不允许出厂）。
+
+**字节 vs 字符**
+- `let bytes = s.as_bytes()` + `current.push(ch as char)` = 按 Latin-1 逐字节重编码；任何非 ASCII
+  字面量都会变成乱码（`'不一致'` → `'ä¸¸ä¸è´'`）。Rust 侧遍历必须 `chars()`，切片必须落在 char 边界。
+- 这类模式**不报错、不 panic**，只有对中文/emoji 断言才能发现——所以必须用非 ASCII 语料测。
+
+**字面量必测矩阵**（缺一即视为未覆盖）
+`非 ASCII（中文）` / `''` 空串（Oracle 中 `''` ≡ NULL） / 含逗号 / 含括号 / 含引号（`''` 转义）
+/ 作为 `DECODE` 搜索值 / 嵌套函数调用内的字面量 / 注释中的引号。
+
+**产物扫描口径**
+- macOS BSD `grep` 没有 `-P`；判断 NUL 用 Python `b'\x00' in data`。
+- 只扫 `.xml/.java/.sql`，**排除 `target/`**：`.class` 天生含 NUL，会把结果刷成噪音。
+- 不要用 `cat -v` 判断编码（多字节会被显示成 `M-^L` 之类），要 `bytes.decode('utf-8','replace')` 后比对原文。
+
+### 14. 取证方法论（"复现不了"不是结论）
+
+issue 里写「需要真实语料才能复现」时，按三档取证，不要停在「我复现不了」：
+
+1. **算法级隔离**：把可疑函数原样抽出（`/tmp` 下最小 crate/脚本）跑最小输入。这一步判定
+   缺陷是否**确定性**——确定性的就能写失败测试，与语料无关。本次 #189 就是靠这一步证明
+   Rust 与 Python 的哨兵缺陷逐字节同构。
+2. **端到端**：在**正确基线**上重跑。先 `git fetch --tags` → checkout 目标 tag → `cargo build --release -p fluxgauss`
+   → `--version` 确认。仓内 `target/release/fluxgauss` 可能是旧版本（本次实测是 0.6.32，而源码是 0.6.33/0.6.34），
+   用旧二进制得出的「未复现」无效。
+3. **插桩定位**：临时探针（入口检测脏输入、出口检测残留）+ 仓内/回归语料 → 归因 → **立即回滚**并确认
+   `git status` 干净。探针不进提交。
+
+其它硬性纪律：
+- 版本三处必须同步：`Cargo.toml` / `pyproject.toml` / `CHANGELOG.md`；issue 归因以二进制 `--version` 为准。
+- 结论分级：**产物合法性（XML 可解析、无 NUL、UTF-8 合法）> 编译 > unit > IT**。产物非法时，
+  `mvn test` 的 `0F/0E` 不构成任何证据；`@Disabled` 的 IT 也不代表路径可用。
+- 报告里「已修复 / 未迁移 / 外部依赖」三类要分开计数，不得用 `0E` 把被门控的路径记成通过。
 
 ## Notes
 
