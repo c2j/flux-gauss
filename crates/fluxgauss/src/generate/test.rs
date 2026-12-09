@@ -1140,6 +1140,214 @@ fn sanitize_column_name(name: &str) -> String {
     }
 }
 
+/// Rewrite Oracle implicit select aliases (`decode(...) his_table_name`,
+/// `a + b total`) to explicit `AS` form **before** the paren-stripping pass
+/// collapses the expression to `decode his_table_name`.
+///
+/// The Python engine never sees this shape: its SQL text is already normalised
+/// to `... AS his_table_name`, so `_extract_mock_fields_from_sql` finds the
+/// alias. On the Rust side the raw AST text carries the implicit alias, and
+/// `sanitize_column_name("decode his_table_name")` produced
+/// `decodehis_table_name` (issue #190).
+fn normalize_implicit_select_aliases(sql: &str) -> String {
+    let trimmed = sql.trim_start();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("select") {
+        return sql.to_string();
+    }
+    let lead = &sql[..sql.len() - trimmed.len()];
+    let lower = sql.to_ascii_lowercase();
+    let list_start = lead.len() + 6;
+    // Find the outer `from` at paren depth 0 (quote-aware), so `from` inside a
+    // select-list subquery does not truncate the list.
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut from_at: Option<usize> = None;
+    let mut it = lower[list_start..].char_indices().peekable();
+    while let Some((off, c)) = it.next() {
+        if in_str {
+            if c == '\'' {
+                if matches!(it.peek(), Some((_, '\''))) {
+                    it.next();
+                } else {
+                    in_str = false;
+                }
+            }
+            continue;
+        }
+        match c {
+            '\'' => in_str = true,
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            'f' if depth == 0 => {
+                let abs = list_start + off;
+                let boundary_before =
+                    abs == 0 || !lower[..abs].chars().next_back().is_some_and(|p| p.is_alphanumeric() || p == '_');
+                let boundary_after = lower[abs + 4..].chars().next().is_none_or(|n| !n.is_alphanumeric() && n != '_');
+                if boundary_before && boundary_after && lower[abs..].starts_with("from") {
+                    from_at = Some(abs);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(from_at) = from_at else { return sql.to_string() };
+
+    let mut out = String::with_capacity(sql.len() + 16);
+    out.push_str(&sql[..list_start]);
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut part = String::new();
+    let mut parts: Vec<String> = Vec::new();
+    for c in sql[list_start..from_at].chars() {
+        if in_str {
+            part.push(c);
+            if c == '\'' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '\'' => {
+                in_str = true;
+                part.push(c);
+            }
+            '(' => {
+                depth += 1;
+                part.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                part.push(c);
+            }
+            ',' if depth == 0 => parts.push(std::mem::take(&mut part)),
+            _ => part.push(c),
+        }
+    }
+    parts.push(part);
+    for (i, raw) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let lead_len = raw.len() - raw.trim_start().len();
+        let body = &raw[lead_len..];
+        let trimmed_body = body.trim_end();
+        match split_implicit_alias(trimmed_body) {
+            Some((prefix, alias)) => {
+                out.push_str(&raw[..lead_len]);
+                out.push_str(prefix);
+                out.push_str(" AS ");
+                out.push_str(alias);
+                out.push_str(&body[trimmed_body.len()..]);
+            }
+            None => out.push_str(raw),
+        }
+    }
+    out.push_str(&sql[from_at..]);
+    out
+}
+
+/// Split `expr alias` where `alias` is a trailing bare identifier. Returns
+/// `None` for plain columns (`t.col`), keywords (`distinct`, `end`, …), and
+/// expressions ending in an operator (`a + b`).
+fn split_implicit_alias(body: &str) -> Option<(&str, &str)> {
+    const NON_ALIAS: [&str; 28] = [
+        "end",
+        "null",
+        "true",
+        "false",
+        "distinct",
+        "all",
+        "unique",
+        "asc",
+        "desc",
+        "then",
+        "else",
+        "when",
+        "and",
+        "or",
+        // PL/SQL clauses that survive earlier stripping (`BULK COLLECT` after
+        // `INTO v_x` removal) must never be mistaken for an alias.
+        "bulk",
+        "collect",
+        "into",
+        "from",
+        "where",
+        "group",
+        "order",
+        "having",
+        "union",
+        "minus",
+        "intersect",
+        "limit",
+        "offset",
+        "fetch",
+    ];
+    let chars: Vec<(usize, char)> = body.char_indices().collect();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut last_ws: Option<(usize, usize)> = None;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (off, c) = chars[i];
+        if in_str {
+            if c == '\'' {
+                if i + 1 < chars.len() && chars[i + 1].1 == '\'' {
+                    i += 2;
+                    continue;
+                }
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' => in_str = true,
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ if depth == 0 && c.is_whitespace() => {
+                let mut j = i;
+                while j < chars.len() && chars[j].1.is_whitespace() {
+                    j += 1;
+                }
+                let end = if j < chars.len() { chars[j].0 } else { body.len() };
+                last_ws = Some((off, end));
+                i = j;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (ws_start, ws_end) = last_ws?;
+    let prefix = body[..ws_start].trim_end();
+    let alias = body[ws_end..].trim();
+    if prefix.is_empty() || alias.is_empty() {
+        return None;
+    }
+    if !alias.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        || !alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let alias_lower = alias.to_ascii_lowercase();
+    if NON_ALIAS.contains(&alias_lower.as_str()) {
+        return None;
+    }
+    let prefix_lower = prefix.to_ascii_lowercase();
+    if prefix_lower.ends_with(" as") {
+        return None;
+    }
+    // An expression must have ended: `)` closes a call, or an identifier /
+    // quoted literal ends an arithmetic chain. A dangling operator means the
+    // trailing token is an operand, not an alias.
+    let last = prefix.chars().next_back()?;
+    if !(last == ')' || last == '\'' || last == '"' || last.is_alphanumeric() || last == '_') {
+        return None;
+    }
+    Some((prefix, alias))
+}
+
 /// Python `_extract_mock_fields_from_sql` 对偶 — SELECT 列 → (小写列名,
 /// mock 值)，保持首次出现顺序（dict 语义：重复列覆盖值、保留位置）。
 fn extract_mock_fields_from_sql(sql_text: &str) -> Vec<(String, String)> {
@@ -1180,6 +1388,9 @@ fn extract_mock_fields_from_sql(sql_text: &str) -> Vec<(String, String)> {
             break;
         }
     }
+    // Oracle implicit aliases (`expr alias`) must be made explicit before the
+    // paren-stripping pass below destroys the expression (issue #190).
+    stripped = normalize_implicit_select_aliases(&stripped);
     // Remove parenthesized subqueries (up to 5 passes, like Python).
     let subq_re = regex::Regex::new(r"\([^()]*\)").unwrap();
     for _ in 0..5 {
@@ -2788,6 +2999,44 @@ mod tests {
         let fields = extract_mock_fields_from_sql(sql);
         let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(cols, vec!["id", "name"]);
+    }
+
+    #[test]
+    fn issue_190_implicit_alias_after_function_call() {
+        // Oracle implicit alias (`decode(...) his_table_name`, no AS). The
+        // paren-stripping pass collapsed the expression to `decode his_table_name`,
+        // and sanitize_column_name then glued it into `decodehis_table_name`.
+        // The Python engine never hits this because its SQL text is normalised
+        // to `... AS his_table_name` (issue #190).
+        let sql = "select t.table_name, decode(t.data_group, 'B', t.table_name || '_HIS', \
+                   nvl(t.his_table_name, decode(p_i_usage, 'M', t.table_name, t.table_name))) \
+                   his_table_name from par_issue144_lit t";
+        let fields = extract_mock_fields_from_sql(sql);
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["table_name", "his_table_name"]);
+        assert!(!cols.iter().any(|c| c.contains("decode")), "alias must not absorb the callee: {cols:?}");
+    }
+
+    #[test]
+    fn issue_190_implicit_alias_on_plain_expression() {
+        // Operator expression + implicit alias must also keep the alias only
+        // (`a + b total` → `total`), not `abtotal`.
+        let sql = "select id, salary + bonus total from emp";
+        let fields = extract_mock_fields_from_sql(sql);
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["id", "total"]);
+    }
+
+    #[test]
+    fn issue_190_bulk_collect_is_not_an_alias() {
+        // `INTO v_rectab` is stripped upstream, leaving `item_name BULK
+        // COLLECT` — COLLECT is a clause keyword, not an alias (previously
+        // sanitize's own BULK COLLECT strip saved it; alias detection must
+        // not pre-empt that).
+        let sql = "SELECT item_id, item_name BULK COLLECT FROM emp";
+        let fields = extract_mock_fields_from_sql(sql);
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["item_id", "item_name"]);
     }
 
     #[test]
