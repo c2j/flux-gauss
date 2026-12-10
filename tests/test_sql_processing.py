@@ -131,3 +131,32 @@ class TestFormatValidateError:
         err = {"SomeError": "plain message"}
         result = fg._format_validate_error(err)
         assert "SomeError" in result
+
+
+class TestRewriteOraclePlusJoin:
+    """Issue #190: `(+)` → LEFT JOIN must not leave a dangling WHERE.
+
+    When every WHERE conjunct carries `(+)` (i.e. belongs to the optional
+    side's ON clause), nothing remains for WHERE — emitting `... WHERE`
+    with an empty body produces invalid SQL.
+    """
+
+    def test_all_predicates_optional_side_drops_empty_where(self):
+        sql = (
+            "insert into a (id, name) "
+            "select a.id, b.code from a, b "
+            "where a.id = b.id(+) and b.code(+) = 'X'"
+        )
+        out = fg._rewrite_oracle_plus_join(sql)
+        assert "(+)" not in out, out
+        assert "LEFT JOIN b" in out, out
+        assert "WHERE" not in out.upper(), out
+
+    def test_residual_predicate_keeps_where(self):
+        sql = (
+            "select a.id, b.code from a, b "
+            "where a.id = b.id(+) and a.name is not null"
+        )
+        out = fg._rewrite_oracle_plus_join(sql)
+        assert "LEFT JOIN b" in out, out
+        assert "where a.name is not null" in out.lower(), out

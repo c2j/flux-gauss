@@ -1,0 +1,46 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue166Fn190DecodeMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class Issue166Fn190DecodeService {
+    private static final Logger log = LoggerFactory.getLogger(Issue166Fn190DecodeService.class);
+
+    private final Issue166Fn190DecodeMapper issue166Fn190DecodeMapper;
+
+    public Issue166Fn190DecodeService(Issue166Fn190DecodeMapper issue166Fn190DecodeMapper) {
+        this.issue166Fn190DecodeMapper = issue166Fn190DecodeMapper;
+    }
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
+    // Source: fnc_190_decode_plain (FUNCTION) — issue_166_fn_190_decode.sql:9-14
+    public String fnc190DecodePlain(String pA) {
+        return (java.util.Objects.equals(pA, "1") ? "指令一致" : "未检测");
+    }
+
+    // Source: fnc_190_decode_empty_search (FUNCTION) — issue_166_fn_190_decode.sql:16-21
+    public String fnc190DecodeEmptySearch(String pA) {
+        return (java.util.Objects.equals(pA, "") ? "空值分支" : "其他");
+    }
+
+    // Source: fnc_190_decode_mixed (FUNCTION) — issue_166_fn_190_decode.sql:23-31
+    public String fnc190DecodeMixed(String pA) {
+        String vOut = null;
+        vOut = "";
+        vOut = (java.util.Objects.equals(pA, "") ? "x" : (java.util.Objects.equals(pA, "1") ? "y" : "z"));
+        return vOut;
+    }
+
+    // Source: prc_190_decode (PROCEDURE) — issue_166_fn_190_decode.sql:34-41
+    public void prc190Decode() {
+        String vX = null;
+        vX = _strOrNull(issue166Fn190DecodeMapper.selectDual());
+        vX = _strOrNull(issue166Fn190DecodeMapper.selectDual_1(vX));
+        vX = _strOrNull(issue166Fn190DecodeMapper.selectDual_2(vX));
+    }
+}

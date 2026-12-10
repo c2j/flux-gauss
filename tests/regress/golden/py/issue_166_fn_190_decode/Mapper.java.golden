@@ -1,0 +1,14 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue166Fn190DecodeMapper {
+
+        // issue_166_fn_190_decode.sql:34 — prc_190_decode
+String selectDual();
+// issue_166_fn_190_decode.sql:34 — prc_190_decode
+String selectDual_1(@Param("vX") String vX);
+// issue_166_fn_190_decode.sql:34 — prc_190_decode
+String selectDual_2(@Param("vX") String vX);
+}

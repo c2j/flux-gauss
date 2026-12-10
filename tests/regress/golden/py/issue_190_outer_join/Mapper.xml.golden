@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue190OuterJoinMapper">
+
+    <!-- Source: issue_190_outer_join.sql:22-22 — pkg_oj190.prc_copy.insertOj190A -->
+    <insert id="insertOj190A">
+        insert into oj190_a (id, name) select a.id, b.code from oj190_a AS a LEFT JOIN oj190_b AS b ON a.id = b.id AND b.code = 'X'
+    </insert>
+
+</mapper>
