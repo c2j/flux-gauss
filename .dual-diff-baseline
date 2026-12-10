@@ -35,5 +35,18 @@
 #                `__fluxgauss_unresolved_table_name__` 未解析占位符 ——
 #                文本差异 +2 属预期改善（py 分支修复 REPLACE-token 泄漏，
 #                见 #182），非回归；待 Rust 引擎同步该建模后回落。
+#   1779 → 1757  本 PR（issue #190 P0 批）：删除「按 PG 而非 openGauss」的
+#                方言垫片两项 —— `a.col(+)` 不再被剥成内连接、`DECODE(...)`
+#                不再改写成 CASE（openGauss 原生支持且 NULL-safe）；并修
+#                Rust 侧 Oracle 隐式别名（`decode(...) his_table_name`）被
+#                `sanitize_column_name` 拼成 `decodehis_table_name` 的缺陷
+#                （py 侧 SQL 文本已带 AS，故只有 ru 分叉）。
+#                逐 fixture 归因（本地 macOS 同口径实测 1761→1757）：
+#                仅 issue_144_literal_mask 3 files/22 lines → 2 files/18
+#                lines（-1 file / -4 lines：Mapper.xml 的 decode 部分与 py
+#                逐字一致，ServiceTest 的 mock 键回归 his_table_name）；
+#                其余 23 个 fixture 零变化，engine_fails=0 / file_set_divs=0。
+#                按 CI 权威口径换算：沿用上一条记录的 +18 本地/CI 差，
+#                1779 → 1775（同一 -4 幅度），避免以本地值压到 CI 之下。
 #
-1779
+1775

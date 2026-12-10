@@ -1042,7 +1042,6 @@ fn residual_gap_tag(masked: &str) -> Option<&'static str> {
     const CHECKS: &[(&str, &str)] = &[
         (r"(?i)\bEXECUTE\s+IMMEDIATE\b", "EXECUTE IMMEDIATE（不可翻译形态）"),
         (r"(?i)\bNVL2\s*\(", "NVL2（重写失败）"),
-        (r"(?i)\bDECODE\s*\(", "DECODE（重写失败）"),
         (r"(?i)\bROWNUM\b", "ROWNUM（不可翻译形态）"),
         (r"(?i)%TYPE\b|%ROWTYPE\b", "%TYPE/%ROWTYPE（解析失败）"),
         (r"(?i)\bCONSTANT\b", "CONSTANT（声明位置异常）"),
@@ -1062,7 +1061,7 @@ fn residual_gap_tag(masked: &str) -> Option<&'static str> {
 }
 
 /// `NVL2(a,b,c)` → `CASE WHEN a IS NOT NULL THEN b ELSE c END` (B1).
-fn rewrite_nvl2_masked(s: &mut String) {
+fn rewrite_nvl2_masked(s: &mut String, spans: &[String]) {
     let re = Regex::new(r"(?i)\bNVL2\s*\(").unwrap();
     while let Some(m) = re.find(s) {
         let open = m.end() - 1;
@@ -1071,83 +1070,55 @@ fn rewrite_nvl2_masked(s: &mut String) {
         if args.len() != 3 {
             break;
         }
-        let rep = format!("CASE WHEN {} IS NOT NULL THEN {} ELSE {} END", args[0], args[1], args[2]);
+        // openGauss has no nvl2, so the CASE lowering is mandatory — which
+        // means arg0's `''` would land directly after `WHEN` and be protected
+        // as a literal by `empty_literal_keep`. In B/PG modes that flips the
+        // branch (`'' IS NOT NULL` = true), so normalise it to NULL first.
+        let arg0 = nullify_empty_literals(&args[0], spans);
+        let rep = format!("CASE WHEN {} IS NOT NULL THEN {} ELSE {} END", arg0, args[1], args[2]);
         s.replace_range(m.start()..=close, &rep);
     }
 }
 
-/// True when a masked DECODE search operand is NULL-ish: literal `NULL`,
-/// or an empty-string literal (Oracle `''` ≡ NULL and DECODE's search is
-/// NULL-safe — `CASE … WHEN NULL` would never match).
-fn decode_search_nullish(arg: &str, spans: &[String]) -> bool {
-    let t = arg.trim();
-    if t.eq_ignore_ascii_case("null") {
-        return true;
-    }
+/// Oracle `''` ≡ NULL inside an NVL2 argument list. Concatenation operands
+/// keep their literal — `x || ''` equals `x` in every compatibility mode,
+/// while `x || NULL` is NULL under B/PG (see `empty_literal_keep`).
+fn nullify_empty_literals(arg: &str, spans: &[String]) -> String {
     let marker = Regex::new("\x00(\\d+)\x00").unwrap();
-    if let Some(c) = marker.captures(t) {
-        if let Ok(idx) = c[1].parse::<usize>() {
-            return idx < spans.len() && spans[idx].trim() == "''";
-        }
-    }
-    false
-}
-
-/// `DECODE(e, v1, r1, …[, default])` → `CASE` (B1). Any NULL-ish search
-/// value forces the searched-CASE form — `(e) IS NULL` arms — because
-/// Oracle DECODE matches NULL searches NULL-safely while `CASE e WHEN v`
-/// / `WHEN NULL` never matches.
-fn rewrite_decode_masked(s: &mut String, spans: &[String]) {
-    let re = Regex::new(r"(?i)\bDECODE\s*\(").unwrap();
-    while let Some(m) = re.find(s) {
-        let open = m.end() - 1;
-        let Some(close) = match_paren(s, open) else { break };
-        let args = split_top_level_commas(&s[open + 1..close]);
-        if args.len() < 3 {
-            break;
-        }
-        let e = args[0].trim();
-        let rest = &args[1..];
-        let pairs = if rest.len() % 2 == 1 { rest.len() - 1 } else { rest.len() };
-        let has_nullish = (0..pairs).step_by(2).any(|i| decode_search_nullish(&rest[i], spans));
-        let rep = if !has_nullish {
-            let mut rep = format!("CASE {}", e);
-            for i in (0..pairs).step_by(2) {
-                rep.push_str(&format!(" WHEN {} THEN {}", rest[i].trim(), rest[i + 1].trim()));
-            }
-            if rest.len() % 2 == 1 {
-                rep.push_str(&format!(" ELSE {}", rest[rest.len() - 1].trim()));
-            }
-            rep.push_str(" END");
-            rep
-        } else {
-            // Searched CASE: NULL-ish searches become `(e) IS NULL`
-            // (DECODE's NULL-safe match); other searches keep `=` semantics.
-            let mut rep = String::from("CASE");
-            for i in (0..pairs).step_by(2) {
-                let cond = if decode_search_nullish(&rest[i], spans) {
-                    format!("({}) IS NULL", e)
-                } else {
-                    format!("({}) = {}", e, rest[i].trim())
-                };
-                rep.push_str(&format!(" WHEN {} THEN {}", cond, rest[i + 1].trim()));
-            }
-            if rest.len() % 2 == 1 {
-                rep.push_str(&format!(" ELSE {}", rest[rest.len() - 1].trim()));
-            }
-            rep.push_str(" END");
-            rep
+    let mut out = String::with_capacity(arg.len());
+    let mut last = 0usize;
+    for m in marker.find_iter(arg) {
+        let Ok(idx) = m.as_str()[1..m.as_str().len() - 1].parse::<usize>() else {
+            continue;
         };
-        s.replace_range(m.start()..=close, &rep);
+        if idx >= spans.len() || spans[idx].trim() != "''" {
+            continue;
+        }
+        // `E''` is PG escape-string syntax, not an Oracle empty literal.
+        if arg[..m.start()].chars().last().is_some_and(|c| c == 'e' || c == 'E') {
+            continue;
+        }
+        if is_concat_operand(arg, m.start(), m.end()) {
+            continue;
+        }
+        out.push_str(&arg[last..m.start()]);
+        out.push_str("NULL");
+        last = m.end();
     }
+    out.push_str(&arg[last..]);
+    out
 }
 
-/// B1: NVL2/DECODE → CASE, on masked text so literals/comments are safe.
+/// B1: NVL2 → CASE, on masked text so literals/comments are safe.
+/// (DECODE is deliberately NOT rewritten — see issue #190.)
 fn rewrite_case_fns(body: &str) -> String {
     let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
     let mut s = masked;
-    rewrite_nvl2_masked(&mut s);
-    rewrite_decode_masked(&mut s, &spans);
+    rewrite_nvl2_masked(&mut s, &spans);
+    // Issue #190: DECODE is native on openGauss (and NULL-safe there), so it
+    // passes through verbatim — same rule as mapper SQL. Rewriting it to CASE
+    // is only equivalent under sql_compatibility=A; in B/PG modes the NULL and
+    // '' branches swap.
     crate::generate::mapper::restore_sql_literals(&s, &spans)
 }
 
@@ -1157,12 +1128,14 @@ fn rewrite_case_fns(body: &str) -> String {
 ///
 /// The rewrite is restricted to positions where the Oracle `'' ≡ NULL`
 /// semantics survive verbatim. `''` is KEPT literal in:
-/// - `||` concatenation operands — openGauss `a || ''` yields `a` while
-///   `a || NULL` yields NULL (semantics differ);
+/// - `||` concatenation operands — under B/PG compatibility `a || NULL`
+///   yields NULL while `a || ''` yields `a`; under A (Oracle) both yield
+///   `a`, so keeping the literal is safe in every mode;
 /// - comparison operands inside CASE expressions and simple-CASE `WHEN`
-///   operands (DECODE/CASE compare positions — NULL never matches there,
-///   while Oracle DECODE NULL-searches do; DECODE itself is rewritten to
-///   searched CASE with `IS NULL` upstream so its `''` never lands here).
+///   operands (NULL never matches there);
+/// - DECODE argument lists — openGauss DECODE is native and NULL-safe
+///   (issue #190), and its `''` search must stay a literal so B/PG modes
+///   keep matching empty strings rather than NULL.
 fn rewrite_empty_strings(body: &str) -> String {
     let (masked, spans) = crate::generate::mapper::mask_sql_literals(body);
     let marker = Regex::new("\x00(\\d+)\x00").unwrap();
@@ -1184,9 +1157,67 @@ fn rewrite_empty_strings(body: &str) -> String {
     crate::generate::mapper::restore_sql_literals(&out, &spans)
 }
 
+/// True when `pos` (masked text) sits inside a `DECODE(...)` argument list.
+///
+/// openGauss DECODE is native and its `''` search is meaningful (issue #190),
+/// so `rewrite_empty_strings` must not turn that literal into NULL — in B/PG
+/// compatibility modes `DECODE(x, '')` and `DECODE(x, NULL)` differ.
+fn inside_decode_args(s: &str, pos: usize) -> bool {
+    let b = s.as_bytes();
+    // `None` = grouping paren, `Some(is_decode)` = call paren. The innermost
+    // *call* decides: `DECODE(a, (''), …)` is still a DECODE argument, while
+    // `DECODE(a, upper(''), …)` is an argument of `upper` (Oracle `''` → NULL
+    // applies there, and B/PG must not see a bare empty string).
+    let mut stack: Vec<Option<bool>> = Vec::new();
+    let mut i = 0usize;
+    while i < pos && i < b.len() {
+        match b[i] {
+            b'(' => {
+                let end = skip_ws_and_masked_comments_back(b, i);
+                let mut j = end;
+                while j > 0 && is_ident_byte(b[j - 1]) {
+                    j -= 1;
+                }
+                stack.push(if j == end { None } else { Some(s[j..end].eq_ignore_ascii_case("decode")) });
+            }
+            b')' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    stack.iter().rev().find_map(|entry| *entry).unwrap_or(false)
+}
+
+/// Walk backwards over whitespace and masked comments (`\x00<idx>\x00`),
+/// returning the index just past the last byte that is neither.
+fn skip_ws_and_masked_comments_back(b: &[u8], mut i: usize) -> usize {
+    loop {
+        while i > 0 && b[i - 1].is_ascii_whitespace() {
+            i -= 1;
+        }
+        // Closing `\x00` of a sentinel, then its digits, then the opening `\x00`.
+        if i >= 3 && b[i - 1] == 0 {
+            let mut k = i - 1;
+            while k > 0 && b[k - 1].is_ascii_digit() {
+                k -= 1;
+            }
+            if k < i - 1 && k > 0 && b[k - 1] == 0 {
+                i = k - 1;
+                continue;
+            }
+        }
+        return i;
+    }
+}
+
 /// True when the `''` literal at `ms..me` (masked text) must stay literal.
 fn empty_literal_keep(s: &str, ms: usize, me: usize) -> bool {
     if is_concat_operand(s, ms, me) {
+        return true;
+    }
+    if inside_decode_args(s, ms) {
         return true;
     }
     let b = s.as_bytes();
@@ -2985,7 +3016,7 @@ fn translate_oracle_fn_ddl_diag(ddl: &str, ctx: &FnTranslateCtx) -> Result<Strin
     // #166 r9: EXECUTE IMMEDIATE → plpgsql EXECUTE (USING/BULK/RETURNING
     // forms stay and are caught by the residual check below).
     let body = rewrite_execute_immediate(&body);
-    // B1: NVL2/DECODE → CASE.
+    // B1: NVL2 → CASE (DECODE stays native, issue #190).
     let body = rewrite_case_fns(&body);
     // Oracle '' ≡ NULL.
     let body = rewrite_empty_strings(&body);
@@ -3359,14 +3390,14 @@ mod tests {
     }
 
     #[test]
-    fn issue_166_b1_nvl2_decode_become_case() {
+    fn issue_166_b1_nvl2_becomes_case_decode_native() {
         let sql = translate("BEGIN RETURN NVL2(a, 'x', DECODE(b, '1', 'y', 'z')); END;")
             .expect("NVL2/DECODE should translate");
         assert!(sql.contains("CASE WHEN a IS NOT NULL THEN 'x'"), "{sql}");
-        // DECODE(b,'1','y','z') → CASE b WHEN '1' THEN 'y' ELSE 'z' END
-        assert!(sql.contains("CASE b WHEN '1' THEN 'y' ELSE 'z' END"), "{sql}");
         assert!(!sql.contains("NVL2"), "{sql}");
-        assert!(!sql.contains("DECODE("), "{sql}");
+        // Issue #190: DECODE is native on openGauss and is no longer rewritten
+        // (CASE was only equivalent under sql_compatibility=A).
+        assert!(sql.contains("DECODE(b, '1', 'y', 'z')"), "{sql}");
     }
 
     #[test]
@@ -3528,28 +3559,98 @@ mod tests {
     }
 
     #[test]
-    fn issue_166_r6_decode_null_search_is_null_safe() {
-        // DECODE(a,'','x','y') — Oracle '' ≡ NULL search matches NULL expr;
-        // must become searched CASE … IS NULL, never `WHEN NULL`/`WHEN ''`.
+    fn issue_190_r6_decode_search_forms_pass_through() {
+        // Issue #190: NULL-safe matching is openGauss DECODE's own semantics.
+        // Emulating it with CASE was only equivalent under sql_compatibility=A
+        // — in B/PG modes NULL and '' branches swap. The converter must keep
+        // every DECODE form verbatim, including the `''` search literal.
+        for (body, expect) in [
+            ("DECODE(a, '', 'x', 'y')", "DECODE(a, '', 'x', 'y')"),
+            ("DECODE(a, NULL, 'x', 'y')", "DECODE(a, NULL, 'x', 'y')"),
+            ("DECODE(a, '', 'x', '1', 'y', 'z')", "DECODE(a, '', 'x', '1', 'y', 'z')"),
+            ("DECODE(a, '1', 'x', 'y')", "DECODE(a, '1', 'x', 'y')"),
+        ] {
+            let sql = translate(&format!("BEGIN RETURN {body}; END;")).expect("DECODE should translate");
+            assert!(sql.contains(expect), "expected `{expect}` verbatim in:\n{sql}");
+            assert!(!sql.contains("CASE"), "DECODE must not become CASE:\n{sql}");
+        }
+    }
+
+    // ---- Issue #190：函数 DDL 侧同样不得改写 openGauss 原生的 DECODE ----
+
+    #[test]
+    fn issue_190_fn_decode_passes_through() {
+        // openGauss 原生支持 DECODE；改写成 CASE 在 B/PG 兼容模式下会把
+        // NULL 与 '' 两个分支互换（A 模式才等价）。函数 DDL 与 mapper SQL
+        // 必须同一口径，否则同一项目里两种语义并存。
+        let sql = translate("BEGIN RETURN DECODE(a, '1', 'x', 'y'); END;").expect("DECODE should translate");
+        assert!(sql.contains("DECODE(a, '1', 'x', 'y')"), "{sql}");
+        assert!(!sql.contains("CASE"), "DECODE must not become CASE: {sql}");
+    }
+
+    #[test]
+    fn issue_190_fn_decode_empty_search_keeps_literal() {
+        // `''` 搜索值必须原样保留：rewrite_empty_strings 若把它改成 NULL，
+        // 在非 A 模式下 DECODE 的匹配语义就被改写了。
         let sql = translate("BEGIN RETURN DECODE(a, '', 'x', 'y'); END;").expect("DECODE '' search should translate");
-        assert!(sql.contains("(a) IS NULL"), "{sql}");
-        assert!(sql.contains("THEN 'x'"), "{sql}");
-        assert!(sql.contains("ELSE 'y'"), "{sql}");
-        assert!(!sql.contains("WHEN NULL"), "{sql}");
-        assert!(!sql.contains("WHEN ''"), "{sql}");
-        // Literal NULL search value — same NULL-safe semantics.
-        let sql2 =
+        assert!(sql.contains("DECODE(a, '', 'x', 'y')"), "{sql}");
+        assert!(!sql.contains("DECODE(a, NULL"), "'{{}}' must stay literal inside DECODE: {sql}");
+    }
+
+    #[test]
+    fn issue_190_fn_decode_null_search_keeps_literal() {
+        let sql =
             translate("BEGIN RETURN DECODE(a, NULL, 'x', 'y'); END;").expect("DECODE NULL search should translate");
-        assert!(sql2.contains("(a) IS NULL"), "{sql2}");
-        // Mixed: NULL-ish first search, normal second pair.
-        let sql3 =
-            translate("BEGIN RETURN DECODE(a, '', 'x', '1', 'y', 'z'); END;").expect("mixed DECODE should translate");
-        assert!(sql3.contains("(a) IS NULL THEN 'x'"), "{sql3}");
-        assert!(sql3.contains("(a) = '1' THEN 'y'"), "{sql3}");
-        assert!(sql3.contains("ELSE 'z'"), "{sql3}");
-        // Non-null DECODE keeps the simple CASE form.
-        let sql4 = translate("BEGIN RETURN DECODE(a, '1', 'x', 'y'); END;").expect("plain DECODE should translate");
-        assert!(sql4.contains("CASE a WHEN '1' THEN 'x' ELSE 'y' END"), "{sql4}");
+        assert!(sql.contains("DECODE(a, NULL, 'x', 'y')"), "{sql}");
+    }
+
+    #[test]
+    fn issue_190_fn_decode_comment_before_args_keeps_literal() {
+        // R2-1：`mask_sql_literals` 把注释替换成 `\x00<idx>\x00` 哨兵，回扫
+        // 必须跳过哨兵，否则 `DECODE /* c */ (a, '', …)` 会被判成「不在
+        // DECODE 参数位」，`''` 被改成 NULL（B/PG 下语义反转）。
+        for body in ["DECODE /* c */ (a, '', 'x', 'y')", "DECODE -- c\n(a, '', 'x', 'y')"] {
+            let sql = translate(&format!("BEGIN RETURN {body}; END;")).expect("DECODE should translate");
+            assert!(!sql.contains("NULL"), "comment must not break the DECODE guard:\n{sql}");
+            assert!(sql.contains("''"), "empty search literal must survive:\n{sql}");
+        }
+    }
+
+    #[test]
+    fn issue_190_fn_decode_grouping_paren_keeps_literal() {
+        // 最内层是纯分组括号时，仍应算作 DECODE 参数位。
+        let sql = translate("BEGIN RETURN DECODE(a, (''), 'x', 'y'); END;").expect("DECODE should translate");
+        assert!(!sql.contains("NULL"), "{sql}");
+    }
+
+    #[test]
+    fn issue_190_fn_decode_inner_call_argument_is_null_normalised() {
+        // 最内层**调用**不是 DECODE 时，`''` 按 Oracle 语义归一为 NULL
+        // （`upper('')` 在 Oracle 是 `upper(NULL)`，B/PG 下不是）。
+        let sql = translate("BEGIN RETURN DECODE(a, upper(''), 'x', 'y'); END;").expect("DECODE should translate");
+        assert!(!sql.contains("upper('')"), "inner call argument must become NULL:\n{sql}");
+    }
+
+    #[test]
+    fn issue_190_nvl2_empty_condition_becomes_null() {
+        // R2-3：openGauss 没有 nvl2，必须转 CASE；arg0 的 `''` 必须先在生成
+        // CASE 之前归一为 NULL，否则它落在 WHEN 操作数位被保护，B/PG 模式下
+        // `'' IS NOT NULL` = true，与 Oracle 结果相反。
+        let sql = translate("BEGIN RETURN NVL2('', 'x', 'y'); END;").expect("NVL2 should translate");
+        assert!(sql.contains("WHEN NULL IS NOT NULL"), "{sql}");
+        assert!(!sql.contains("WHEN ''"), "{sql}");
+        // 嵌套在 DECODE 参数里也必须归一。
+        let sql2 = translate("BEGIN RETURN DECODE(a, NVL2('', 'x', 'y'), 'p', 'q'); END;")
+            .expect("nested NVL2 should translate");
+        assert!(!sql2.contains("WHEN ''"), "{sql2}");
+    }
+
+    #[test]
+    fn issue_190_nvl2_empty_concat_operand_keeps_literal() {
+        // `NVL2(a || '', …)`：concat 操作数必须保字面量——`x || ''` 在 A/B/PG
+        // 三模式都等于 x，改成 `x || NULL` 在 B/PG 下会变 NULL。
+        let sql = translate("BEGIN RETURN NVL2(a || '', 'x', 'y'); END;").expect("NVL2 should translate");
+        assert!(sql.contains("|| ''"), "concat operand must keep its literal:\n{sql}");
     }
 
     #[test]

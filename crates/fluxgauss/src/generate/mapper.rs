@@ -13,7 +13,6 @@ static IDENTIFIER_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::n
 static CLEAN_SQL_WS_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 static INTERVAL_PAREN_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 static INTERVAL_CONCAT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-static OUTER_JOIN_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 static NVL_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 static ADD_MONTHS_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 static TO_CHAR_NOW_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -1207,10 +1206,10 @@ fn fix_postgresql_syntax(sql: &str) -> String {
     let interval_re2 = INTERVAL_CONCAT_RE.get_or_init(|| cached_regex(r"(?i)(\|\|\s*'[^']+'\s*)interval\b"));
     result = interval_re2.replace_all(&result, "${1}::interval").to_string();
 
-    let outer_join_re = OUTER_JOIN_RE.get_or_init(|| cached_regex(r"(?i)(\w+)\s*\.\s*(\w+)\s*\(\s*\+\s*\)"));
-    result = outer_join_re.replace_all(&result, "$1.$2").to_string();
-
-    result = replace_decode_with_case(&result);
+    // Issue #190: openGauss natively supports Oracle `col(+)` outer joins and
+    // NULL-safe `DECODE`. Stripping `(+)` silently turns an outer join into an
+    // inner join; rewriting DECODE to CASE both mangles non-ASCII literals and
+    // loses NULL-search semantics. Both now pass through untouched.
 
     let nvl_re = NVL_RE.get_or_init(|| cached_regex(r"(?i)\bnvl\s*\("));
     result = nvl_re.replace_all(&result, "coalesce(").to_string();
@@ -1556,143 +1555,6 @@ fn fix_postgresql_syntax(sql: &str) -> String {
         .to_string();
 
     result
-}
-
-fn replace_decode_with_case(sql: &str) -> String {
-    let mut result = sql.to_string();
-
-    let decode_start_re = cached_regex(r"(?i)\bDECODE\s*\(");
-    let mut changed = true;
-    while changed {
-        changed = false;
-        if let Some(m) = decode_start_re.find(&result) {
-            let start = m.start();
-            if let Some(end) = find_matching_paren(&result, m.end() - 1) {
-                let inner = &result[m.end()..end];
-                let decoded = convert_decode_args(inner);
-                if decoded != result[start..=end] {
-                    result = format!("{}{}{}", &result[..start], decoded, &result[end + 1..]);
-                    changed = true;
-                }
-            }
-        }
-    }
-    result
-}
-
-fn find_matching_paren(s: &str, open_pos: usize) -> Option<usize> {
-    let bytes = s.as_bytes();
-    if bytes.get(open_pos)? != &b'(' {
-        return None;
-    }
-    let mut depth = 1i32;
-    let mut i = open_pos + 1;
-    let mut in_string = false;
-    let mut string_char = b'\'';
-    while i < bytes.len() && depth > 0 {
-        let ch = bytes[i];
-        if in_string {
-            if ch == string_char {
-                in_string = false;
-            }
-        } else {
-            match ch {
-                b'\'' => {
-                    in_string = true;
-                    string_char = b'\'';
-                }
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Convert DECODE args to CASE WHEN expression.
-/// DECODE(expr, search1, result1, search2, result2, ..., default)
-/// → CASE WHEN expr = search1 THEN result1 WHEN expr = search2 THEN result2 ... ELSE default END
-fn convert_decode_args(inner: &str) -> String {
-    let args = split_args_respecting_parens(inner);
-    if args.len() < 3 {
-        return format!("DECODE({})", inner);
-    }
-
-    let expr = args[0].trim();
-    let mut whens = Vec::new();
-    let mut i = 1;
-    while i + 1 < args.len() {
-        let search = args[i].trim();
-        let result = args[i + 1].trim();
-        whens.push(format!("WHEN {} = {} THEN {}", expr, search, result));
-        i += 2;
-    }
-    let mut case_parts = vec!["CASE".to_string()];
-    case_parts.extend(whens);
-    if i < args.len() {
-        case_parts.push(format!("ELSE {}", args[i].trim()));
-    }
-    case_parts.push("END".to_string());
-    case_parts.join(" ")
-}
-
-/// Split comma-separated args, respecting nested parentheses and string literals
-fn split_args_respecting_parens(s: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let ch = bytes[i];
-        if in_string {
-            current.push(ch as char);
-            if ch == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    current.push('\'');
-                    i += 1;
-                } else {
-                    in_string = false;
-                }
-            }
-        } else {
-            match ch {
-                b'\'' => {
-                    in_string = true;
-                    current.push(ch as char);
-                }
-                b'(' => {
-                    depth += 1;
-                    current.push(ch as char);
-                }
-                b')' => {
-                    depth -= 1;
-                    current.push(ch as char);
-                }
-                b',' if depth == 0 => {
-                    args.push(current.trim().to_string());
-                    current = String::new();
-                }
-                _ => {
-                    current.push(ch as char);
-                }
-            }
-        }
-        i += 1;
-    }
-    let trimmed = current.trim().to_string();
-    if !trimmed.is_empty() {
-        args.push(trimmed);
-    }
-    args
 }
 
 /// Paren depth at byte `pos`, ignoring string literals. Used to keep
@@ -2807,5 +2669,37 @@ mod tests {
         assert!(stmts[0].1.contains("__fluxgauss_unresolved_table_name__"), "null-only var must stub: {}", stmts[0].1);
         assert_eq!(items.len(), 1);
         assert!(!items[0].bound);
+    }
+
+    // ---- Issue #190：目标库是 openGauss，不是 vanilla PostgreSQL ----
+
+    #[test]
+    fn issue_190_outer_join_marker_survives() {
+        // openGauss 原生支持 Oracle `col(+)` 外连接。此前垫片把 `(+)` 剥成
+        // `col`，等于把外连接静默改成内连接（未匹配行消失）——无标记错数。
+        let sql = "select a.id, b.code from a_t a, b_t b where a.id = b.id(+) and b.code(+) = 'X'";
+        let out = fix_postgresql_syntax(sql);
+        assert!(out.contains("b.id(+)"), "outer-join marker must survive, got: {out}");
+        assert!(out.contains("b.code(+)"), "outer-join marker must survive, got: {out}");
+    }
+
+    #[test]
+    fn issue_190_decode_is_not_rewritten() {
+        // openGauss 原生支持 3+ 参 DECODE；改写成 CASE 既无收益，又会经
+        // `as_bytes()` + `push(ch as char)` 把非 ASCII 字面量二次编码。
+        let sql = "decode(is_plan, '0', '不一致', '1', '指令一致', '未检测')";
+        let out = fix_postgresql_syntax(sql);
+        assert_eq!(out, sql, "DECODE must pass through byte-for-byte");
+        assert_eq!(out.as_bytes(), sql.as_bytes(), "non-ASCII literal must not be re-encoded");
+    }
+
+    #[test]
+    fn issue_190_decode_null_search_is_not_rewritten() {
+        // Oracle/openGauss DECODE 对 NULL 搜索是 NULL-safe；`CASE WHEN x = NULL`
+        // 永远不命中，属语义破坏。
+        let sql = "decode(is_plan, null, '空值分支', '其他')";
+        let out = fix_postgresql_syntax(sql);
+        assert_eq!(out, sql);
+        assert!(!out.contains("CASE"), "NULL-safe DECODE must not become CASE: {out}");
     }
 }

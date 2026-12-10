@@ -1899,8 +1899,10 @@ def _rewrite_oracle_plus_join(sql: str) -> str:
             for jit, on in pending.get(idx_it, []):
                 seg += ' LEFT JOIN ' + jit + ' ON ' + on
             final_items.append(seg)
-        new_where = (' WHERE ' + ' AND '.join(c.strip() for c in keep_conds
-                                             if c.strip()))
+        # Issue #190: every conjunct may belong to the optional side's ON
+        # clause; an empty WHERE body is invalid SQL, so drop the keyword.
+        kept = [c.strip() for c in keep_conds if c.strip()]
+        new_where = (' WHERE ' + ' AND '.join(kept)) if kept else ''
         edits.append((f, e, 'from ' + ', '.join(final_items) + new_where + ' '))
     if not edits:
         return sql

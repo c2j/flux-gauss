@@ -1,0 +1,72 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue166Fn190DecodeMapper;
+import com.example.demo.service.Issue166Fn190DecodeService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_166_fn_190_decode.sql
+class Issue166Fn190DecodeServiceTest {
+
+    @Mock
+    private Issue166Fn190DecodeMapper issue166Fn190DecodeMapper;
+
+    @InjectMocks
+    private Issue166Fn190DecodeService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fnc190DecodePlain_success() {
+        String pA = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166Fn190DecodeMapper.selectDual()).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_2(any())).thenReturn("1");
+        var result = service.fnc190DecodePlain(pA);
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fnc190DecodeEmptySearch_success() {
+        String pA = "test_pA";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166Fn190DecodeMapper.selectDual()).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_2(any())).thenReturn("1");
+        var result = service.fnc190DecodeEmptySearch(pA);
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fnc190DecodeMixed_success() {
+        String pA = "1";
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166Fn190DecodeMapper.selectDual()).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_2(any())).thenReturn("1");
+        var result = service.fnc190DecodeMixed(pA);
+        assertNotNull(result, "function/cursor return must be produced");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prc190Decode_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue166Fn190DecodeMapper.selectDual()).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_1(any())).thenReturn("1");
+        when(issue166Fn190DecodeMapper.selectDual_2(any())).thenReturn("1");
+        service.prc190Decode();
+    }
+}

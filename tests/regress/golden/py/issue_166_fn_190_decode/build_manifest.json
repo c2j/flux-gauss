@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_166_fn_190_decode.sql",
+  "package_name": "issue_166_fn_190_decode",
+  "files": {
+    "Service.java": "d49559518fa3eca8",
+    "Mapper.java": "38a188d457d9d46e",
+    "Mapper.xml": "7f802ebd76497706",
+    "ServiceTest.java": "ee1f9ea54480f012"
+  }
+}

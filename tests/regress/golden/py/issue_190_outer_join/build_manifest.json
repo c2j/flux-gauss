@@ -1,0 +1,11 @@
+{
+  "engine": "python",
+  "fixture": "issue_190_outer_join.sql",
+  "package_name": "issue_190_outer_join",
+  "files": {
+    "Service.java": "fc21ae6a36ba2040",
+    "Mapper.java": "1fde6d238cd0fc0c",
+    "Mapper.xml": "3e6c69f1e262f36c",
+    "ServiceTest.java": "46c53257c37fa9a5"
+  }
+}

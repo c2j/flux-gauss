@@ -1,0 +1,35 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Oj190Mapper;
+import com.example.demo.service.Oj190Service;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+// Source: {FIXTURES_ROOT}/issue_190_outer_join.sql
+class Oj190ServiceTest {
+
+    @Mock
+    private Oj190Mapper oj190Mapper;
+
+    @InjectMocks
+    private Oj190Service service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcCopy_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(oj190Mapper.insertOj190A()).thenReturn(1);
+        service.prcCopy();
+        verify(oj190Mapper, atLeast(1)).insertOj190A();
+    }
+}

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue166Fn190DecodeMapper">
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_190_decode.sql:34-41 — prc_190_decode.selectDual -->
+    <select id="selectDual" resultType="string">
+        select fnc_190_decode_plain('1') FROM dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_190_decode.sql:34-41 — prc_190_decode.selectDual_1 -->
+    <select id="selectDual_1" resultType="string">
+        select fnc_190_decode_empty_search(#{vX, jdbcType=VARCHAR, javaType=String}) FROM dual
+                LIMIT 1
+    </select>
+
+    <!-- Source: {FIXTURES_ROOT}/issue_166_fn_190_decode.sql:34-41 — prc_190_decode.selectDual_2 -->
+    <select id="selectDual_2" resultType="string">
+        select fnc_190_decode_mixed(#{vX, jdbcType=VARCHAR, javaType=String}) FROM dual
+                LIMIT 1
+    </select>
+
+</mapper>
