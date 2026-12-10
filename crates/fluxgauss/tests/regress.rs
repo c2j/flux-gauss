@@ -29,7 +29,6 @@ const KNOWN_BROKEN: &[&str] = &[
     "issue_162_abort.sql",
     "issue_163_fidelity.sql",
     "issue_165_sql_fragment_vars.sql",
-    "issue_166_fn_r6_edges.sql",
     "issue_169_lengthb_cmp.sql",
     "issue_171_dyn_out.sql",
     // issue186-ci-green-r14：本 fixture 验证的是 #169 B4 的 EXECUTE IMMEDIATE

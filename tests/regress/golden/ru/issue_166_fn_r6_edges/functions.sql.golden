@@ -13,7 +13,7 @@ RETURNS varchar
 LANGUAGE plpgsql
 AS $fn$
 BEGIN
-  RETURN CASE WHEN (p_a) IS NULL THEN 'x' ELSE 'y' END;
+  RETURN DECODE(p_a, '', 'x', 'y');
 END
 $fn$;
 CREATE OR REPLACE FUNCTION fnc_r6_reserved_col()
