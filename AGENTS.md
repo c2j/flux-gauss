@@ -425,6 +425,9 @@ openGauss 5.0.0 实测（`opengauss/opengauss:5.0.0`）：
   都正确。产物默认按 A 模式（建库时 `dbcompatibility` 决定，不可随意改）。
 - `EMPTY_BLOB()` 属**语义缺陷**而非冗余：A 模式 `empty_blob() IS NULL` = f，`''::blob IS NULL` = t，
   现有 `empty_blob()` → `''` 会把空 BLOB 变成 NULL。
+- `NVL2` **没有**原生实现（A/B/PG 三模式都报 function does not exist），必须降 CASE；降级前要把
+  三参里的 `''` 按 Oracle 归一为 NULL（concat 操作数除外），否则 arg0 的 `''` 落在 `WHEN` 操作数位
+  被 `empty_literal_keep` 保护，B/PG 下 `'' IS NOT NULL` = true，与 Oracle 结果相反。
 
 **Never**
 - 凭 PostgreSQL 经验给 mapper SQL 加方言正则（本仓库的 `fix_postgresql_syntax` 就是这么长出来的）。
@@ -446,6 +449,9 @@ openGauss 5.0.0 实测（`opengauss/opengauss:5.0.0`）：
 - Always 全局唯一 token（`AtomicU64`/uuid 前缀，或私用区字符）＋**单次线性扫描**解析还原。
 - Always 入口防护：`mask` 收到已含哨兵的输入直接报错/短路（禁止二次掩码）；`write_mapper_xml`
   落盘前断言文本不含 `\x00`（NUL 是 XML 1.0 非法字符，坏产物不允许出厂）。
+- Always 基于 mask 做「位置/括号归属」判定时显式跳过 `\x00<idx>\x00`：注释也会被掩码，回扫只跳
+  空白会让 `DECODE /* c */ (…)` 失配（#190 R2-1，`''` 被误改 NULL）。判「最内层调用」还要跳过
+  纯分组括号：`DECODE(a, (''), …)` 是 DECODE 参数位，`DECODE(a, upper(''), …)` 不是。
 
 **字节 vs 字符**
 - `let bytes = s.as_bytes()` + `current.push(ch as char)` = 按 Latin-1 逐字节重编码；任何非 ASCII
