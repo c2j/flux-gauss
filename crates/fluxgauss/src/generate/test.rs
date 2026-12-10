@@ -3040,6 +3040,40 @@ mod tests {
     }
 
     #[test]
+    fn issue_190_implicit_alias_distinct_modifier() {
+        // Characterization (review N2): `SELECT DISTINCT col` must key on
+        // `col`; before #190 it sanitised to `distinctcol`.
+        let fields = extract_mock_fields_from_sql("select distinct a from t");
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["a"]);
+    }
+
+    #[test]
+    fn issue_190_implicit_alias_all_modifier() {
+        let fields = extract_mock_fields_from_sql("select all a from t");
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["a"]);
+    }
+
+    #[test]
+    fn issue_190_implicit_alias_case_expression() {
+        // Characterization (review N2): `CASE … END v` → key `v`, not
+        // `casewhenaisnullthen1else2endv`.
+        let fields = extract_mock_fields_from_sql("select case when a is null then 1 else 2 end v from t");
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["v"]);
+    }
+
+    #[test]
+    fn issue_190_implicit_alias_qualified_column() {
+        // Characterization (review N2): `t.a b` previously dropped the column
+        // entirely (dot-branch tail `a b` was not an identifier).
+        let fields = extract_mock_fields_from_sql("select t.a b from t");
+        let cols: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(cols, vec!["b"]);
+    }
+
+    #[test]
     fn test_extract_mock_fields_from_sql_no_from() {
         let sql = "insert into t values(1)";
         assert!(extract_mock_fields_from_sql(sql).is_empty());

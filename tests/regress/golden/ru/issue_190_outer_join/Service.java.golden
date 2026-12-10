@@ -1,0 +1,26 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Oj190Mapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_190_outer_join.sql
+public class Oj190Service {
+    private static final Logger log = LoggerFactory.getLogger(Oj190Service.class);
+
+    private final Oj190Mapper oj190Mapper;
+
+    public Oj190Service(Oj190Mapper oj190Mapper) {
+        this.oj190Mapper = oj190Mapper;
+    }
+
+    // Source: pkg_oj190.prc_copy (PROCEDURE) — {FIXTURES_ROOT}/issue_190_outer_join.sql:20-27
+    @Transactional
+    public void prcCopy() {
+        oj190Mapper.insertOj190A();
+    }
+}

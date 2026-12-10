@@ -409,6 +409,23 @@ openGauss 5.0.0 实测（`opengauss/opengauss:5.0.0`）：
 | `ON CONFLICT (…) DO UPDATE` | ❌ 语法错 | 改 `ON DUPLICATE KEY UPDATE` |
 | `SYSTIMESTAMP` | ❌ 不存在 | 改 `CURRENT_TIMESTAMP` |
 
+**两条独立改写路径，口径必须一致**（#190 复审）：
+
+| 路径 | 入口 | 现状 |
+|---|---|---|
+| mapper SQL | `generate/mapper.rs::fix_postgresql_syntax` | DECODE / `(+)` 已改为原样透传 |
+| 函数 DDL | `sql_fn_dep.rs::rewrite_case_fns` / `rewrite_empty_strings` | DECODE 已透传；`''` 在 DECODE 参数位保持字面量，其余位置仍按 `'' ≡ NULL` 改写 |
+
+- 只改一侧 = 同一产物里两种语义并存。改任一侧都要查另一侧。
+- 删函数侧的 DECODE 改写必须同步处理三处：`residual_gap_tag` 的 `DECODE（重写失败）`、
+  `empty_literal_keep` 的 DECODE 参数位、以及「函数 DDL 只有 `issue_166_fn_*` fixture 才产 golden」
+  这条门禁盲区（唯一旧 fixture 在 `KNOWN_BROKEN` 里，等于零覆盖）。
+- `'' ≡ NULL` **是 A 模式专属**：函数侧的 `DECODE→CASE` 与 `''→NULL` 只在
+  `sql_compatibility=A` 等价；B/PG 模式下 NULL 与 `''` 分支互换。mapper 侧的透传在三种模式
+  都正确。产物默认按 A 模式（建库时 `dbcompatibility` 决定，不可随意改）。
+- `EMPTY_BLOB()` 属**语义缺陷**而非冗余：A 模式 `empty_blob() IS NULL` = f，`''::blob IS NULL` = t，
+  现有 `empty_blob()` → `''` 会把空 BLOB 变成 NULL。
+
 **Never**
 - 凭 PostgreSQL 经验给 mapper SQL 加方言正则（本仓库的 `fix_postgresql_syntax` 就是这么长出来的）。
 - 静默删除 `(+)`：`t.col(+)` → `t.col` 等于把外连接改成内连接，是**无标记错数**。

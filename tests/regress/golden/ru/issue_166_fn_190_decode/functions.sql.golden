@@ -1,0 +1,31 @@
+-- Deployable SQL function dependencies extracted from mapper SQL.
+-- Identical CREATE FUNCTION statements also shipped as src/test/resources/itest-functions.sql.
+CREATE OR REPLACE FUNCTION fnc_190_decode_empty_search(p_a varchar)
+RETURNS varchar
+LANGUAGE plpgsql
+AS $fn$
+BEGIN
+  RETURN DECODE(p_a, '', '空值分支', '其他');
+END
+$fn$;
+CREATE OR REPLACE FUNCTION fnc_190_decode_mixed(p_a varchar)
+RETURNS varchar
+LANGUAGE plpgsql
+AS $fn$
+DECLARE
+
+  v_out varchar(20);
+BEGIN
+  v_out := NULL;
+  v_out := DECODE(p_a, '', 'x', '1', 'y', 'z');
+  RETURN v_out;
+END
+$fn$;
+CREATE OR REPLACE FUNCTION fnc_190_decode_plain(p_a varchar)
+RETURNS varchar
+LANGUAGE plpgsql
+AS $fn$
+BEGIN
+  RETURN DECODE(p_a, '1', '指令一致', '未检测');
+END
+$fn$;

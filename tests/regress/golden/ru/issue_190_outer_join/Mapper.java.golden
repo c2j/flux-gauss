@@ -1,0 +1,10 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Oj190Mapper {
+
+    // {FIXTURES_ROOT}/issue_190_outer_join.sql:20 — pkg_oj190.prc_copy
+    int insertOj190A();
+}
