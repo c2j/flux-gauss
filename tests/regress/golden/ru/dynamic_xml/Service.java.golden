@@ -20,13 +20,13 @@ public class DynamicXmlService {
 
     // Source: pkg_dynamic_xml.proc_conditional_query (PROCEDURE) — {FIXTURES_ROOT}/pkg_dynamic_xml.sql:47-78
     public void procConditionalQuery(String pTableName, String pWhereClause, String pOrderBy, int pLimit) {
-        Integer vCount = 0;
+        Integer vCount = null;
         String vSql = null;
         vSql = "SELECT id, name, amount, status, created_at FROM t_test_funcs";
         vSql = String.valueOf(String.valueOf(vSql).concat(String.valueOf(" LIMIT "))).concat(String.valueOf(pLimit));
         // CALL DBE_OUTPUT.PRINT_LINE(String.valueOf(String.valueOf("Generated SQL: ").concat(String.valueOf(pTableName))).concat(String.valueOf(vSql)))
         dynamicXmlMapper.selectProcConditionalQuery(pTableName,  pWhereClause,  pOrderBy,  pLimit);
-        { Object _val = dynamicXmlMapper.selectAuditLog(pTableName,  pWhereClause,  pOrderBy,  pLimit); if (_val != null) vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
+        { Object _val = dynamicXmlMapper.selectAuditLog(pTableName,  pWhereClause,  pOrderBy,  pLimit); if (_val != null) { vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vCount = null; } }
     }
 
     // Source: pkg_dynamic_xml.proc_conditional_update (PROCEDURE) — {FIXTURES_ROOT}/pkg_dynamic_xml.sql:83-120

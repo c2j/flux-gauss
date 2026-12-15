@@ -20,14 +20,14 @@ public class BoxedService {
 
     // Source: pkg_boxed.prc (PROCEDURE) — {FIXTURES_ROOT}/issue_144_boxed_num_compare.sql:19-58
     public void prc(long pN, String pS) {
-        Double vD = 0.0d;
-        Integer vI = 0;
-        Integer vJ = 0;
-        Long vA = ((Number)(0L)).longValue();
-        Long vB = ((Number)(0L)).longValue();
-        Long vFlag = ((Number)(0L)).longValue();
-        Long vN2 = ((Number)(0L)).longValue();
-        Long vR = ((Number)(0L)).longValue();
+        Long vA = null;
+        Long vB = null;
+        Double vD = null;
+        Long vFlag = null;
+        Integer vI = null;
+        Integer vJ = null;
+        Long vN2 = null;
+        Long vR = null;
         vA = Long.valueOf(1000);
         vB = Long.valueOf(1000);
         vI = 7;

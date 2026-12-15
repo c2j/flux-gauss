@@ -43,7 +43,7 @@ public class Issue39ConfigService {
 
     // Source: pkg_issue39_config.proc_run_batch (PROCEDURE) — {FIXTURES_ROOT}/issue_39_thread_safety.sql:64-80
     public void procRunBatch(String pBatchName, AtomicReference<String> pStatus) {
-        Integer vCount = 0;
+        Integer vCount = null;
         gBatchStatus = "RUNNING";
         if (gDebugMode) {
             pStatus.set(String.valueOf(String.valueOf(String.valueOf(String.valueOf("DEBUG: batch ").concat(String.valueOf(pBatchName))).concat(String.valueOf(" running for user "))).concat(String.valueOf(gCurrentUser))));

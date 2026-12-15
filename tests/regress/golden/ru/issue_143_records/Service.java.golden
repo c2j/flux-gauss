@@ -28,9 +28,9 @@ public class Issue143recService {
 
     // Source: pkg_issue143rec.prc_record_fields (PROCEDURE) — {FIXTURES_ROOT}/issue_143_records.sql:16-24
     public void prcRecordFields(Map<String, Object> pRec) {
-        Boolean vFlag = false;
+        Boolean vFlag = null;
+        Long vId = null;
         String vName = null;
-        Long vId = ((Number)(0L)).longValue();
         vFlag = ((Boolean) pRec.getOrDefault("pFlag", pRec.get("p_flag")));
         vName = String.valueOf(((String) pRec.getOrDefault("pName", pRec.get("p_name"))));
         vId = ((Number) (pRec.getOrDefault("pId", pRec.get("p_id")) == null ? null : ((Number) pRec.getOrDefault("pId", pRec.get("p_id"))).longValue())).longValue();
@@ -38,7 +38,7 @@ public class Issue143recService {
 
     // Source: pkg_issue143rec.prc_collection_count (PROCEDURE) — {FIXTURES_ROOT}/issue_143_records.sql:29-35
     public void prcCollectionCount() {
-        Long vCnt = ((Number)(0L)).longValue();
+        Long vCnt = null;
         java.util.List<Long> vNums = new java.util.ArrayList<>();
         vCnt = Long.valueOf(((java.util.List<?>) vNums).size());
     }

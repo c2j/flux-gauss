@@ -25,7 +25,7 @@ public class Issue56ReturnHandlerService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data());
+            { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
             pResult.set(String.valueOf(vData));
         } catch (BusinessException __e1) { // no_data_found
             __SQLERRM__ = __e1.getMessage();
@@ -42,7 +42,7 @@ public class Issue56ReturnHandlerService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_1());
+            { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data_1(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
             if (vData == null) {
                 vData = "default";
             }
@@ -51,7 +51,7 @@ public class Issue56ReturnHandlerService {
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
             try {
-                vTmp = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_2());
+                { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data_2(); vTmp = (_strResult == null) ? null : String.valueOf(_strResult); }
                 pResult.set(String.valueOf(vTmp));
             } catch (Exception __e2) {
                 __SQLERRM__ = __e2.getMessage();
@@ -68,7 +68,7 @@ public class Issue56ReturnHandlerService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_3());
+            { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data_3(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
             pResult.set(String.valueOf(vData));
         } catch (BusinessException __e1) { // no_data_found
             __SQLERRM__ = __e1.getMessage();
@@ -76,9 +76,5 @@ public class Issue56ReturnHandlerService {
             pResult.set("not_found");
             return;
         }
-    }
-
-    private static String _strOrNull(Object v) {
-        return v == null ? null : String.valueOf(v);
     }
 }

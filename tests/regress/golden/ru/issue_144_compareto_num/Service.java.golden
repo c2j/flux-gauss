@@ -21,10 +21,10 @@ public class Issue144ComparetoNumService {
 
     // Source: issue_144_compareto_num.prc_compareto_num (PROCEDURE) — {FIXTURES_ROOT}/issue_144_compareto_num.sql:12-58
     public void prcComparetoNum() {
-        java.math.BigDecimal vBd = java.math.BigDecimal.ZERO;
-        Boolean vFlag = false;
+        java.math.BigDecimal vBd = null;
+        Boolean vFlag = null;
+        Long vNum = null;
         String vTxt = null;
-        Long vNum = ((Number)(0L)).longValue();
         vBd = java.math.BigDecimal.valueOf(1.5);
         vNum = Long.valueOf(2);
         vTxt = "10";

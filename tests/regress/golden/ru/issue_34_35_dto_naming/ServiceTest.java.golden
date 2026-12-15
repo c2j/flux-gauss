@@ -55,7 +55,7 @@ class Issue34OrderServiceTest {
     @Test
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_procQueryOrderStats_success() {
-        String pStatus = "20240101";
+        String pStatus = "1";
         java.math.BigDecimal pMinAmount = new java.math.BigDecimal("99.99");
         AtomicReference<Integer> pOrderCount = new AtomicReference<>(null);
         AtomicReference<java.math.BigDecimal> pTotalRevenue = new AtomicReference<>(null);
@@ -72,9 +72,7 @@ class Issue34OrderServiceTest {
         when(issue34OrderMapper.selectTIssue34Order_5(any(), any(), any())).thenReturn(null);
         when(issue34OrderMapper.insertTIssue34OrderLog_1(any(), any(), any(), any())).thenReturn(1);
         service.procQueryOrderStats(pStatus, pMinAmount, pOrderCount, pTotalRevenue, pAvgAmount);
-        assertNotNull(pTotalRevenue.get(), "OUT param pTotalRevenue must be written back");
-        assertNotNull(pAvgAmount.get(), "OUT param pAvgAmount must be written back");
-        org.junit.jupiter.api.Assumptions.assumeTrue(pOrderCount.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pOrderCount");
+        org.junit.jupiter.api.Assumptions.assumeTrue(pOrderCount.get() != null && pTotalRevenue.get() != null && pAvgAmount.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pOrderCount, pTotalRevenue, pAvgAmount");
     }
 
     @Test

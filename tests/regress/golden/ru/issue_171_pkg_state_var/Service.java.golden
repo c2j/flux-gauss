@@ -34,7 +34,7 @@ public class Issue171Service {
         for (Map<String, Object> rDate : rDateList) {
             if (Arrays.asList("1", "2").contains(rDate.getOrDefault("depositType", rDate.get("deposit_type")))) {
                 if (java.util.Optional.ofNullable((Number) (rDate.getOrDefault("beginDate", rDate.get("begin_date")))).map(Number::longValue).orElse(0L) < java.util.Optional.ofNullable((Number) (rDate.getOrDefault("endDate", rDate.get("end_date")))).map(Number::longValue).orElse(0L)) {
-                    vCnt = vCnt + 1;
+                    vCnt = (vCnt == null ? 0L : vCnt) + 1;
                 }
             }
         }

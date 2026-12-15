@@ -32,10 +32,19 @@ fn out_param_set_expr(var_java: &str, method_id: &str, args: &str, proc: &Proced
         .map(|p| p.java_type.as_str())
         .unwrap_or("Object");
     let mapper_call = format!("mapper.{}({})", method_id, args);
+    // Issue #192: a zero-row mapper result is null — String.valueOf(null)
+    // would store the literal "null" and new BigDecimal("null") would throw
+    // NumberFormatException. Route through a temp and preserve NULL.
     if param_type == "Object" || param_type == "String" {
-        format!("{}.set(String.valueOf({}));", var_java, mapper_call)
+        format!(
+            "{{ Object _outVal = {}; {}.set(_outVal == null ? null : String.valueOf(_outVal)); }}",
+            mapper_call, var_java
+        )
     } else if param_type.contains("BigDecimal") {
-        format!("{}.set(new java.math.BigDecimal(String.valueOf({})));", var_java, mapper_call)
+        format!(
+            "{{ Object _outVal = {}; {}.set(_outVal == null ? null : new java.math.BigDecimal(String.valueOf(_outVal))); }}",
+            mapper_call, var_java
+        )
     } else {
         format!("{}.set(({}) {});", var_java, param_type, mapper_call)
     }
@@ -147,20 +156,37 @@ fn resolve_var_type<'a>(proc: &'a ProcedureInfo, var_name: &str) -> (&'a str, bo
     ("Object", false)
 }
 
+/// Issue #192: Java primitive types cannot hold NULL — SELECT INTO /
+/// FETCH targets declared as primitives keep the legacy skip-on-null
+/// behavior instead of emitting `= null` (which would not compile).
+fn is_primitive_java_type(t: &str) -> bool {
+    matches!(t, "int" | "long" | "double" | "float" | "short" | "byte" | "boolean" | "char")
+}
+
 fn row_extraction_expr(row_var: &str, col_name: &str, declared_type: &str) -> (String, bool) {
+    // Issue #192: row-map extraction routes through the null-preserving
+    // `_toX` helpers — a SQL NULL / missing column must yield Java null,
+    // not BigDecimal.ZERO / 0L / 0.
     match declared_type {
-        "Long" | "long" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).longValue() : 0L)", row_var, col_name, row_var, col_name), false),
-        "Integer" | "int" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).intValue() : 0)", row_var, col_name, row_var, col_name), false),
+        // Boxed numerics route through the null-preserving `_toX` helpers;
+        // primitive targets cannot hold null and keep the legacy
+        // null→zero-literal extraction (unboxing `_toX` null would NPE).
+        "Long" => (format!("_toLong({}.get(\"{}\"))", row_var, col_name), false),
+        "long" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).longValue() : 0L)", row_var, col_name, row_var, col_name), false),
+        "Integer" => (format!("_toInteger({}.get(\"{}\"))", row_var, col_name), false),
+        "int" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).intValue() : 0)", row_var, col_name, row_var, col_name), false),
         "String" => (format!("({}.get(\"{}\") instanceof String ? (String) {}.get(\"{}\") : {}.get(\"{}\") != null ? String.valueOf({}.get(\"{}\")) : null)", row_var, col_name, row_var, col_name, row_var, col_name, row_var, col_name), false),
-        t if t.contains("BigDecimal") => (format!("({}.get(\"{}\") instanceof java.math.BigDecimal ? (java.math.BigDecimal) {}.get(\"{}\") : java.math.BigDecimal.ZERO)", row_var, col_name, row_var, col_name), false),
-        "Double" | "double" | "Float" | "float" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).doubleValue() : 0.0)", row_var, col_name, row_var, col_name), false),
+        t if t.contains("BigDecimal") => (format!("_toBigDecimal({}.get(\"{}\"))", row_var, col_name), false),
+        "Double" => (format!("_toDouble({}.get(\"{}\"))", row_var, col_name), false),
+        "double" | "float" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).doubleValue() : 0.0)", row_var, col_name, row_var, col_name), false),
+        "Float" => (format!("_toFloat({}.get(\"{}\"))", row_var, col_name), false),
         t if t.contains("Timestamp") => (format!("({}.get(\"{}\") instanceof java.sql.Timestamp ? (java.sql.Timestamp) {}.get(\"{}\") : null)", row_var, col_name, row_var, col_name), false),
         t if t.contains("java.sql.Date") => (format!("({}.get(\"{}\") instanceof java.sql.Date ? (java.sql.Date) {}.get(\"{}\") : null)", row_var, col_name, row_var, col_name), false),
         t if t.contains("List<") || t.contains("ArrayList") => (format!("(java.util.List) {}.get(\"{}\")", row_var, col_name), false),
         t if t.contains("Map<String") => (format!("(Map<String, Object>) {}.get(\"{}\")", row_var, col_name), false),
-        t if t.contains("AtomicReference") && t.contains("Integer") => (format!(".set({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).intValue() : 0)", row_var, col_name, row_var, col_name), true),
-        t if t.contains("AtomicReference") && t.contains("Long") => (format!(".set({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).longValue() : 0L)", row_var, col_name, row_var, col_name), true),
-        t if t.contains("AtomicReference") && t.contains("BigDecimal") => (format!(".set({}.get(\"{}\") instanceof java.math.BigDecimal ? (java.math.BigDecimal) {}.get(\"{}\") : java.math.BigDecimal.ZERO)", row_var, col_name, row_var, col_name), true),
+        t if t.contains("AtomicReference") && t.contains("Integer") => (format!(".set(_toInteger({}.get(\"{}\")))", row_var, col_name), true),
+        t if t.contains("AtomicReference") && t.contains("Long") => (format!(".set(_toLong({}.get(\"{}\")))", row_var, col_name), true),
+        t if t.contains("AtomicReference") && t.contains("BigDecimal") => (format!(".set(_toBigDecimal({}.get(\"{}\")))", row_var, col_name), true),
         t if t.contains("AtomicReference") && t.contains("String") => (format!(".set({}.get(\"{}\") instanceof String ? (String) {}.get(\"{}\") : {}.get(\"{}\") != null ? String.valueOf({}.get(\"{}\")) : null)", row_var, col_name, row_var, col_name, row_var, col_name, row_var, col_name), true),
         "Object" => (String::new(), false),
         _ => (format!("{}.get(\"{}\")", row_var, col_name), false),
@@ -2019,6 +2045,27 @@ fn process_execute_stmt(
                 }
 
                 if !execute.into_targets.is_empty() {
+                    // Issue #192: zero rows must NULL every INTO target.
+                    push_logic_line(proc, "} else {".to_string());
+                    for target in &execute.into_targets {
+                        if let Some(field_name) = extract_var_name_from_expr(target) {
+                            let (field_type, is_out) = resolve_var_type(proc, &field_name);
+                            if is_primitive_java_type(field_type) {
+                                continue;
+                            }
+                            let field_java = snake_to_camel(&field_name);
+                            if is_out {
+                                push_logic_line(proc, format!("    {}.set(null);", field_java));
+                            } else {
+                                push_logic_line(proc, format!("    {} = null;", field_java));
+                            }
+                        } else if let Some((parent, field)) = extract_dotted_ref_from_expr(target) {
+                            push_logic_line(
+                                proc,
+                                format!("    {}.put(\"{}\", null);", snake_to_camel(&parent), snake_to_camel(&field)),
+                            );
+                        }
+                    }
                     push_logic_line(proc, "}".to_string());
                 }
             }
@@ -2218,9 +2265,11 @@ fn process_sql_statement(
                         // use is declared as the wrapper — assigning the bare
                         // mapper `_val` (Object) needs `.set((T) _val)`.
                         if let Some(ar_inner) = proc.out_local_vars.get(&var_name.to_lowercase()).cloned() {
+                            // Issue #192: zero rows must NULL the carrier —
+                            // skipping the `.set` leaves the seed value.
                             let line = format!(
-                                "{{ Object _val = mapper.{}({}); if (_val != null) {}.set(({}) _val); }}",
-                                method_id, args, var_java, ar_inner
+                                "{{ Object _val = mapper.{}({}); if (_val != null) {{ {}.set(({}) _val); }} else {{ {}.set(null); }} }}",
+                                method_id, args, var_java, ar_inner, var_java
                             );
                             ("Object".to_string(), line, String::new(), false)
                         } else {
@@ -2239,6 +2288,16 @@ fn process_sql_statement(
                                 ("List<Map<String, Object>>".to_string(), line, String::new(), true)
                             } else {
                                 let rt = infer_select_result_type(&declared_type, &clean_sql);
+                                // Issue #192: a zero-row result (mapper null)
+                                // must assign NULL to the target — PL/pgSQL
+                                // SELECT INTO sets FOUND=false and NULLs the
+                                // targets. Primitive-typed targets cannot hold
+                                // null and keep the legacy skip-on-null shape.
+                                let null_else = if is_primitive_java_type(&declared_type) {
+                                    String::new()
+                                } else {
+                                    format!(" else {{ {} = null; }}", var_java)
+                                };
                                 let line = if declared_type.contains("Map") {
                                     format!("{{ Object _tmp = mapper.{}({}); {} = (_tmp instanceof java.util.Map) ? (java.util.Map<String, Object>) _tmp : null; }}", method_id, args, var_java)
                                 } else if rt != declared_type
@@ -2266,23 +2325,22 @@ fn process_sql_statement(
                                         "Float" | "float" => "_toFloat",
                                         _ => "_toBigDecimal",
                                     };
-                                    format!("{{ Object _strResult = mapper.{}({}); if (_strResult != null) {{ {} = {}(_strResult); }} }}", method_id, args, var_java, helper)
+                                    format!("{{ Object _strResult = mapper.{}({}); if (_strResult != null) {{ {} = {}(_strResult); }}{} }}", method_id, args, var_java, helper, null_else)
                                 } else if declared_type == "Long" || declared_type == "long" {
-                                    format!("{{ Object _val = mapper.{}({}); if (_val != null) {} = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }}", method_id, args, var_java)
+                                    format!("{{ Object _val = mapper.{}({}); if (_val != null) {{ {} = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }}{} }}", method_id, args, var_java, null_else)
                                 } else if declared_type == "Integer" || declared_type == "int" {
-                                    format!("{{ Object _val = mapper.{}({}); if (_val != null) {} = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }}", method_id, args, var_java)
+                                    format!("{{ Object _val = mapper.{}({}); if (_val != null) {{ {} = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }}{} }}", method_id, args, var_java, null_else)
                                 } else if declared_type == "String" {
-                                    format!("{} = String.valueOf(mapper.{}({}));", var_java, method_id, args)
+                                    // Issue #192: String.valueOf(null) yields
+                                    // the literal "null" — preserve real NULL.
+                                    format!("{{ Object _strResult = mapper.{}({}); {} = (_strResult == null) ? null : String.valueOf(_strResult); }}", method_id, args, var_java)
                                 } else if declared_type != "Object" {
                                     format!(
-                                        "{{ Object _val = mapper.{}({}); if (_val != null) {} = ({}) _val; }}",
-                                        method_id, args, var_java, declared_type
+                                        "{{ Object _val = mapper.{}({}); if (_val != null) {{ {} = ({}) _val; }}{} }}",
+                                        method_id, args, var_java, declared_type, null_else
                                     )
                                 } else {
-                                    format!(
-                                        "{{ Object _val = mapper.{}({}); if (_val != null) {} = _val; }}",
-                                        method_id, args, var_java
-                                    )
+                                    format!("{} = mapper.{}({});", var_java, method_id, args)
                                 };
                                 (rt, line, String::new(), false)
                             }
@@ -2313,25 +2371,23 @@ fn process_sql_statement(
                         let var_java = snake_to_camel(var_name);
                         let (type_str, is_out_param) = resolve_var_type(proc, var_name);
                         let declared_type = type_str.to_string();
+                        // Issue #192: extraction routes through the
+                        // null-preserving `_toX` helpers — a SQL NULL or
+                        // missing column yields Java null, not
+                        // BigDecimal.ZERO / 0L / 0.
                         let (extraction, is_set_call) = if is_out_param {
                             let inner = match declared_type.as_str() {
-                                "Long" | "long" => format!(".set({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).longValue() : 0L)", row_var_name, var_name, row_var_name, var_name),
-                                "Integer" | "int" => format!(".set({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).intValue() : 0)", row_var_name, var_name, row_var_name, var_name),
+                                "Long" | "long" => format!(".set(_toLong({}.get(\"{}\")))", row_var_name, var_name),
+                                "Integer" | "int" => format!(".set(_toInteger({}.get(\"{}\")))", row_var_name, var_name),
                                 "String" => format!(".set({}.get(\"{}\") instanceof String ? (String) {}.get(\"{}\") : {}.get(\"{}\") != null ? String.valueOf({}.get(\"{}\")) : null)", row_var_name, var_name, row_var_name, var_name, row_var_name, var_name, row_var_name, var_name),
-                                t if t.contains("BigDecimal") => format!(".set({}.get(\"{}\") instanceof java.math.BigDecimal ? (java.math.BigDecimal) {}.get(\"{}\") : java.math.BigDecimal.ZERO)", row_var_name, var_name, row_var_name, var_name),
-                                "Double" | "double" | "Float" | "float" => format!(".set({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).doubleValue() : 0.0)", row_var_name, var_name, row_var_name, var_name),
+                                t if t.contains("BigDecimal") => format!(".set(_toBigDecimal({}.get(\"{}\")))", row_var_name, var_name),
+                                "Double" | "double" => format!(".set(_toDouble({}.get(\"{}\")))", row_var_name, var_name),
+                                "Float" | "float" => format!(".set(_toFloat({}.get(\"{}\")))", row_var_name, var_name),
                                 _ => format!(".set({}.get(\"{}\"))", row_var_name, var_name),
                             };
                             (inner, true)
                         } else {
-                            match declared_type.as_str() {
-                                "Long" | "long" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).longValue() : 0L)", row_var_name, var_name, row_var_name, var_name), false),
-                                 "Integer" | "int" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).intValue() : 0)", row_var_name, var_name, row_var_name, var_name), false),
-                                 "String" => (format!("({}.get(\"{}\") instanceof String ? (String) {}.get(\"{}\") : {}.get(\"{}\") != null ? String.valueOf({}.get(\"{}\")) : null)", row_var_name, var_name, row_var_name, var_name, row_var_name, var_name, row_var_name, var_name), false),
-                                t if t.contains("BigDecimal") => (format!("({}.get(\"{}\") instanceof java.math.BigDecimal ? (java.math.BigDecimal) {}.get(\"{}\") : java.math.BigDecimal.ZERO)", row_var_name, var_name, row_var_name, var_name), false),
-                                "Double" | "double" | "Float" | "float" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).doubleValue() : 0.0)", row_var_name, var_name, row_var_name, var_name), false),
-                                _ => row_extraction_expr(&row_var_name, var_name, &declared_type),
-                            }
+                            row_extraction_expr(&row_var_name, var_name, &declared_type)
                         };
                         if is_set_call {
                             push_logic_line(proc, format!("    {}{};", var_java, extraction));
@@ -2352,6 +2408,38 @@ fn process_sql_statement(
                                         format!(
                                             "    {}.put(\"{}\", {}.get(\"{}\"));",
                                             parent_java, field_java, row_var_name, field
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    // Issue #192: zero rows must NULL every INTO target —
+                    // PL/pgSQL SELECT INTO sets FOUND=false and NULLs the
+                    // targets. Primitive-typed targets cannot hold null.
+                    push_logic_line(proc, "} else {".to_string());
+                    for var_name in &var_names {
+                        let (type_str, is_out) = resolve_var_type(proc, var_name);
+                        if is_primitive_java_type(type_str) {
+                            continue;
+                        }
+                        let var_java = snake_to_camel(var_name);
+                        if is_out {
+                            push_logic_line(proc, format!("    {}.set(null);", var_java));
+                        } else {
+                            push_logic_line(proc, format!("    {} = null;", var_java));
+                        }
+                    }
+                    if var_names.len() != targets.len() {
+                        for target in targets {
+                            if let SelectTarget::Expr(expr, _) = target {
+                                if let Some((parent, field)) = extract_dotted_ref_from_expr(expr) {
+                                    push_logic_line(
+                                        proc,
+                                        format!(
+                                            "    {}.put(\"{}\", null);",
+                                            snake_to_camel(&parent),
+                                            snake_to_camel(&field)
                                         ),
                                     );
                                 }
@@ -4814,28 +4902,40 @@ pub fn process_statement(
                                 let iv_java = snake_to_camel(iv);
                                 let (type_str, is_out_param) = resolve_var_type(proc, iv);
                                 let declared_type = type_str.to_string();
+                                // Issue #192: null-preserving `_toX` helpers —
+                                // SQL NULL / missing column → Java null.
                                 let (extraction, is_set_call) = if is_out_param {
                                     let inner = match declared_type.as_str() {
-                                         "Long" | "long" => format!(".set({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).longValue() : 0L)", var_name, iv, var_name, iv),
-                                         "Integer" | "int" => format!(".set({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).intValue() : 0)", var_name, iv, var_name, iv),
+                                         "Long" | "long" => format!(".set(_toLong({}.get(\"{}\")))", var_name, iv),
+                                         "Integer" | "int" => format!(".set(_toInteger({}.get(\"{}\")))", var_name, iv),
                                           "String" => format!(".set({}.get(\"{}\") instanceof String ? (String) {}.get(\"{}\") : {}.get(\"{}\") != null ? String.valueOf({}.get(\"{}\")) : null)", var_name, iv, var_name, iv, var_name, iv, var_name, iv),
-                                         t if t.contains("BigDecimal") => format!(".set({}.get(\"{}\") instanceof java.math.BigDecimal ? (java.math.BigDecimal) {}.get(\"{}\") : java.math.BigDecimal.ZERO)", var_name, iv, var_name, iv),
+                                         t if t.contains("BigDecimal") => format!(".set(_toBigDecimal({}.get(\"{}\")))", var_name, iv),
+                                         "Double" | "double" => format!(".set(_toDouble({}.get(\"{}\")))", var_name, iv),
+                                         "Float" | "float" => format!(".set(_toFloat({}.get(\"{}\")))", var_name, iv),
                                          _ => format!(".set({}.get(\"{}\"))", var_name, iv),
                                      };
                                     (inner, true)
                                 } else {
-                                    match declared_type.as_str() {
-                                         "Long" | "long" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).longValue() : 0L)", var_name, iv, var_name, iv), false),
-                                          "Integer" | "int" => (format!("({}.get(\"{}\") instanceof Number ? ((Number) {}.get(\"{}\")).intValue() : 0)", var_name, iv, var_name, iv), false),
-                                          "String" => (format!("({}.get(\"{}\") instanceof String ? (String) {}.get(\"{}\") : {}.get(\"{}\") != null ? String.valueOf({}.get(\"{}\")) : null)", var_name, iv, var_name, iv, var_name, iv, var_name, iv), false),
-                                         t if t.contains("BigDecimal") => (format!("({}.get(\"{}\") instanceof java.math.BigDecimal ? (java.math.BigDecimal) {}.get(\"{}\") : java.math.BigDecimal.ZERO)", var_name, iv, var_name, iv), false),
-                                         _ => row_extraction_expr(&var_name, iv, &declared_type),
-                                     }
+                                    row_extraction_expr(&var_name, iv, &declared_type)
                                 };
                                 if is_set_call {
                                     push_logic_line(proc, format!("    {}{};", iv_java, extraction));
                                 } else if !extraction.is_empty() {
                                     push_logic_line(proc, format!("    {} = {};", iv_java, extraction));
+                                }
+                            }
+                            // Issue #192: zero rows must NULL every INTO target.
+                            push_logic_line(proc, "} else {".to_string());
+                            for iv in &into_var_names {
+                                let (type_str, is_out) = resolve_var_type(proc, iv);
+                                if is_primitive_java_type(type_str) {
+                                    continue;
+                                }
+                                let iv_java = snake_to_camel(iv);
+                                if is_out {
+                                    push_logic_line(proc, format!("    {}.set(null);", iv_java));
+                                } else {
+                                    push_logic_line(proc, format!("    {} = null;", iv_java));
                                 }
                             }
                             push_logic_line(proc, "}".to_string());
@@ -4870,19 +4970,12 @@ pub fn process_statement(
                 let sql_trimmed = sql_text.trim();
                 if let Some((var_name, java_type, default_java)) = try_parse_inline_var_decl(sql_trimmed, proc) {
                     proc.local_vars.insert(var_name.to_lowercase(), java_type.clone());
+                    // Issue #192: only explicit `:= expr` initializers are
+                    // recorded — a missing DEFAULT must fall through to
+                    // `default_for_type` (NULL for numeric scalars), not a
+                    // synthesized zero literal.
                     if let Some(default) = &default_java {
                         proc.local_var_defaults.insert(var_name.to_lowercase(), default.clone());
-                    } else {
-                        let default_val = match java_type.as_str() {
-                            "int" | "Integer" => "0",
-                            "long" | "Long" => "0",
-                            "java.math.BigDecimal" => "0",
-                            "String" => "null",
-                            "java.sql.Timestamp" => "null",
-                            "java.sql.Date" => "null",
-                            _ => "null",
-                        };
-                        proc.local_var_defaults.insert(var_name.to_lowercase(), default_val.to_string());
                     }
                 } else {
                     push_logic_line(proc, format!("// SQL: {}", sql_text.replace('\n', " ")));
@@ -5492,5 +5585,78 @@ mod tests {
             "bare AtomicReference must not be passed, got: {}",
             line
         );
+    }
+
+    fn parse_select_stmt(sql: &str) -> ogsql_parser::ast::Statement {
+        // SELECT ... INTO is PL/pgSQL syntax — the parser only accepts it
+        // with pl_into_mode enabled (as inside a procedure body).
+        let tokens = ogsql_parser::Tokenizer::new(sql).tokenize().unwrap();
+        let mut parser = ogsql_parser::Parser::new(tokens);
+        parser.set_pl_into_mode(true);
+        let stmts = parser.parse();
+        assert!(!parser.has_errors(), "parse errors for `{}`: {:?}", sql, parser.errors());
+        stmts
+            .into_iter()
+            .find(|s| matches!(s, ogsql_parser::ast::Statement::Select(_)))
+            .expect("expected a SELECT statement")
+    }
+
+    #[test]
+    fn test_issue192_select_into_zero_row_nulls_bigdecimal_target() {
+        // Issue #192: scalar SELECT INTO must assign NULL when the mapper
+        // returns null (zero rows) — previously the `if (_strResult != null)`
+        // guard skipped the assignment and the var kept its initial
+        // BigDecimal.ZERO.
+        let mut proc = empty_proc();
+        proc.local_vars.insert("v_x".into(), "java.math.BigDecimal".into());
+        let mut ctx = empty_stmt_ctx();
+        let sql = "SELECT amount INTO v_x FROM t_account WHERE id = 1";
+        let stmt = parse_select_stmt(sql);
+        process_sql_statement(&stmt, sql, &mut proc, &mut ctx);
+        let text = proc.java_logic_lines.join("\n");
+        assert!(text.contains("vX = null"), "zero-row SELECT INTO must null the target:\n{}", text);
+    }
+
+    #[test]
+    fn test_issue192_select_into_zero_row_string_target_not_null_string() {
+        // Issue #192: `String.valueOf(mapper...)` turned a zero-row null into
+        // the literal string "null" — the target must become real NULL.
+        let mut proc = empty_proc();
+        proc.local_vars.insert("v_s".into(), "String".into());
+        let mut ctx = empty_stmt_ctx();
+        let sql = "SELECT name INTO v_s FROM t_account WHERE id = 1";
+        let stmt = parse_select_stmt(sql);
+        process_sql_statement(&stmt, sql, &mut proc, &mut ctx);
+        let text = proc.java_logic_lines.join("\n");
+        assert!(
+            text.contains("vS = (_strResult == null) ? null : String.valueOf(_strResult)"),
+            "String target must preserve NULL on zero rows:\n{}",
+            text
+        );
+        assert!(
+            !text.contains("String.valueOf(mapper."),
+            "mapper result must not be stringified unconditionally:\n{}",
+            text
+        );
+    }
+
+    #[test]
+    fn test_issue192_select_into_multi_target_zero_row_nulls_all() {
+        // Issue #192: multi-target SELECT INTO wrapped extraction in
+        // `if (row != null)` with no else — zero rows left every target at
+        // its initial value, and null/missing columns degraded to
+        // BigDecimal.ZERO / 0L / 0.
+        let mut proc = empty_proc();
+        proc.local_vars.insert("v_x".into(), "java.math.BigDecimal".into());
+        proc.local_vars.insert("v_n".into(), "Long".into());
+        let mut ctx = empty_stmt_ctx();
+        let sql = "SELECT amount, qty INTO v_x, v_n FROM t_account";
+        let stmt = parse_select_stmt(sql);
+        process_sql_statement(&stmt, sql, &mut proc, &mut ctx);
+        let text = proc.java_logic_lines.join("\n");
+        assert!(text.contains("vX = null"), "zero-row must null BigDecimal target:\n{}", text);
+        assert!(text.contains("vN = null"), "zero-row must null Long target:\n{}", text);
+        assert!(!text.contains("BigDecimal.ZERO"), "null/missing column must not degrade to ZERO:\n{}", text);
+        assert!(!text.contains(": 0L)"), "null/missing column must not degrade to 0L:\n{}", text);
     }
 }

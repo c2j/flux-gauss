@@ -30,20 +30,20 @@ public class Issue41TypesService {
     // Source: pkg_issue41_types.proc_transfer (PROCEDURE) — {FIXTURES_ROOT}/issue_41_type_system.sql:64-112
     @Transactional
     public void procTransfer(long pFromAccount, long pToAccount, java.math.BigDecimal pAmount, java.sql.Date pTransferDate, boolean pIsUrgent, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
-        java.math.BigDecimal vFromBalance = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vToBalance = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vFromBalance = null;
+        java.math.BigDecimal vToBalance = null;
         String __SQLERRM__ = "";
-        { Object _val = issue41TypesMapper.selectTIssue41Account(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) vFromBalance = (java.math.BigDecimal) _val; }
+        { Object _val = issue41TypesMapper.selectTIssue41Account(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) { vFromBalance = (java.math.BigDecimal) _val; } else { vFromBalance = null; } }
         if (vFromBalance.compareTo(pAmount) < 0) {
             throw new BusinessException(__SQLERRM__);
         }
         if (pIsUrgent) {
             pStatus.set("URGENT TRANSFER");
         }
-        vFromBalance = vFromBalance.subtract(pAmount);
+        vFromBalance = (vFromBalance == null ? java.math.BigDecimal.ZERO : vFromBalance).subtract((pAmount == null ? java.math.BigDecimal.ZERO : pAmount));
         issue41TypesMapper.updateTIssue41Account(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent,  vFromBalance);
-        { Object _val = issue41TypesMapper.selectTIssue41Account_1(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) vToBalance = (java.math.BigDecimal) _val; }
-        vToBalance = vToBalance.add(pAmount);
+        { Object _val = issue41TypesMapper.selectTIssue41Account_1(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) { vToBalance = (java.math.BigDecimal) _val; } else { vToBalance = null; } }
+        vToBalance = (vToBalance == null ? java.math.BigDecimal.ZERO : vToBalance).add((pAmount == null ? java.math.BigDecimal.ZERO : pAmount));
         issue41TypesMapper.updateTIssue41Account_1(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent,  vToBalance);
         pNewBalance.set(vFromBalance);
         pStatus.set("TRANSFER COMPLETE");
@@ -52,18 +52,18 @@ public class Issue41TypesService {
     // Source: pkg_issue41_types.proc_withdraw (PROCEDURE) — {FIXTURES_ROOT}/issue_41_type_system.sql:115-155
     @Transactional
     public void procWithdraw(long pAccountId, java.math.BigDecimal pAmount, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
-        java.math.BigDecimal vBalance = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vBalance = null;
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            { Object _val = issue41TypesMapper.selectTIssue41Account_2(pAccountId,  pAmount); if (_val != null) vBalance = (java.math.BigDecimal) _val; }
+            { Object _val = issue41TypesMapper.selectTIssue41Account_2(pAccountId,  pAmount); if (_val != null) { vBalance = (java.math.BigDecimal) _val; } else { vBalance = null; } }
             if (pAmount.compareTo(java.math.BigDecimal.valueOf(0)) <= 0) {
                 throw new BusinessException(__SQLERRM__);
             }
             if (vBalance.compareTo(pAmount) < 0) {
                 throw new BusinessException(__SQLERRM__);
             }
-            vBalance = vBalance.subtract(pAmount);
+            vBalance = (vBalance == null ? java.math.BigDecimal.ZERO : vBalance).subtract((pAmount == null ? java.math.BigDecimal.ZERO : pAmount));
             issue41TypesMapper.updateTIssue41Account_2(pAccountId,  pAmount,  vBalance);
             pNewBalance.set(vBalance);
             pStatus.set("WITHDRAWAL SUCCESS");
@@ -87,16 +87,19 @@ public class Issue41TypesService {
 
     // Source: pkg_issue41_types.proc_validate_account (PROCEDURE) — {FIXTURES_ROOT}/issue_41_type_system.sql:158-186
     public void procValidateAccount(long pAccountId, AtomicReference<Boolean> pIsValid, AtomicReference<java.math.BigDecimal> pBalance) {
-        Boolean vActive = false;
-        java.math.BigDecimal vBalance = java.math.BigDecimal.ZERO;
+        Boolean vActive = null;
+        java.math.BigDecimal vBalance = null;
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         Throwable eAccountClosed = null;
         try {
             Object _row_obj = issue41TypesMapper.selectTIssue41Account_3(pAccountId); Map<String, Object> _row = (_row_obj instanceof java.util.Map) ? (java.util.Map<String, Object>) _row_obj : null;
             if (_row != null) {
-                vBalance = (_row.get("v_balance") instanceof java.math.BigDecimal ? (java.math.BigDecimal) _row.get("v_balance") : java.math.BigDecimal.ZERO);
+                vBalance = _toBigDecimal(_row.get("v_balance"));
                 vActive = _row.get("v_active");
+            } else {
+                vBalance = null;
+                vActive = null;
             }
             if (!vActive) {
                 throw new BusinessException(__SQLERRM__);
@@ -108,5 +111,15 @@ public class Issue41TypesService {
             __SQLCODE__ = -1;
             throw new BusinessException(__SQLERRM__, __e1);
         }
+    }
+
+    private static java.math.BigDecimal _toBigDecimal(Object v) {
+        if (v == null) return null;
+        if (v instanceof java.math.BigDecimal) return (java.math.BigDecimal) v;
+        if (v instanceof Number) return java.math.BigDecimal.valueOf(((Number) v).doubleValue());
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return new java.math.BigDecimal(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse BigDecimal from '" + _s + "'", e); }
     }
 }

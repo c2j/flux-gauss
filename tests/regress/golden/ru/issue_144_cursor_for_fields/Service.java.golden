@@ -39,7 +39,7 @@ public class Issue144cfService {
                 vCapDate = String.valueOf(rDate.getOrDefault("capDate", rDate.get("cap_date")));
                 vDqDate = String.valueOf(rDate.getOrDefault("withdrawalDate", rDate.get("withdrawal_date")));
             }
-            vCnt = vCnt + 1;
+            vCnt = (vCnt == null ? 0L : vCnt) + 1;
         }
     }
 }

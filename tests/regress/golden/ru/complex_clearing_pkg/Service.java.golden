@@ -33,7 +33,7 @@ public class ComplexClearingPkgService {
     private static final Throwable eTriggerRecursion = null;
     private static String gAuditTrail = "";
     private static String gDdlStack = "";
-    private static final Long gLastTradeId = 0L;
+    private static final Long gLastTradeId = null;
     private static final Integer gLoopCounter = 0;
     private static Boolean gMutatingTableGuard = false;
     private static final java.util.List<java.util.List<java.math.BigDecimal>> gPrivateCache = new java.util.ArrayList<>();
@@ -54,7 +54,7 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.私有函数_居然支持$特殊字符# (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:90-91
     public java.math.BigDecimal _unnamed(java.math.BigDecimal pInput) {
-        return pInput.multiply((java.math.BigDecimal.valueOf(1).add(cEpsilon)));
+        return (pInput == null ? java.math.BigDecimal.ZERO : pInput).multiply((java.math.BigDecimal.valueOf(1).add((cEpsilon == null ? java.math.BigDecimal.ZERO : cEpsilon))));
     }
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:93-93
@@ -64,15 +64,15 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:95-100
     public java.math.BigDecimal calcFee(java.math.BigDecimal pAmount, int pVipLevel) {
-        java.math.BigDecimal vRate = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vRate = null;
         vRate = java.math.BigDecimal.valueOf((pVipLevel == 1 ? 0.0015 : pVipLevel == 2 ? 0.0010 : pVipLevel == 3 ? 0.0005 : 0.0020));
-        return pAmount.multiply(vRate).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP);
+        return (pAmount == null ? java.math.BigDecimal.ZERO : pAmount).multiply((vRate == null ? java.math.BigDecimal.ZERO : vRate)).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP);
     }
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:102-107
     public java.math.BigDecimal calcFee(java.math.BigDecimal pAmount, java.math.BigDecimal pDiscountRate, boolean pApplyCeil) {
-        java.math.BigDecimal vRaw = java.math.BigDecimal.ZERO;
-        vRaw = pAmount.multiply(pDiscountRate);
+        java.math.BigDecimal vRaw = null;
+        vRaw = (pAmount == null ? java.math.BigDecimal.ZERO : pAmount).multiply((pDiscountRate == null ? java.math.BigDecimal.ZERO : pDiscountRate));
         if (Boolean.TRUE.equals(pApplyCeil)) {
             return vRaw.setScale(0, java.math.RoundingMode.CEILING);
         } else {
@@ -114,12 +114,12 @@ public class ComplexClearingPkgService {
     // Source: complex_clearing_pkg.recursive_validate (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:121-150
     public String recursiveValidate(long pTradeId, int pDepth) {
         String vChain = "";
+        Long vParentId = null;
         String vResult = null;
-        Long vParentId = ((Number)(0L)).longValue();
         if (pDepth > 10) {
             log.info("e_trigger_recursion");
         }
-        { Object _val = complexClearingPkgMapper.selectTradeRecord(pTradeId,  pDepth); if (_val != null) vParentId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        { Object _val = complexClearingPkgMapper.selectTradeRecord(pTradeId,  pDepth); if (_val != null) { vParentId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); } else { vParentId = null; } }
         if (vParentId != null) {
             vResult = _strOrNull(this.recursiveValidate(Long.valueOf(vParentId), pDepth + 1));
             vChain = String.valueOf(String.valueOf(pTradeId).concat(String.valueOf("->"))).concat(String.valueOf(vResult));
@@ -134,18 +134,18 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.check_cross_table_consistency (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:155-203
     public Boolean checkCrossTableConsistency(Long pAccountId, int pCheckMode) {
-        java.math.BigDecimal vBalance = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vDiff = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vThreshold = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vTradeSum = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vBalance = null;
+        java.math.BigDecimal vDiff = null;
+        java.math.BigDecimal vThreshold = null;
+        java.math.BigDecimal vTradeSum = null;
         if (gMutatingTableGuard) {
             this.logAuditAutonomous(String.valueOf("Mutating table guard hit for account ").concat(String.valueOf(pAccountId)), "WARN");
             return true;
         }
         gMutatingTableGuard = true;
-        { Object _val = complexClearingPkgMapper.selectAccount(pAccountId,  pCheckMode); if (_val != null) vBalance = (java.math.BigDecimal) _val; }
-        { Object _val = complexClearingPkgMapper.selectTradeRecord_1(pAccountId,  pCheckMode); if (_val != null) vTradeSum = (java.math.BigDecimal) _val; }
-        vDiff = vBalance.subtract(vTradeSum).abs();
+        { Object _val = complexClearingPkgMapper.selectAccount(pAccountId,  pCheckMode); if (_val != null) { vBalance = (java.math.BigDecimal) _val; } else { vBalance = null; } }
+        { Object _val = complexClearingPkgMapper.selectTradeRecord_1(pAccountId,  pCheckMode); if (_val != null) { vTradeSum = (java.math.BigDecimal) _val; } else { vTradeSum = null; } }
+        vDiff = (vBalance == null ? java.math.BigDecimal.ZERO : vBalance).subtract((vTradeSum == null ? java.math.BigDecimal.ZERO : vTradeSum)).abs();
         vThreshold = (pCheckMode == 1 ? cEpsilon : pCheckMode == 2 ? java.math.BigDecimal.valueOf(1.0) : java.math.BigDecimal.valueOf(999999999));
         if (vDiff.compareTo(vThreshold) > 0) {
             if (pCheckMode == 3) {
@@ -168,17 +168,17 @@ public class ComplexClearingPkgService {
     // Source: complex_clearing_pkg.handle_account_change (PROCEDURE) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:380-418
     @Transactional
     public void handleAccountChange(String pOp, Map<String, Object> pOldRec, Map<String, Object> pNewRec, boolean pCascade) {
-        java.math.BigDecimal vDelta = java.math.BigDecimal.ZERO;
-        Integer vRelatedCount = 0;
+        java.math.BigDecimal vDelta = null;
+        Integer vRelatedCount = null;
         if ((gTriggerDepth > 3 && pCascade)) {
             this.logAuditAutonomous(String.valueOf("Account cascade suppressed at depth ").concat(String.valueOf(gTriggerDepth)), "WARN");
             return;
         }
         if ((java.util.Objects.equals(pOp, "UPDATE") && pNewRec.getOrDefault("accountId", pNewRec.get("account_id")) != null)) {
-            { Object _val = complexClearingPkgMapper.selectTradeRecord_2(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) vDelta = (java.math.BigDecimal) _val; }
-            if (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance")))).abs().compareTo(java.math.BigDecimal.valueOf(1.0)) > 0) {
+            { Object _val = complexClearingPkgMapper.selectTradeRecord_2(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) { vDelta = (java.math.BigDecimal) _val; } else { vDelta = null; } }
+            if ((vDelta == null ? java.math.BigDecimal.ZERO : vDelta).subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance")))).abs().compareTo(java.math.BigDecimal.valueOf(1.0)) > 0) {
                 complexClearingPkgMapper.updateAccount(pOp,  pOldRec,  pNewRec,  pCascade);
-                { Object _val = complexClearingPkgMapper.selectTradeRecord_3(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) vRelatedCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
+                { Object _val = complexClearingPkgMapper.selectTradeRecord_3(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) { vRelatedCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vRelatedCount = null; } }
                 if (vRelatedCount > 0) {
                     this.logAuditAutonomous(String.valueOf(String.valueOf(String.valueOf(String.valueOf("Account ").concat(String.valueOf(pNewRec.getOrDefault("accountId", pNewRec.get("account_id"))))).concat(String.valueOf(" has "))).concat(String.valueOf(vRelatedCount))).concat(String.valueOf(" disputed trades")), "WARN");
                 }

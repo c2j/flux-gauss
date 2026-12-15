@@ -21,12 +21,12 @@ public class Issue46FunctionsService {
 
     // Source: pkg_issue46_functions.proc_convert_trade_code (PROCEDURE) — {FIXTURES_ROOT}/issue_46_chr_ascii_substr.sql:61-76
     public void procConvertTradeCode(String pZqdm, AtomicReference<String> pResult) {
-        Integer vChar1 = 0;
-        Integer vChar2 = 0;
+        Integer vChar1 = null;
+        Integer vChar2 = null;
         String vChr = null;
         vChar1 = (int)(((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (5) - 1) + (1)))).charAt(0);
         vChar2 = (int)(((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (6) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (6) - 1) + (1)))).charAt(0);
-        vChr = String.valueOf(String.valueOf((char)(vChar1 + 48))).concat(String.valueOf((((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1) + (1))))));
+        vChr = String.valueOf(String.valueOf((char)((vChar1 == null ? 0 : vChar1) + 48))).concat(String.valueOf((((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1) + (1))))));
         pResult.set(String.valueOf(vChr));
     }
 
@@ -47,14 +47,14 @@ public class Issue46FunctionsService {
 
     // Source: pkg_issue46_functions.proc_range_mapping (PROCEDURE) — {FIXTURES_ROOT}/issue_46_chr_ascii_substr.sql:126-143
     public void procRangeMapping(String pInput, AtomicReference<String> pResult) {
-        Integer vNum = 0;
+        Integer vNum = null;
         vNum = (int)(((1)) <= 0 ? null : String.valueOf(pInput).substring(Math.min(String.valueOf(pInput).length(), Math.max(0, (1) - 1)), Math.min(String.valueOf(pInput).length(), Math.max(0, (1) - 1) + (1)))).charAt(0);
         if ((vNum >= 49 && vNum <= 57)) {
-            pResult.set(String.valueOf(String.valueOf((char)(vNum + 16))));
+            pResult.set(String.valueOf(String.valueOf((char)((vNum == null ? 0 : vNum) + 16))));
         } else if ((vNum >= 65 && vNum <= 74)) {
-            pResult.set(String.valueOf(String.valueOf((char)(vNum - 16))));
+            pResult.set(String.valueOf(String.valueOf((char)((vNum == null ? 0 : vNum) - 16))));
         } else if ((vNum >= 75 && vNum <= 84)) {
-            pResult.set(String.valueOf(String.valueOf((char)(vNum - 30))));
+            pResult.set(String.valueOf(String.valueOf((char)((vNum == null ? 0 : vNum) - 30))));
         } else {
             pResult.set(String.valueOf(String.valueOf((char)(vNum))));
         }

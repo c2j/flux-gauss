@@ -35,9 +35,9 @@ public class CollReadService {
 
     // Source: pkg_coll_read.prc_drive (PROCEDURE) — {FIXTURES_ROOT}/issue_144_promoted_coll_read.sql:28-39
     public void prcDrive() {
+        Long vAfter = null;
         AtomicReference<java.util.List<Long>> vArr = new AtomicReference<>(new java.util.ArrayList<>());
         String vTag = null;
-        Long vAfter = ((Number)(0L)).longValue();
         vTag = "x";
         this.prcFill(vArr, vTag);
         this.prcConsume(((Number) ((1) >= 1 && (1) <= (vArr.get()).size() ? vArr.get().get((int)(long)(1) - 1) : null)).longValue(), vTag);

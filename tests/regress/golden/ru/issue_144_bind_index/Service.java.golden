@@ -21,8 +21,8 @@ public class Issue144BindIndexService {
     // Source: issue_144_bind_index.prc_bind_index (PROCEDURE) — {FIXTURES_ROOT}/issue_144_bind_index.sql:13-37
     public void prcBindIndex(String pSeqno, String pFundId) {
         String vCol = null;
+        Long vParaNum = null;
         String vSql = null;
-        Long vParaNum = ((Number)(0L)).longValue();
         String vXmlTmp = null;
         vCol = "pk_id";
         vParaNum = Long.valueOf(2);

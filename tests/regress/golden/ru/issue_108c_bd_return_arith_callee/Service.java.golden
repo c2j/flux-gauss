@@ -21,7 +21,7 @@ public class Issue108cBdReturnArithCalleeService {
 
     // Source: fn_avg_amount (FUNCTION) — {FIXTURES_ROOT}/issue_108c_bd_return_arith_callee.sql:1-8
     public java.math.BigDecimal fnAvgAmount(int pId) {
-        java.math.BigDecimal vAvg = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vAvg = null;
         vAvg = java.math.BigDecimal.valueOf(100.5);
         return vAvg;
     }

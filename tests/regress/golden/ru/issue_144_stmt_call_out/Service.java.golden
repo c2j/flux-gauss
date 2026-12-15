@@ -43,7 +43,7 @@ public class Issue144StmtCallOutService {
         vNum.set((_outTmp1.get() != null ? String.valueOf(_outTmp1.get()) : null));
         this.helperProc(vIn, "c", vNum);
         this.helperProc(vIn, String.valueOf(/* TOBEFIX: unresolved fn some_unknown_udf(vIn, vIn) - pkg=?, caller={FIXTURES_ROOT}/issue_144_stmt_call_out.sql:prc_stmt_call_out */ fluxgaussUnresolvedFn("some_unknown_udf", "prc_stmt_call_out", 29)), vOut2);
-        vCnt = vCnt + 1;
+        vCnt = (vCnt == null ? 0L : vCnt) + 1;
     }
 
     // Source: issue_144_stmt_call_out.prc_stmt_call_out_handler (PROCEDURE) — {FIXTURES_ROOT}/issue_144_stmt_call_out.sql:51-62

@@ -357,8 +357,20 @@ pub fn write_service_class(
         // comment), so `public static final` stays correct for reads.
         let is_readonly =
             var_info.is_constant || (!written_package_vars.contains(var_name.as_str()) && !externally_shared);
-        let default_val = var_info.default_value.as_deref().unwrap_or_else(|| default_for_type(&var_info.java_type));
-        let coerced_default = coerce_default_value(&var_info.java_type, default_val, None);
+        // Issue #192: with no explicit DEFAULT the initializer must stay
+        // `null` — coercion would resurrect type-zero literals
+        // (BigDecimal.ZERO / 0L / 0) for the implicit default.
+        let coerced_default = match var_info.default_value.as_deref() {
+            Some(d) => coerce_default_value(&var_info.java_type, d, None),
+            None => {
+                let d = default_for_type(&var_info.java_type);
+                if d == "null" {
+                    "null".to_string()
+                } else {
+                    coerce_default_value(&var_info.java_type, d, None)
+                }
+            }
+        };
         let vis = if externally_shared { "public" } else { "private" };
         if is_readonly {
             w.line(&format!("{} static final {} {} = {};", vis, var_info.java_type, field_name, coerced_default));
@@ -921,23 +933,29 @@ fn default_for_type(t: &str) -> &'static str {
     if tl.contains("list<") {
         return "new java.util.ArrayList<>()";
     }
+    // Issue #192: PL/pgSQL variables without an explicit DEFAULT start as
+    // NULL, not zero — numeric scalars therefore default to `null`. Primitive
+    // types cannot hold null and keep their zero literal (they only occur
+    // for synthetic loop counters, which never reach this path). The
+    // primitive check must use the original-case type — `tl` is lowercased
+    // and would match boxed `Long`/`Double`/`Float` too.
     if tl.contains("long") {
-        return "0L";
+        return if t == "long" { "0L" } else { "null" };
     }
     if tl.contains("integer") || tl == "int" {
-        return "0";
+        return if t == "int" { "0" } else { "null" };
     }
     if tl.contains("bigdecimal") {
-        return "java.math.BigDecimal.ZERO";
+        return "null";
     }
     if tl.contains("double") {
-        return "0.0d";
+        return if t == "double" { "0.0d" } else { "null" };
     }
     if tl.contains("float") {
-        return "0.0f";
+        return if t == "float" { "0.0f" } else { "null" };
     }
     if tl.contains("boolean") {
-        return "false";
+        return if t == "boolean" { "false" } else { "null" };
     }
     if tl.starts_with("map<") {
         return "new HashMap<>()";
@@ -2445,12 +2463,20 @@ fn build_service_method(
                         inner_type, var_java, seed
                     ));
                 } else {
-                    let default_val = proc
-                        .local_var_defaults
-                        .get(&var_name.to_lowercase())
-                        .cloned()
-                        .unwrap_or_else(|| default_for_type(var_type).to_string());
-                    let coerced = coerce_default_value(var_type, &default_val, Some(proc));
+                    // Issue #192: locals without an explicit DEFAULT start as
+                    // NULL — `default_for_type` yields `null` for numeric
+                    // scalars and it must not be coerced back to a zero literal.
+                    let coerced = match proc.local_var_defaults.get(&var_name.to_lowercase()) {
+                        Some(d) => coerce_default_value(var_type, d, Some(proc)),
+                        None => {
+                            let d = default_for_type(var_type);
+                            if d == "null" {
+                                "null".to_string()
+                            } else {
+                                coerce_default_value(var_type, d, Some(proc))
+                            }
+                        }
+                    };
                     let is_object_used_as_map = var_type == "Object"
                         && proc.java_logic_lines.iter().any(|l| {
                             l.contains(&format!("((java.util.Map<String, Object>) {}).put(", var_java))
@@ -4658,5 +4684,44 @@ mod tests {
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/BrkService.java")).unwrap();
         assert!(content.contains("[TRANSACTION_BOUNDARY: unsegmented]"), "{}", content);
         assert!(!content.contains("// COMMIT → tx segment"), "{}", content);
+    }
+
+    #[test]
+    fn test_issue192_numeric_locals_without_default_init_null() {
+        // Issue #192: PL/pgSQL variables without an explicit DEFAULT start as
+        // NULL — `v_x number;` must emit `= null`, not BigDecimal.ZERO / 0L / 0.
+        // Explicit DEFAULT initializers must be preserved.
+        let mut proc = make_proc("f");
+        proc.local_vars.insert("v_x".into(), "java.math.BigDecimal".into());
+        proc.local_vars.insert("v_n".into(), "Long".into());
+        proc.local_vars.insert("v_i".into(), "Integer".into());
+        proc.local_vars.insert("v_d".into(), "Double".into());
+        proc.local_vars.insert("v_s".into(), "String".into());
+        proc.local_vars.insert("v_k".into(), "java.math.BigDecimal".into());
+        proc.local_var_defaults.insert("v_k".into(), "42".into());
+        let mut pkg = make_pkg("pkg_t", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+            "segment",
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/TService.java")).unwrap();
+        assert!(content.contains("java.math.BigDecimal vX = null;"), "{}", content);
+        assert!(content.contains("Long vN = null;"), "{}", content);
+        assert!(content.contains("Integer vI = null;"), "{}", content);
+        assert!(content.contains("Double vD = null;"), "{}", content);
+        assert!(!content.contains("vX = java.math.BigDecimal.ZERO"), "{}", content);
+        assert!(!content.contains("vN = 0L"), "{}", content);
+        assert!(!content.contains("vI = 0;"), "{}", content);
+        // Explicit DEFAULT survives: `v_k number := 42` keeps its initializer.
+        assert!(!content.contains("java.math.BigDecimal vK = null;"), "explicit DEFAULT must be kept:\n{}", content);
     }
 }

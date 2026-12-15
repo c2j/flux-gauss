@@ -22,8 +22,8 @@ public class Issue48CompareService {
 
     // Source: pkg_issue48_compare.proc_check_pro_id (PROCEDURE) — {FIXTURES_ROOT}/issue_48_long_compareto_string.sql:51-75
     public void procCheckProId(long pProId, AtomicReference<String> pResult) {
-        Integer vCount = 0;
-        Long vProId = ((Number)(0L)).longValue();
+        Integer vCount = null;
+        Long vProId = null;
         vProId = pProId;
         if (java.util.Objects.equals(vProId, "9999")) {
             pResult.set("MATCH_9999");
@@ -32,7 +32,7 @@ public class Issue48CompareService {
         } else {
             pResult.set("NO_MATCH");
         }
-        { Object _val = issue48CompareMapper.selectDual(pProId); if (_val != null) vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
+        { Object _val = issue48CompareMapper.selectDual(pProId); if (_val != null) { vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vCount = null; } }
     }
 
     // Source: pkg_issue48_compare.proc_check_count (PROCEDURE) — {FIXTURES_ROOT}/issue_48_long_compareto_string.sql:80-95

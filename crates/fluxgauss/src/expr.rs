@@ -2867,6 +2867,54 @@ fn wrap_bigdecimal(expr: &str, already_bd: bool, proc: &ProcedureInfo) -> String
     }
 }
 
+/// Issue #192: PL variables without DEFAULT now initialize to NULL, so a
+/// boxed numeric operand can be null where Java unboxes it (`v + 1`,
+/// `v.multiply(x)`, `-v`). Numeric operator contexts coerce NULL to the
+/// type's zero literal — the same compromise `wrap_bigdecimal`'s
+/// nullish→ZERO and `as_double_expr`'s `requireNonNullElse(..., 0)` already
+/// apply — while `IS NULL` checks still observe the real NULL because they
+/// never route through arithmetic. Only plain identifier operands are
+/// guarded: anything more complex would be evaluated twice.
+fn num_null_guard(expr: &str, proc: &ProcedureInfo) -> String {
+    let e = expr.trim();
+    let simple_ident = !e.is_empty()
+        && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !e.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if !simple_ident {
+        return expr.to_string();
+    }
+    // Resolve the *emitted* Java type: IN params are primitives in the
+    // signature unless they participate in NULL semantics
+    // (`in_param_signature_type`), so `p_n INTEGER` can be `int pN` even
+    // though `java_type` says Integer — `pN == null` would not compile.
+    // AtomicReference-promoted vars surface as `vX.get()` before reaching
+    // arithmetic, so out_local_vars is intentionally not consulted here.
+    let key = e.to_lowercase().replace('_', "");
+    let java_type = proc
+        .parameters
+        .iter()
+        .find(|p| p.name.to_lowercase().replace('_', "") == key || crate::naming::snake_to_camel(&p.name) == e)
+        .map(|p| crate::generate::service::in_param_signature_type(p, proc).to_string())
+        .or_else(|| {
+            proc.local_vars.iter().find(|(k, _)| k.to_lowercase().replace('_', "") == key).map(|(_, t)| t.clone())
+        })
+        .or_else(|| {
+            proc.package_vars
+                .iter()
+                .find(|(k, _)| k.to_lowercase().replace('_', "") == key)
+                .map(|(_, vi)| vi.java_type.clone())
+        });
+    let zero = match java_type.as_deref() {
+        Some("Integer") | Some("java.lang.Integer") => "0",
+        Some("Long") | Some("java.lang.Long") => "0L",
+        Some("Double") | Some("java.lang.Double") => "0.0",
+        Some("Float") | Some("java.lang.Float") => "0.0f",
+        Some(t) if t.contains("BigDecimal") => "java.math.BigDecimal.ZERO",
+        _ => return expr.to_string(),
+    };
+    format!("({} == null ? {} : {})", e, zero, e)
+}
+
 /// to_char(sysdate, f) rendered as `SimpleDateFormat(f).format(<date>)` is a String;
 /// when the context needs a Timestamp, the whole expression is equivalent to
 /// `<date>` itself (date arg) or must be re-parsed (string arg).
@@ -3975,8 +4023,8 @@ fn binary_op_to_java(
             || call_expr_return_type(&l, proc).is_some_and(|t| t.contains("BigDecimal"))
             || call_expr_return_type(&r, proc).is_some_and(|t| t.contains("BigDecimal")) =>
         {
-            let l_bd = wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc);
-            let r_bd = wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc);
+            let l_bd = num_null_guard(&wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc), proc);
+            let r_bd = num_null_guard(&wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc), proc);
             format!("{}.multiply({})", l_bd, r_bd)
         }
         "+" if is_bigdecimal_var(&l, proc)
@@ -3986,8 +4034,8 @@ fn binary_op_to_java(
             || call_expr_return_type(&l, proc).is_some_and(|t| t.contains("BigDecimal"))
             || call_expr_return_type(&r, proc).is_some_and(|t| t.contains("BigDecimal")) =>
         {
-            let l_bd = wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc);
-            let r_bd = wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc);
+            let l_bd = num_null_guard(&wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc), proc);
+            let r_bd = num_null_guard(&wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc), proc);
             format!("{}.add({})", l_bd, r_bd)
         }
         "-" if is_bigdecimal_var(&l, proc)
@@ -3997,8 +4045,8 @@ fn binary_op_to_java(
             || call_expr_return_type(&l, proc).is_some_and(|t| t.contains("BigDecimal"))
             || call_expr_return_type(&r, proc).is_some_and(|t| t.contains("BigDecimal")) =>
         {
-            let l_bd = wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc);
-            let r_bd = wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc);
+            let l_bd = num_null_guard(&wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc), proc);
+            let r_bd = num_null_guard(&wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc), proc);
             format!("{}.subtract({})", l_bd, r_bd)
         }
         "/" if is_bigdecimal_var(&l, proc)
@@ -4008,8 +4056,8 @@ fn binary_op_to_java(
             || call_expr_return_type(&l, proc).is_some_and(|t| t.contains("BigDecimal"))
             || call_expr_return_type(&r, proc).is_some_and(|t| t.contains("BigDecimal")) =>
         {
-            let l_bd = wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc);
-            let r_bd = wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc);
+            let l_bd = num_null_guard(&wrap_bigdecimal(&l, is_bigdecimal_var(&l, proc), proc), proc);
+            let r_bd = num_null_guard(&wrap_bigdecimal(&r, is_bigdecimal_var(&r, proc), proc), proc);
             let r_safe = if r_bd.chars().all(|c: char| c.is_ascii_digit() || c == '.') && !r_bd.is_empty() {
                 r_bd
             } else {
@@ -4091,6 +4139,10 @@ fn binary_op_to_java(
             } else {
                 (l.clone(), r.clone())
             };
+            // Issue #192: boxed numeric vars may hold NULL — coerce to the
+            // type zero inside arithmetic so unboxing cannot NPE.
+            let (l_out, r_out) =
+                if is_arith { (num_null_guard(&l_out, proc), num_null_guard(&r_out, proc)) } else { (l_out, r_out) };
             if op == "/"
                 && r_out.trim().matches(|c: char| c.is_ascii_digit()).count() > 0
                 && r_out.trim().trim_start_matches('-').parse::<i64>().is_ok_and(|v| v == 0)
@@ -4126,7 +4178,7 @@ fn unary_op_to_java(op: &str, operand: &ogsql_parser::ast::Expr, proc: &Procedur
         // batch5f: `looks_bd_expr` 覆盖链式方法（`.setScale(`/`.add(` 等）上的 BD
         // 顶层表达式，对偶 Python `_expr_top_is_bd`。
         "-" if is_bigdecimal_var(&inner, proc) || inner.contains("BigDecimal") || looks_bd_expr(&inner) => {
-            format!("({}).negate()", inner)
+            format!("({}).negate()", num_null_guard(&inner, proc))
         }
         // batch5f (Python UnaryOp 对偶): 一元 +/- 作用于 Object（Map.get()）
         // 实参时裸 `-x` 不合法 —— Number 解箱取 doubleValue。
@@ -4148,7 +4200,7 @@ fn unary_op_to_java(op: &str, operand: &ogsql_parser::ast::Expr, proc: &Procedur
             }
         }
         "NOT" if inner.contains("fluxgaussUnresolvedFn(") => format!("!((Boolean) ({}))", inner),
-        "-" => format!("(-{})", inner),
+        "-" => format!("(-{})", num_null_guard(&inner, proc)),
         "NOT" => format!("!{}", inner),
         _ => format!("{}{}", op, inner),
     }
@@ -8469,5 +8521,29 @@ mod tests {
         let mut proc2 = empty_proc();
         proc2.local_vars.insert("v_map".into(), "Map<String, Object>".into());
         assert_eq!(coerce_arg_to_type("vMap", "String", &proc2), "String.valueOf(vMap)");
+    }
+
+    #[test]
+    fn test_issue192_arith_null_guard_boxed_numeric_operands() {
+        // Issue #192: boxed numeric vars may hold NULL — arithmetic coerces
+        // the operand to the type zero so Java unboxing cannot NPE, while
+        // `IS NULL` checks still observe the real NULL.
+        let mut proc = empty_proc();
+        proc.local_vars.insert("v_count".into(), "Integer".into());
+        proc.local_vars.insert("v_amt".into(), "java.math.BigDecimal".into());
+        let plus = ogsql_parser::ast::Expr::BinaryOp {
+            left: Box::new(plvar(&["v_count"])),
+            op: "+".into(),
+            right: Box::new(ogsql_parser::ast::Expr::Literal(ogsql_parser::ast::Literal::Integer(1))),
+        };
+        let out = expr_to_java(&plus, &proc);
+        assert!(out.contains("(vCount == null ? 0 : vCount)"), "got: {}", out);
+        let mul = ogsql_parser::ast::Expr::BinaryOp {
+            left: Box::new(plvar(&["v_amt"])),
+            op: "*".into(),
+            right: Box::new(ogsql_parser::ast::Expr::Literal(ogsql_parser::ast::Literal::Integer(2))),
+        };
+        let out2 = expr_to_java(&mul, &proc);
+        assert!(out2.contains("vAmt == null ? java.math.BigDecimal.ZERO : vAmt"), "got: {}", out2);
     }
 }

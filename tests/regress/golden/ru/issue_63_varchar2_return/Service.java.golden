@@ -32,6 +32,9 @@ public class Issue63RetService {
             if (_row != null) {
                 vMarketPrice = (_row.get("v_market_price") instanceof String ? (String) _row.get("v_market_price") : _row.get("v_market_price") != null ? String.valueOf(_row.get("v_market_price")) : null);
                 vBonusValue = (_row.get("v_bonus_value") instanceof String ? (String) _row.get("v_bonus_value") : _row.get("v_bonus_value") != null ? String.valueOf(_row.get("v_bonus_value")) : null);
+            } else {
+                vMarketPrice = null;
+                vBonusValue = null;
             }
         } catch (Exception __e1) {
             __SQLERRM__ = __e1.getMessage();
