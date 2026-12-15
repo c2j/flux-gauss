@@ -2,7 +2,6 @@ package com.example.demo.service;
 
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.CollTypesMapper;
-import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +35,7 @@ public class CollTypesService {
         Long vI = 1L;
         java.util.List<Long> vNums = new java.util.ArrayList<>();
         java.util.List<Map<String, Object>> vRectab = new java.util.ArrayList<>();
-        vCnt = ((vI) >= 1 && (vI) <= (vNums).size() ? vNums.get((int)(long)(vI) - 1) : null);
+        vCnt = ((vI) >= 1 && (vI) <= (vNums).size() ? (((Number)(vNums.get((int)(long)(vI) - 1))).longValue()) : null);
         vCnt = Long.valueOf(((java.util.List<?>) vNums).size());
         if (((1) >= 1 && (1) <= (vNums).size())) {
             vNums.remove((int)(long)(1) - 1);
@@ -45,8 +44,8 @@ public class CollTypesService {
         for (int _trim = 0; _trim < (int)(long)(1) && !vNums.isEmpty(); _trim++) { vNums.remove(vNums.size() - 1); }
         while (vNums.size() < (int)(long)(vI)) { vNums.add(null); }
         vNums.set((int)(long)(vI) - 1, vCnt);
-        vCnt = (((vI) + 1) <= (vNums).size() ? java.lang.Long.valueOf((vI) + 1) : null);
-        vAmt = ((vAmt == null ? java.math.BigDecimal.ZERO : vAmt)).negate();
+        vCnt = (((vI) + 1) <= (vNums).size() ? (java.lang.Long.valueOf((vI) + 1)) : null);
+        vAmt = ((java.util.Objects.isNull(vAmt)) ? null : (((vAmt).negate())));
         vRectab = collTypesMapper.selectEmp(pMode);
         vD = java.sql.Date.valueOf(new java.sql.Date((new java.sql.Timestamp(System.currentTimeMillis())).getTime()).toLocalDate().plusMonths(Long.parseLong(String.valueOf(1))));
         vD = java.sql.Date.valueOf(new java.sql.Date((vD).getTime()).toLocalDate().withDayOfMonth(new java.sql.Date((vD).getTime()).toLocalDate().lengthOfMonth()));
@@ -59,11 +58,11 @@ public class CollTypesService {
         Long vI = 1L;
         java.util.List<Long> vNums = new java.util.ArrayList<>();
         java.util.List<Map<String, Object>> vRectab = new java.util.ArrayList<>();
-        final int _collIdx1 = (int)(long)((vI == null ? 0L : vI) + 1);
+        final int _collIdx1 = (int)(long)(((java.util.Objects.isNull(vI)) ? null : (vI + 1)));
         while (vNums.size() < _collIdx1) { vNums.add(null); }
         vNums.set(_collIdx1 - 1, vCnt);
         ((java.util.Map<String, Object>) vRectab.get((int)(long)(vI) - 1)).put("itemId", vCnt);
         ((java.util.Map<String, Object>) vRectab.get((int)(long)(vI) - 1)).put("itemName", "demo");
-        vCnt = (((vI == null ? 0L : vI) + 1) >= 1 && ((vI == null ? 0L : vI) + 1) <= (vNums).size() ? vNums.get((int)(long)((vI == null ? 0L : vI) + 1) - 1) : null);
+        vCnt = ((((java.util.Objects.isNull(vI)) ? null : (vI + 1))) >= 1 && (((java.util.Objects.isNull(vI)) ? null : (vI + 1))) <= (vNums).size() ? (((Number)(vNums.get((int)(long)(((java.util.Objects.isNull(vI)) ? null : (vI + 1))) - 1))).longValue()) : null);
     }
 }

@@ -30,7 +30,7 @@ public class Issue39ConfigService {
     public void procSetSession(String pUser, String pSession) {
         gCurrentUser = String.valueOf(pUser);
         gSessionId = String.valueOf(pSession);
-        if (java.util.Objects.equals(gCurrentUser, "ADMIN")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(gCurrentUser)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(gCurrentUser, "ADMIN"))))) {
             gDebugMode = true;
         }
         gBatchStatus = "IDLE";
@@ -45,7 +45,7 @@ public class Issue39ConfigService {
     public void procRunBatch(String pBatchName, AtomicReference<String> pStatus) {
         Integer vCount = null;
         gBatchStatus = "RUNNING";
-        if (gDebugMode) {
+        if (Boolean.TRUE.equals(gDebugMode)) {
             pStatus.set(String.valueOf(String.valueOf(String.valueOf(String.valueOf("DEBUG: batch ").concat(String.valueOf(pBatchName))).concat(String.valueOf(" running for user "))).concat(String.valueOf(gCurrentUser))));
         } else {
             pStatus.set(String.valueOf(String.valueOf(String.valueOf("Batch ").concat(String.valueOf(pBatchName))).concat(String.valueOf(" completed"))));

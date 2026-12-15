@@ -30,7 +30,7 @@ public class Issue174ikService {
         List<Map<String, Object>> rIdentList = issue174ikMapper.selectPrcIdentKw(pInFundCode);
         if (rIdentList == null) rIdentList = new ArrayList<>();
         for (Map<String, Object> rIdent : rIdentList) {
-            vCnt = (vCnt == null ? 0L : vCnt) + 1;
+            vCnt = ((java.util.Objects.isNull(vCnt)) ? null : ((vCnt + 1)));
         }
     }
 }

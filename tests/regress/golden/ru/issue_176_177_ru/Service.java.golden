@@ -29,7 +29,7 @@ public class I176177Service {
         String vK = null;
         _adItem(pM, _strOrNull("k1"), "direct");
         _adItem(pM, _strOrNull("k2"), "v2");
-        vK = String.valueOf((_adMap(pM) == null ? null : _adMap(pM).get("k1")));
+        vK = (_adMap(pM) == null ? null : (String.valueOf(_adMap(pM).get("k1"))));
         pId = pId + 1;
     }
 
@@ -51,7 +51,7 @@ public class I176177Service {
             __st.vX = null;
             _adItem(__st.vMap, _strOrNull("a"), "1");
             this.prcMapFill(Long.valueOf(__st.pId), __st.vMap);
-            __st.vX = String.valueOf((_adMap(__st.vMap) == null ? null : _adMap(__st.vMap).get("k1")));
+            __st.vX = (_adMap(__st.vMap) == null ? null : (String.valueOf(_adMap(__st.vMap).get("k1"))));
             __st.vN = ((Number)(_adCount(__st.vMap))).longValue();
             _adItem(__st.vMap, _strOrNull("k9"), "tail");
             i176177Mapper.insertTI176177(__st.pId,  __st.vX);
@@ -82,13 +82,13 @@ public class I176177Service {
             __st._loopGuard1 = 0;
             main_loop: while (true) {
                 if (++__st._loopGuard1 > 1000) { break; }
-                __st.vI = (__st.vI == null ? 0L : __st.vI) + 1;
-                if (__st.vI > 3) {
+                __st.vI = ((java.util.Objects.isNull(__st.vI)) ? null : ((__st.vI + 1)));
+                if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vI)) ? (Boolean) null : Boolean.valueOf(__st.vI > 3)))) {
                     break main_loop;
                 }
                 i176177Mapper.insertTI176177_1(__st.pId,  __st.vI);
                 transactionTemplate.executeWithoutResult(txStatus1 -> {
-                    if (java.util.Objects.equals(__st.vI, 2L)) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vI)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.vI, 2L))))) {
                         // COMMIT → tx segment
                     }
                 });

@@ -28,31 +28,31 @@ public class Issue144ComparetoNumService {
         vBd = java.math.BigDecimal.valueOf(1.5);
         vNum = Long.valueOf(2);
         vTxt = "10";
-        if (vBd.compareTo(new java.math.BigDecimal("2.5")) > 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vBd)) ? (Boolean) null : Boolean.valueOf(vBd.compareTo(new java.math.BigDecimal("2.5")) > 0)))) {
             vFlag = true;
         }
-        if (new java.math.BigDecimal("0.5").compareTo(vBd) < 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vBd)) ? (Boolean) null : Boolean.valueOf(new java.math.BigDecimal("0.5").compareTo(vBd) < 0)))) {
             vFlag = true;
         }
-        if (vBd.compareTo(new java.math.BigDecimal(vTxt)) >= 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vBd) || java.util.Objects.isNull(vTxt)) ? (Boolean) null : Boolean.valueOf(vBd.compareTo(new java.math.BigDecimal(vTxt)) >= 0)))) {
             vFlag = true;
         }
-        if (Long.parseLong(vTxt) > vNum) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vTxt) || java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(Long.parseLong(vTxt) > vNum)))) {
             vFlag = true;
         }
-        if (vNum < Long.parseLong(vTxt)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vNum) || java.util.Objects.isNull(vTxt)) ? (Boolean) null : Boolean.valueOf(vNum < Long.parseLong(vTxt))))) {
             vFlag = true;
         }
-        if (Long.parseLong(vTxt) == vNum) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vTxt) || java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(Long.parseLong(vTxt) == vNum)))) {
             vFlag = true;
         }
-        if (vNum != Long.parseLong(vTxt)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vNum) || java.util.Objects.isNull(vTxt)) ? (Boolean) null : Boolean.valueOf(vNum != Long.parseLong(vTxt))))) {
             vFlag = true;
         }
-        if (new java.math.BigDecimal(vTxt).compareTo(new java.math.BigDecimal("3")) >= 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vTxt)) ? (Boolean) null : Boolean.valueOf(new java.math.BigDecimal(vTxt).compareTo(new java.math.BigDecimal("3")) >= 0)))) {
             vFlag = true;
         }
-        if (new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(vNum)) < 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(new java.math.BigDecimal("7").compareTo(new java.math.BigDecimal(vNum)) < 0)))) {
             vFlag = true;
         }
     }

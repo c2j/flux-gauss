@@ -1263,6 +1263,12 @@ pub(crate) fn coerce_default_value(
 ) -> String {
     let trimmed = default_val.trim();
     let tl = java_type.to_lowercase();
+    // Issue #192 round 2: an explicit NULL default initialises every type
+    // to Java null — downstream coercers (Long/Integer arms, coerce_for_type)
+    // would otherwise fold the literal "null" back to a zero value.
+    if trimmed.eq_ignore_ascii_case("null") {
+        return "null".to_string();
+    }
     if tl.contains("byte[") || tl.contains("byte []") {
         // `byte[] x = 0` / `= /* TOBEFIX */ 0` do not compile — empty_blob()
         // and friends degrade to an empty array (or null) instead.
@@ -1291,12 +1297,17 @@ pub(crate) fn coerce_default_value(
         if trimmed == "1" {
             return "java.math.BigDecimal.ONE".to_string();
         }
-        if trimmed == "null"
-            || trimmed == "java.math.bigdecimal.zero"
-            || trimmed == "java.math.bigdecimal.one"
-            || trimmed == "\"\""
-            || trimmed == "''"
-        {
+        // Issue #192 round 2: explicit NULL (and Oracle empty-string `''`,
+        // which IS NULL under Oracle compatibility) must initialise to
+        // Java null, not BigDecimal.ZERO — only the literal ZERO/ONE
+        // spellings above keep the zero default.
+        if trimmed.eq_ignore_ascii_case("null") {
+            return "null".to_string();
+        }
+        if trimmed == "\"\"" || trimmed == "''" {
+            return "null".to_string();
+        }
+        if trimmed == "java.math.bigdecimal.zero" || trimmed == "java.math.bigdecimal.one" {
             return "java.math.BigDecimal.ZERO".to_string();
         }
         if trimmed.parse::<i64>().is_ok() {
@@ -1340,15 +1351,25 @@ pub(crate) fn coerce_default_value(
         return "null".to_string();
     }
     if tl.contains("long") {
-        if trimmed == "\"\"" || trimmed == "''" || trimmed.is_empty() {
+        // Oracle empty string is NULL; an absent default keeps the zero
+        // literal (issue #192 round 2).
+        if trimmed == "\"\"" || trimmed == "''" {
+            return "null".to_string();
+        }
+        if trimmed.is_empty() {
             return "0L".to_string();
         }
         if trimmed.parse::<i64>().is_ok() && !trimmed.ends_with('l') && !trimmed.ends_with('L') {
             return format!("{}L", trimmed);
         }
     }
-    if (tl.contains("integer") || tl == "int") && (trimmed == "\"\"" || trimmed == "''" || trimmed.is_empty()) {
-        return "0".to_string();
+    if tl.contains("integer") || tl == "int" {
+        if trimmed == "\"\"" || trimmed == "''" {
+            return "null".to_string();
+        }
+        if trimmed.is_empty() {
+            return "0".to_string();
+        }
     }
     if tl.contains("double")
         && trimmed.parse::<f64>().is_ok()
@@ -1419,6 +1440,15 @@ pub(crate) fn should_stub_procedure(proc: &crate::types::ProcedureInfo, _object_
 
     let has_goto = lines.iter().any(|l| l.trim().starts_with("// GOTO "));
     if has_goto {
+        return true;
+    }
+
+    // Query-form PERFORM (`PERFORM 1 FROM t WHERE ...`) lowers to a comment
+    // only — the query never runs and FOUND is never set, so downstream
+    // `IF NOT FOUND` branches take the wrong path. Stub rather than emit
+    // silently-wrong control flow.
+    let has_unresolved_perform = lines.iter().any(|l| l.trim().starts_with("// PERFORM"));
+    if has_unresolved_perform {
         return true;
     }
 
@@ -4699,6 +4729,13 @@ mod tests {
         proc.local_vars.insert("v_s".into(), "String".into());
         proc.local_vars.insert("v_k".into(), "java.math.BigDecimal".into());
         proc.local_var_defaults.insert("v_k".into(), "42".into());
+        proc.local_vars.insert("v_z".into(), "java.math.BigDecimal".into());
+        proc.local_vars.insert("v_zn".into(), "Long".into());
+        // Explicit `:= NULL` / `DEFAULT NULL` must also initialise to null —
+        // previously coerce_default_value folded the literal "null" back to
+        // BigDecimal.ZERO / 0L (issue #192 round 2).
+        proc.local_var_defaults.insert("v_z".into(), "null".into());
+        proc.local_var_defaults.insert("v_zn".into(), "null".into());
         let mut pkg = make_pkg("pkg_t", vec![proc]);
         let dir = tempfile::tempdir().unwrap();
         write_service_class(
@@ -4723,5 +4760,11 @@ mod tests {
         assert!(!content.contains("vI = 0;"), "{}", content);
         // Explicit DEFAULT survives: `v_k number := 42` keeps its initializer.
         assert!(!content.contains("java.math.BigDecimal vK = null;"), "explicit DEFAULT must be kept:\n{}", content);
+        // Explicit NULL default: `v_z number := NULL` / `v_zn number := NULL`
+        // must emit `= null`, not BigDecimal.ZERO / 0L.
+        assert!(content.contains("java.math.BigDecimal vZ = null;"), "explicit NULL must init null:\n{}", content);
+        assert!(content.contains("Long vZn = null;"), "explicit NULL must init null:\n{}", content);
+        assert!(!content.contains("vZ = java.math.BigDecimal.ZERO"), "{}", content);
+        assert!(!content.contains("vZn = 0L"), "{}", content);
     }
 }

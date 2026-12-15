@@ -27,7 +27,7 @@ public class Issue72Service {
         vFlag = "1";
         vCount = _toLong(vFlag);
         vAmt = (long)(Double.parseDouble(String.valueOf(vFlag)) * 0.5);
-        if (vCount > 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vCount)) ? (Boolean) null : Boolean.valueOf(vCount > 0)))) {
             pOSucceed.set("0");
         }
     }
@@ -40,7 +40,7 @@ public class Issue72Service {
         vStr = "abc";
         vLen = Long.valueOf(pIn.length());
         vNext = _toLong(vStr.length() + 1);
-        if ((vLen > 0 && vNext > 0)) {
+        if ((Boolean.TRUE.equals(((java.util.Objects.isNull(vLen)) ? (Boolean) null : Boolean.valueOf(vLen > 0))) && Boolean.TRUE.equals(((java.util.Objects.isNull(vNext)) ? (Boolean) null : Boolean.valueOf(vNext > 0))))) {
             pOSucceed.set("0");
         }
     }

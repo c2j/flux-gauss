@@ -41,6 +41,6 @@ public class CollReadService {
         vTag = "x";
         this.prcFill(vArr, vTag);
         this.prcConsume(((Number) ((1) >= 1 && (1) <= (vArr.get()).size() ? vArr.get().get((int)(long)(1) - 1) : null)).longValue(), vTag);
-        vAfter = ((2) >= 1 && (2) <= (vArr.get()).size() ? vArr.get().get((int)(long)(2) - 1) : null);
+        vAfter = ((2) >= 1 && (2) <= (vArr.get()).size() ? (((Number)(vArr.get().get((int)(long)(2) - 1))).longValue()) : null);
     }
 }

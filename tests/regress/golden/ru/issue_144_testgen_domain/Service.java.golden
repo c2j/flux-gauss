@@ -25,9 +25,9 @@ public class Issue144TestgenDomainService {
     public String fncPickDay(String pMode, String pStartDate, String pEndDate) {
         Long vCnt = null;
         String vDay = null;
-        if (java.util.Objects.equals(pMode, "FAST")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pMode)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pMode, "FAST"))))) {
             vDay = String.valueOf(pStartDate);
-        } else if (java.util.Objects.equals(pMode, "SLOW")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pMode)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pMode, "SLOW"))))) {
             vDay = String.valueOf(pEndDate);
         } else {
             vDay = "00000000";
@@ -68,9 +68,9 @@ public class Issue144TestgenDomainService {
             vStatus = null;
             vMsg = null;
         }
-        if (Arrays.asList("1", "3").contains(vStatus)) {
+        if (Boolean.TRUE.equals(Arrays.asList("1", "3").contains(vStatus))) {
             vMsg = "send";
-        } else if (java.util.Objects.equals(vStatus, "9")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(vStatus)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vStatus, "9"))))) {
             vMsg = "reject";
         } else {
             vMsg = "skip";

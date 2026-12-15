@@ -25,7 +25,7 @@ public class Issue61ExcService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            if (java.util.Objects.equals(pIMarketType, "A")) {
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(pIMarketType)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pIMarketType, "A"))))) {
                 try {
                     { Object _outVal = issue61ExcMapper.selectTIssue61Bond(pISecurityId,  pIMarketType); pOMarketPrice.set(_outVal == null ? null : new java.math.BigDecimal(String.valueOf(_outVal))); }
                 } catch (Exception __e1) {
@@ -33,7 +33,7 @@ public class Issue61ExcService {
                     __SQLCODE__ = -1;
                     pOMarketPrice.set(java.math.BigDecimal.valueOf(0L));
                 }
-            } else if (java.util.Objects.equals(pIMarketType, "B")) {
+            } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pIMarketType)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pIMarketType, "B"))))) {
                 try {
                     { Object _outVal = issue61ExcMapper.selectTIssue61Bond_1(pISecurityId,  pIMarketType); pOMarketPrice.set(_outVal == null ? null : new java.math.BigDecimal(String.valueOf(_outVal))); }
                 } catch (Exception __e2) {

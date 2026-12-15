@@ -44,7 +44,7 @@ class ComplexClearingPkgServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test__unnamed_success() {
         java.math.BigDecimal pInput = new java.math.BigDecimal("99.99");
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -56,7 +56,6 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service._unnamed(pInput);
-        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @org.junit.jupiter.api.Disabled("auto-generated mock cannot terminate while loop")
@@ -64,7 +63,7 @@ class ComplexClearingPkgServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_calcFee_success_1() {
         java.math.BigDecimal pAmount = new java.math.BigDecimal("99.99");
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -84,7 +83,7 @@ class ComplexClearingPkgServiceTest {
     void test_calcFee_success_2() {
         java.math.BigDecimal pAmount = new java.math.BigDecimal("99.99");
         Integer pVipLevel = 1;
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -96,7 +95,6 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.calcFee((java.math.BigDecimal) pAmount, (int) pVipLevel);
-        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -105,7 +103,7 @@ class ComplexClearingPkgServiceTest {
         java.math.BigDecimal pAmount = new java.math.BigDecimal("99.99");
         java.math.BigDecimal pDiscountRate = new java.math.BigDecimal("99.99");
         Boolean pApplyCeil = true;
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -117,7 +115,6 @@ class ComplexClearingPkgServiceTest {
         when(complexClearingPkgMapper.updateHandleDdlEvent(any(), any(), any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.updateHandleDdlEvent_1(any(), any(), any(), any())).thenReturn(1);
         var result = service.calcFee((java.math.BigDecimal) pAmount, (java.math.BigDecimal) pDiscountRate, (boolean) pApplyCeil);
-        assertNotNull(result, "function/cursor return must be produced");
     }
 
     @Test
@@ -125,7 +122,7 @@ class ComplexClearingPkgServiceTest {
     void test_logAuditAutonomous_success() {
         String pMsg = "test_pMsg";
         String pSeverity = "INFO";
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -146,7 +143,7 @@ class ComplexClearingPkgServiceTest {
     void test_recursiveValidate_success() {
         Long pTradeId = 1L;
         Integer pDepth = 0;
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -166,7 +163,7 @@ class ComplexClearingPkgServiceTest {
     void test_checkCrossTableConsistency_success() {
         Long pAccountId = 1L;
         Integer pCheckMode = 1;
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -189,7 +186,7 @@ class ComplexClearingPkgServiceTest {
         Map<String, Object> pNewRec = new java.util.HashMap<>() {{ put("id", 1L); put("order_id", 1L); put("emp_id", 1L); put("status", "ACTIVE"); put("total_amount", java.math.BigDecimal.TEN); put("amount", java.math.BigDecimal.TEN); put("qty", 10); put("price", java.math.BigDecimal.TEN); }};
         String pTriggerName = "test_pTriggerName";
         AtomicReference<Boolean> oSkipDefault = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -212,7 +209,7 @@ class ComplexClearingPkgServiceTest {
         Map<String, Object> pOldRec = new java.util.HashMap<>() {{ put("id", 1L); put("order_id", 1L); put("emp_id", 1L); put("status", "ACTIVE"); put("total_amount", java.math.BigDecimal.TEN); put("amount", java.math.BigDecimal.TEN); put("qty", 10); put("price", java.math.BigDecimal.TEN); }};
         Map<String, Object> pNewRec = new java.util.HashMap<>() {{ put("id", 1L); put("order_id", 1L); put("emp_id", 1L); put("status", "ACTIVE"); put("total_amount", java.math.BigDecimal.TEN); put("amount", java.math.BigDecimal.TEN); put("qty", 10); put("price", java.math.BigDecimal.TEN); }};
         Boolean pCascade = true;
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -234,7 +231,7 @@ class ComplexClearingPkgServiceTest {
         String pObjectName = "test_pObjectName";
         String pObjectType = "1";
         String pCommand = "test_pCommand";
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -257,7 +254,7 @@ class ComplexClearingPkgServiceTest {
         Boolean pDryRun = true;
         AtomicReference<String> oSummary = new AtomicReference<>(null);
         AtomicReference<String> oStatus = new AtomicReference<>(null);
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);
@@ -276,7 +273,7 @@ class ComplexClearingPkgServiceTest {
     @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
     void test_getSuspiciousTrades_success() {
         java.math.BigDecimal pThreshold = new java.math.BigDecimal("99.99");
-        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
+        var _rowTmpl = new java.util.HashMap<String,Object>(); _rowTmpl.put("accountId", 5); _rowTmpl.put("account_id", 1); _rowTmpl.put("parentTradeId", 1); _rowTmpl.put("parent_trade_id", 1); _rowTmpl.put("tradeId", 1); _rowTmpl.put("trade_id", 1); _rowTmpl.put("status", "test"); _rowTmpl.put("amount", java.math.BigDecimal.TEN); _rowTmpl.put("balance", java.math.BigDecimal.TEN);
         when(complexClearingPkgMapper.insertAuditLog(any(), any())).thenReturn(1);
         when(complexClearingPkgMapper.selectTradeRecord(any(), any())).thenReturn(999L);
         when(complexClearingPkgMapper.selectAccount(any(), any())).thenReturn(java.math.BigDecimal.TEN);

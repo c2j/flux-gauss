@@ -1,0 +1,50 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue192Mapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+// Source: {FIXTURES_ROOT}/issue_192_select_into_null.sql
+public class Issue192Service {
+    private static final Logger log = LoggerFactory.getLogger(Issue192Service.class);
+
+    private final Issue192Mapper issue192Mapper;
+
+    public Issue192Service(Issue192Mapper issue192Mapper) {
+        this.issue192Mapper = issue192Mapper;
+    }
+
+    // Source: pkg_issue192.fnc_probe (FUNCTION) — {FIXTURES_ROOT}/issue_192_select_into_null.sql:13-37
+    public Long fncProbe(long pAmt) {
+        Long vBal = null;
+        Integer vCnt = null;
+        Boolean vFlag = null;
+        Long vSeen = null;
+        Long vZ = null;
+        { Object _val = issue192Mapper.selectAcct(pAmt); if (_val != null) { vBal = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); } else { vBal = null; } }
+        if (vBal == null) {
+            vCnt = ((java.util.Objects.isNull(vCnt)) ? null : ((vCnt + 1)));
+        }
+        vFlag = pAmt > 100;
+        if (Boolean.TRUE.equals(vFlag)) {
+            vCnt = 0;
+        }
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vBal)) ? (Boolean) null : Boolean.valueOf(vBal > pAmt)))) {
+            vSeen = Long.valueOf(1);
+        }
+        vZ = ((java.util.Objects.isNull(vZ) || java.util.Objects.isNull(vBal)) ? null : ((vZ + vBal)));
+        return ((Number)((vCnt != null ? vCnt : (-1)))).longValue();
+    }
+
+    // Source: pkg_issue192.prc_flags (PROCEDURE) — {FIXTURES_ROOT}/issue_192_select_into_null.sql:39-46
+    public void prcFlags() {
+        Integer vN = null;
+        { var _row = issue192Mapper.selectSysDummy(); vN = (_row != null ? 1 : null); }
+        if (vN == null) {
+        }
+    }
+}

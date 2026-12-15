@@ -1977,19 +1977,40 @@ fn process_execute_stmt(
                     push_logic_line(
                         proc,
                         if java_type.contains("Map") {
+                            // Issue #192: zero rows must NULL the target,
+                            // not keep its previous value.
                             format!(
-                                "{{ var _row = mapper.{}({}); if (_row != null) {{ {} = _row; }} }}",
-                                method_id, args, var_java
+                                "{{ var _row = mapper.{}({}); if (_row != null) {{ {} = _row; }} else {{ {} = null; }} }}",
+                                method_id, args, var_java, var_java
                             )
                         } else if matches!(dml_type, DmlType::Select)
                             && matches!(declared_type.as_str(), "int" | "Integer" | "long" | "Long")
                         {
+                            // Boxed Integer/Long can hold NULL on zero rows;
+                            // primitive int/long cannot — keep the zero.
+                            let lit = if declared_type == "Long" { "1L" } else { "1" };
+                            let nil = if matches!(declared_type.as_str(), "Integer" | "Long") { "null" } else { "0" };
                             format!(
-                                "{{ var _row = mapper.{}({}); {} = (_row != null ? 1 : 0); }}",
-                                method_id, args, var_java
+                                "{{ var _row = mapper.{}({}); {} = (_row != null ? {} : {}); }}",
+                                method_id, args, var_java, lit, nil
                             )
                         } else if java_type != original_java_type {
-                            format!("String _{} = mapper.{}({});", var_name, method_id, args)
+                            // Type-mismatch fallback keeps a String temp; on
+                            // zero rows a nullable target is nulled so a stale
+                            // value cannot survive (issue #192). Primitive
+                            // targets cannot hold null — leave them untouched.
+                            let target_nullable = !matches!(
+                                original_java_type.as_str(),
+                                "int" | "long" | "double" | "float" | "boolean" | "short" | "byte"
+                            );
+                            if target_nullable {
+                                format!(
+                                    "String _{} = mapper.{}({}); if (_{} == null) {{ {} = null; }}",
+                                    var_name, method_id, args, var_name, var_java
+                                )
+                            } else {
+                                format!("String _{} = mapper.{}({});", var_name, method_id, args)
+                            }
                         } else {
                             format!("{} = mapper.{}({});", var_java, method_id, args)
                         },
@@ -3787,6 +3808,36 @@ pub fn process_statement(
             Ok(())
         }
         PlStatement::Raise(raise_stmt) => {
+            // Named-exception RAISE (`RAISE e_name [USING MESSAGE = ...]`):
+            // PL semantics raise a catchable exception — degrade to
+            // BusinessException so WHEN handlers (which all catch
+            // BusinessException) can intercept. Two parser shapes carry
+            // the name: `condname` (bare `RAISE name;`) and, for
+            // `RAISE name USING MESSAGE = ...`, a bare-identifier `message`
+            // plus non-empty `options`. Previously both degraded to
+            // `log.info`, letting execution continue past the raise
+            // (e.g. the recursion depth guard in recursive_validate).
+            let raw_msg_pre = raise_stmt.node.message.as_deref().unwrap_or("");
+            let bare_ident_msg = !raw_msg_pre.is_empty()
+                && raw_msg_pre.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && raw_msg_pre.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+            let named_raise = raise_stmt.node.condname.is_some()
+                || (raise_stmt.node.level.is_none()
+                    && raise_stmt.node.params.is_empty()
+                    && !raise_stmt.node.options.is_empty()
+                    && bare_ident_msg);
+            if named_raise {
+                let fallback_name = raise_stmt.node.condname.clone().unwrap_or_else(|| raw_msg_pre.to_string());
+                let msg = raise_stmt
+                    .node
+                    .options
+                    .iter()
+                    .find(|o| o.name.eq_ignore_ascii_case("message"))
+                    .map(|o| crate::expr::expr_to_java(&o.value, proc))
+                    .unwrap_or_else(|| format!("\"{}\"", fallback_name));
+                push_logic_line(proc, format!("throw new BusinessException({msg});"));
+                return Ok(());
+            }
             let level_str = match &raise_stmt.node.level {
                 Some(ogsql_parser::ast::plpgsql::RaiseLevel::Exception) => "exception",
                 Some(ogsql_parser::ast::plpgsql::RaiseLevel::Notice) => "notice",
@@ -3915,12 +3966,21 @@ pub fn process_statement(
                     let when_val = crate::expr::expr_to_java(&when.condition, proc);
                     let sel_primitive = is_primitive_selector(sel, proc);
                     if sel_primitive {
-                        format!("{} == {}", sel, when_val)
+                        // Issue #192: a NULL-yielding WHEN value must not
+                        // unbox — `sel == NULL` is UNKNOWN → no match.
+                        if crate::expr::expr_may_be_null_java(&when_val, proc) {
+                            format!("(!java.util.Objects.isNull({}) && {} == {})", when_val, sel, when_val)
+                        } else {
+                            format!("{} == {}", sel, when_val)
+                        }
                     } else {
                         format!("{}.equals({})", sel, when_val)
                     }
                 } else {
-                    crate::expr::expr_to_java(&when.condition, proc)
+                    // Searched CASE WHEN is a boolean condition — route
+                    // through bool_expr_to_java so nullable Boolean
+                    // operands get the NULL→false guard (issue #192).
+                    crate::expr::bool_expr_to_java(&when.condition, proc)
                 };
                 let prefix = if i == 0 { "if" } else { "} else if" };
                 push_logic_line(proc, format!("{} ({}) {{", prefix, cond));
@@ -5658,5 +5718,50 @@ mod tests {
         assert!(text.contains("vN = null"), "zero-row must null Long target:\n{}", text);
         assert!(!text.contains("BigDecimal.ZERO"), "null/missing column must not degrade to ZERO:\n{}", text);
         assert!(!text.contains(": 0L)"), "null/missing column must not degrade to 0L:\n{}", text);
+    }
+
+    fn parse_execute_into(var: &str, declared_type: &str) -> String {
+        // `EXECUTE IMMEDIATE '<select>' INTO <var>` — parsed_query carries
+        // the static SELECT; into_targets names the PL variable.
+        let mut proc = empty_proc();
+        proc.local_vars.insert(var.to_lowercase(), declared_type.to_string());
+        let mut ctx = empty_stmt_ctx();
+        let query = parse_select_stmt("SELECT amount FROM t_account WHERE id = 1");
+        let exec = ogsql_parser::ast::plpgsql::PlExecuteStmt {
+            immediate: true,
+            string_expr: ogsql_parser::ast::Expr::Literal(ogsql_parser::ast::Literal::String(
+                "SELECT amount FROM t_account WHERE id = 1".into(),
+            )),
+            into_targets: vec![ogsql_parser::ast::Expr::PlVariable(vec![ogsql_parser::ast::Ident::new(var)])],
+            using_args: Vec::new(),
+            parsed_query: Some(Box::new(query)),
+        };
+        process_execute_stmt(&exec, &mut proc, &mut ctx);
+        proc.java_logic_lines.join("\n")
+    }
+
+    #[test]
+    fn test_issue192_execute_immediate_single_into_zero_row_nulls_boxed() {
+        // Issue #192 round 2: single-target EXECUTE IMMEDIATE ... INTO kept
+        // the old value on zero rows (`if (_row != null)` with no else) or
+        // degraded to 0 (`? 1 : 0`) — boxed targets must become NULL.
+        let text = parse_execute_into("v_n", "Long");
+        assert!(text.contains("vN = (_row != null ? 1L : null)"), "got:\n{}", text);
+        let text = parse_execute_into("v_i", "Integer");
+        assert!(text.contains("vI = (_row != null ? 1 : null)"), "got:\n{}", text);
+    }
+
+    #[test]
+    fn test_issue192_execute_immediate_single_into_primitive_keeps_zero() {
+        // Primitive int/long targets cannot hold NULL — the zero-row value
+        // stays 0 (documented limitation, same as declarations).
+        let text = parse_execute_into("v_c", "int");
+        assert!(text.contains("vC = (_row != null ? 1 : 0)"), "got:\n{}", text);
+    }
+
+    #[test]
+    fn test_issue192_execute_immediate_single_into_map_target_nulls() {
+        let text = parse_execute_into("v_m", "Map<String, Object>");
+        assert!(text.contains("else { vM = null; }"), "got:\n{}", text);
     }
 }

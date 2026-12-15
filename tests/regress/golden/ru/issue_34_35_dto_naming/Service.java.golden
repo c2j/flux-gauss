@@ -30,7 +30,7 @@ public class Issue34OrderService {
         int __SQLCODE__ = 0;
         try {
             { Object _val = issue34OrderMapper.selectTIssue34Order(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy); if (_val != null) { vOrderId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); } else { vOrderId = null; } }
-            vAmount = java.math.BigDecimal.valueOf(pQuantity).multiply((pUnitPrice == null ? java.math.BigDecimal.ZERO : pUnitPrice));
+            vAmount = ((java.util.Objects.isNull(pUnitPrice)) ? null : (java.math.BigDecimal.valueOf(pQuantity).multiply(pUnitPrice)));
             issue34OrderMapper.insertTIssue34Order(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy,  vAmount,  vOrderId);
             issue34OrderMapper.insertTIssue34OrderLog(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy,  vOrderId);
             pOrderId.set(Long.valueOf(vOrderId));

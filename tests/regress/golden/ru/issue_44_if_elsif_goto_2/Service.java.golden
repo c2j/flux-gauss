@@ -32,10 +32,10 @@ public class Issue44NestedExcService {
             vFlag = "0";
             vMsg = "success";
             { Object _val = issue44NestedExcMapper.selectTIssue44Config(); if (_val != null) { vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vCount = null; } }
-            if (vCount > 0) {
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(vCount)) ? (Boolean) null : Boolean.valueOf(vCount > 0)))) {
                 try {
                     { Object _strResult = issue44NestedExcMapper.selectTIssue44Config_1(); vConfig = (_strResult == null) ? null : String.valueOf(_strResult); }
-                    if (java.util.Objects.equals(vFlag, "0")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(vFlag)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vFlag, "0"))))) {
                         vConfig = String.valueOf(vConfig).concat(String.valueOf(",extra"));
                         try {
                             { Object _strResult = issue44NestedExcMapper.selectTIssue44Config_2(vDate); vFlag2 = (_strResult == null) ? null : String.valueOf(_strResult); }
@@ -44,7 +44,7 @@ public class Issue44NestedExcService {
                             __SQLCODE__ = -1;
                             vFlag2 = "0";
                         }
-                        if (java.util.Objects.equals(vFlag2, "0")) {
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vFlag2)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vFlag2, "0"))))) {
                             vMsg = "log_written_first_time";
                         }
                     }

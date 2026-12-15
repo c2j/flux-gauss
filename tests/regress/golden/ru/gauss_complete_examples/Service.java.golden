@@ -50,11 +50,11 @@ public class GaussCompleteExamplesService {
             return vArray;
         }
         vEnd = String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1;
-        while (vEnd > 0) {
+        while (Boolean.TRUE.equals(((java.util.Objects.isNull(vEnd)) ? (Boolean) null : Boolean.valueOf(vEnd > 0)))) {
             while (vArray.size() < (int)(long)(vIdx)) { vArray.add(null); }
-            vArray.set((int)(long)(vIdx) - 1, ((((vEnd == null ? 0 : vEnd) - (vStart == null ? 0 : vStart))) <= 0 ? null : String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1)), Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1) + ((vEnd == null ? 0 : vEnd) - (vStart == null ? 0 : vStart))))).trim());
-            vIdx = (vIdx == null ? 0 : vIdx) + 1;
-            vStart = (vEnd == null ? 0 : vEnd) + pDelimiter.length();
+            vArray.set((int)(long)(vIdx) - 1, (((((java.util.Objects.isNull(vEnd) || java.util.Objects.isNull(vStart)) ? null : (vEnd - vStart)))) <= 0 ? null : String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1)), Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1) + (((java.util.Objects.isNull(vEnd) || java.util.Objects.isNull(vStart)) ? null : (vEnd - vStart)))))).trim());
+            vIdx = ((java.util.Objects.isNull(vIdx)) ? null : ((vIdx + 1)));
+            vStart = ((java.util.Objects.isNull(vEnd)) ? null : ((vEnd + pDelimiter.length())));
             vEnd = String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1;
         }
         while (vArray.size() < (int)(long)(vIdx)) { vArray.add(null); }
@@ -117,17 +117,17 @@ public class GaussCompleteExamplesService {
                 if (__st.vEmpList == null) __st.vEmpList = new ArrayList<>();
                 for (Map<String, Object> vEmp : __st.vEmpList) {
                     try {
-                        __st.vBonusRate = java.math.BigDecimal.valueOf(((Number) this.funcGetBonusRate(((Number) vEmp.getOrDefault("departmentId", vEmp.get("department_id"))).intValue())).longValue());
-                        __st.vBonusAmt = new java.math.BigDecimal(String.valueOf(vEmp.get("salary"))).multiply((__st.vBonusRate == null ? java.math.BigDecimal.ZERO : __st.vBonusRate)).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP);
+                        __st.vBonusRate = ((java.math.BigDecimal) this.funcGetBonusRate(((Number) vEmp.getOrDefault("departmentId", vEmp.get("department_id"))).intValue()));
+                        __st.vBonusAmt = (java.util.Objects.isNull(((java.util.Objects.isNull(__st.vBonusRate)) ? null : (new java.math.BigDecimal(String.valueOf(vEmp.get("salary"))).multiply(__st.vBonusRate)))) ? null : ((java.util.Objects.isNull(__st.vBonusRate)) ? null : (new java.math.BigDecimal(String.valueOf(vEmp.get("salary"))).multiply(__st.vBonusRate))).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP));
                         __st.vMaxBonus = java.math.BigDecimal.valueOf(java.util.Optional.ofNullable((Number) (vEmp.get("salary"))).map(Number::longValue).orElse(0L) * 12 * 0.20);
-                        if (new java.math.BigDecimal(String.valueOf(vEmp.getOrDefault("yearBonusTotal", vEmp.get("year_bonus_total")))).add((__st.vBonusAmt == null ? java.math.BigDecimal.ZERO : __st.vBonusAmt)).compareTo(__st.vMaxBonus) > 0) {
-                            __st.vBonusAmt = (__st.vMaxBonus == null ? java.math.BigDecimal.ZERO : __st.vMaxBonus).subtract(new java.math.BigDecimal(String.valueOf(vEmp.getOrDefault("yearBonusTotal", vEmp.get("year_bonus_total")))));
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull((java.util.Objects.isNull(__st.vBonusAmt)) ? null : (new java.math.BigDecimal(String.valueOf(vEmp.getOrDefault("yearBonusTotal", vEmp.get("year_bonus_total")))).add(__st.vBonusAmt))) || java.util.Objects.isNull(__st.vMaxBonus)) ? (Boolean) null : Boolean.valueOf(((java.util.Objects.isNull(__st.vBonusAmt)) ? null : (new java.math.BigDecimal(String.valueOf(vEmp.getOrDefault("yearBonusTotal", vEmp.get("year_bonus_total")))).add(__st.vBonusAmt))).compareTo(__st.vMaxBonus) > 0)))) {
+                            __st.vBonusAmt = ((java.util.Objects.isNull(__st.vMaxBonus)) ? null : (__st.vMaxBonus.subtract(new java.math.BigDecimal(String.valueOf(vEmp.getOrDefault("yearBonusTotal", vEmp.get("year_bonus_total")))))));
                             gaussCompleteExamplesMapper.insertBonusLimitLog(vEmp);
                         }
-                        if (__st.vBonusAmt.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vBonusAmt)) ? (Boolean) null : Boolean.valueOf(__st.vBonusAmt.compareTo(java.math.BigDecimal.valueOf(0)) > 0)))) {
                             gaussCompleteExamplesMapper.insertEmployeeBonus(__st.vBonusAmt,  vEmp,  __st.vInsertId);
-                            __st.vTotalBonus = (__st.vTotalBonus == null ? java.math.BigDecimal.ZERO : __st.vTotalBonus).add((__st.vBonusAmt == null ? java.math.BigDecimal.ZERO : __st.vBonusAmt));
-                            __st.vProcessed = (__st.vProcessed == null ? 0 : __st.vProcessed) + 1;
+                            __st.vTotalBonus = ((java.util.Objects.isNull(__st.vTotalBonus) || java.util.Objects.isNull(__st.vBonusAmt)) ? null : (__st.vTotalBonus.add(__st.vBonusAmt)));
+                            __st.vProcessed = ((java.util.Objects.isNull(__st.vProcessed)) ? null : ((__st.vProcessed + 1)));
                             transactionTemplate.executeWithoutResult(txStatus1 -> {
                                 if (java.util.Objects.equals((__st.vProcessed % 100), 0)) {
                                     // COMMIT → tx segment
@@ -240,13 +240,13 @@ public class GaussCompleteExamplesService {
                         __st.vRecTime = (__st._row.get("v_rec_time") instanceof java.sql.Timestamp ? (java.sql.Timestamp) __st._row.get("v_rec_time") : null);
                     }
                     if (!__st.found) { break; }
-                    __st.vRowCount = (__st.vRowCount == null ? 0 : __st.vRowCount) + 1;
+                    __st.vRowCount = ((java.util.Objects.isNull(__st.vRowCount)) ? null : ((__st.vRowCount + 1)));
                     try {
                         // case __st.vRecStatus:
                         if (__st.vRecStatus.equals("PENDING")) {
                             gaussCompleteExamplesMapper.updateProcProcessDynamicQuery(__st.pTableName,  __st.pWhereClause,  __st.pOrderBy,  __st.vRecId);
                         } else if (__st.vRecStatus.equals("PROCESSING")) {
-                            if (__st.vRecTime.compareTo(new java.sql.Timestamp(new java.sql.Timestamp(System.currentTimeMillis()).getTime() - (long)(java.time.Duration.ofHours((long)2).toMillis()) * 24 * 60 * 60 * 1000)) < 0) {
+                            if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vRecTime)) ? (Boolean) null : Boolean.valueOf(__st.vRecTime.compareTo(new java.sql.Timestamp(new java.sql.Timestamp(System.currentTimeMillis()).getTime() - (long)(java.time.Duration.ofHours((long)2).toMillis()) * 24 * 60 * 60 * 1000)) < 0)))) {
                                 gaussCompleteExamplesMapper.updateProcProcessDynamicQuery_1(__st.pTableName,  __st.pWhereClause,  __st.pOrderBy,  __st.vRecId);
                             }
                         } else if (__st.vRecStatus.equals("COMPLETED")) {
@@ -323,7 +323,7 @@ public class GaussCompleteExamplesService {
         for (int i = 1; i <= vStatusCount; i++) {
             vInClause = String.valueOf(String.valueOf(vInClause).concat(String.valueOf(":"))).concat(String.valueOf(i));
         }
-        vSql = String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf("SELECT\n                    t.id,\n                    t.name,\n                    t.status,\n                    t.amount,\n                    t.create_time,\n                    t.customer_id,\n                    c.customer_name,\n                    CASE WHEN t.amount > :").concat(String.valueOf(((vStatusCount == null ? 0 : vStatusCount) + 1)))).concat(String.valueOf(" THEN 'HIGH' ELSE 'NORMAL' END AS amount_level,\n                    EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :"))).concat(String.valueOf(((vStatusCount == null ? 0 : vStatusCount) + 2)))).concat(String.valueOf(")) AS days_elapsed\n                  FROM "))).concat(String.valueOf(pTableName))).concat(String.valueOf(" t\n                  LEFT JOIN customers c ON t.customer_id = c.customer_id\n                  WHERE t.status IN ("))).concat(String.valueOf(vInClause))).concat(String.valueOf(")\n                    AND t.amount >= :"))).concat(String.valueOf(((vStatusCount == null ? 0 : vStatusCount) + 1)))).concat(String.valueOf("\n                    AND t.create_time >= :"))).concat(String.valueOf(((vStatusCount == null ? 0 : vStatusCount) + 2)))).concat(String.valueOf("\n                  ORDER BY t.amount DESC"));
+        vSql = String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf("SELECT\n                    t.id,\n                    t.name,\n                    t.status,\n                    t.amount,\n                    t.create_time,\n                    t.customer_id,\n                    c.customer_name,\n                    CASE WHEN t.amount > :").concat(String.valueOf((((java.util.Objects.isNull(vStatusCount)) ? null : (vStatusCount + 1)))))).concat(String.valueOf(" THEN 'HIGH' ELSE 'NORMAL' END AS amount_level,\n                    EXTRACT(DAY FROM (CURRENT_TIMESTAMP - :"))).concat(String.valueOf((((java.util.Objects.isNull(vStatusCount)) ? null : (vStatusCount + 2)))))).concat(String.valueOf(")) AS days_elapsed\n                  FROM "))).concat(String.valueOf(pTableName))).concat(String.valueOf(" t\n                  LEFT JOIN customers c ON t.customer_id = c.customer_id\n                  WHERE t.status IN ("))).concat(String.valueOf(vInClause))).concat(String.valueOf(")\n                    AND t.amount >= :"))).concat(String.valueOf((((java.util.Objects.isNull(vStatusCount)) ? null : (vStatusCount + 1)))))).concat(String.valueOf("\n                    AND t.create_time >= :"))).concat(String.valueOf((((java.util.Objects.isNull(vStatusCount)) ? null : (vStatusCount + 2)))))).concat(String.valueOf("\n                  ORDER BY t.amount DESC"));
         // case vStatusCount:
         if (vStatusCount.equals(1)) {
             pResultResult = gaussCompleteExamplesMapper.selectProcCursorDynamicUsing(pTableName,  pStatusList,  pMinAmount,  pStartDate,  vSql,  vStatusArray);
@@ -450,14 +450,14 @@ public class GaussCompleteExamplesService {
             vLevel = String.valueOf(/* TOBEFIX: unresolved name func_get_frame_date(no args) - pkg=?, caller={FIXTURES_ROOT}/gauss_complete_examples.sql:proc_consume_cursor */ (Object) null).concat(String.valueOf("-sss"));
             found = false; // FETCH pCursor — cursor not materialized
             if (!found) { break; }
-            vCount = (vCount == null ? 0 : vCount) + 1;
-            vTotal = (vTotal == null ? java.math.BigDecimal.ZERO : vTotal).add((vSalary == null ? java.math.BigDecimal.ZERO : vSalary));
-            if (java.util.Objects.equals(vLevel, "SENIOR")) {
-                vSeniorCount = (vSeniorCount == null ? 0 : vSeniorCount) + 1;
+            vCount = ((java.util.Objects.isNull(vCount)) ? null : ((vCount + 1)));
+            vTotal = ((java.util.Objects.isNull(vTotal) || java.util.Objects.isNull(vSalary)) ? null : (vTotal.add(vSalary)));
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(vLevel)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vLevel, "SENIOR"))))) {
+                vSeniorCount = ((java.util.Objects.isNull(vSeniorCount)) ? null : ((vSeniorCount + 1)));
             }
         }
         // CLOSE p_cursor;
-        pSummary.set(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf("Total: ").concat(String.valueOf(vCount))).concat(String.valueOf(", Senior: "))).concat(String.valueOf(vSeniorCount))).concat(String.valueOf(", Avg Salary: "))).concat(String.valueOf((vTotal == null ? java.math.BigDecimal.ZERO : vTotal).divide((java.math.BigDecimal.valueOf((java.util.Objects.equals(vCount, 0) ? 1 : vCount)).signum() != 0 ? java.math.BigDecimal.valueOf((java.util.Objects.equals(vCount, 0) ? 1 : vCount)) : java.math.BigDecimal.ONE), 10, java.math.RoundingMode.HALF_UP).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP)))));
+        pSummary.set(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf("Total: ").concat(String.valueOf(vCount))).concat(String.valueOf(", Senior: "))).concat(String.valueOf(vSeniorCount))).concat(String.valueOf(", Avg Salary: "))).concat(String.valueOf((java.util.Objects.isNull(((java.util.Objects.isNull(vTotal) || java.util.Objects.isNull(java.util.Objects.equals(vCount, 0) ? null : vCount)) ? null : (vTotal.divide(((java.util.Objects.equals(vCount, 0) ? null : (java.math.BigDecimal.valueOf(vCount))).signum() != 0 ? (java.util.Objects.equals(vCount, 0) ? null : (java.math.BigDecimal.valueOf(vCount))) : java.math.BigDecimal.ONE), 10, java.math.RoundingMode.HALF_UP)))) ? null : ((java.util.Objects.isNull(vTotal) || java.util.Objects.isNull(java.util.Objects.equals(vCount, 0) ? null : vCount)) ? null : (vTotal.divide(((java.util.Objects.equals(vCount, 0) ? null : (java.math.BigDecimal.valueOf(vCount))).signum() != 0 ? (java.util.Objects.equals(vCount, 0) ? null : (java.math.BigDecimal.valueOf(vCount))) : java.math.BigDecimal.ONE), 10, java.math.RoundingMode.HALF_UP))).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP))))));
     }
 
     // Source: pkg_cursor_lifecycle.proc_full_pipeline (PROCEDURE) — {FIXTURES_ROOT}/gauss_complete_examples.sql:785-794

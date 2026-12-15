@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.Issue192SelectIntoNullMapper">
+
+    <!-- Source: issue_192_select_into_null.sql:21-21 — pkg_issue192.fnc_probe.selectAcct -->
+    <select id="selectAcct" parameterType="java.math.BigDecimal" resultType="java.math.BigDecimal">
+        select balance
+        from acct
+        where id = -1
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_192_select_into_null.sql:42-42 — pkg_issue192.prc_flags.selectPrcFlags -->
+    <select id="selectPrcFlags" resultType="int">
+        select 1
+        from sys_dummy
+        where 1 = 0
+                LIMIT 1
+    </select>
+
+</mapper>

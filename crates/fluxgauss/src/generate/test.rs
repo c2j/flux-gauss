@@ -508,6 +508,16 @@ fn function_return_assertable(proc: &crate::types::ProcedureInfo, object_pkg_var
             }
         }
     }
+    // Issue #192 round 2: NULL-propagating returns (`return (cond ? null :
+    // expr)` / `? (Boolean) null :`) legitimately yield null when inputs
+    // are SQL NULL — assertNotNull would be a false oracle, same class as
+    // the TODO-null and null-fallback exclusions above.
+    if proc.java_logic_lines.iter().any(|l| {
+        let t = l.trim();
+        t.starts_with("return ") && (t.contains("? null :") || t.contains("? (Boolean) null :"))
+    }) {
+        return false;
+    }
     // Issue #153 r4-B fix: `build_service_method` appends `return null;`
     // when a non-void body can fall through (last executable line isn't
     // return/throw and the sequence can complete). For return types whose

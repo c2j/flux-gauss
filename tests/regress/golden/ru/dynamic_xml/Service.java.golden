@@ -44,7 +44,7 @@ public class DynamicXmlService {
         if (pRemark != null) {
             vSetClause = String.valueOf(String.valueOf(String.valueOf(vSetClause).concat(String.valueOf("remark = '"))).concat(String.valueOf(pRemark))).concat(String.valueOf("'"));
         }
-        if ((vSetClause != null && !java.util.Objects.equals(vSetClause, ""))) {
+        if ((vSetClause != null && Boolean.TRUE.equals(((java.util.Objects.isNull(vSetClause)) ? (Boolean) null : Boolean.valueOf(!java.util.Objects.equals(vSetClause, "")))))) {
             vSql = String.valueOf(String.valueOf(String.valueOf(String.valueOf(vSql).concat(String.valueOf(" SET "))).concat(String.valueOf(vSetClause))).concat(String.valueOf(" WHERE id = "))).concat(String.valueOf(pId));
             dynamicXmlMapper.updateProcConditionalUpdate(pTableName,  pId,  pStatus,  pAmount,  pRemark);
         }
@@ -54,11 +54,11 @@ public class DynamicXmlService {
     @Transactional
     public void procMixedLogic(String pTableName, String pMode) {
         String vSql = null;
-        if (java.util.Objects.equals(pMode, "ARCHIVE")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pMode)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pMode, "ARCHIVE"))))) {
             vSql = String.valueOf(String.valueOf(String.valueOf("INSERT INTO ").concat(String.valueOf(pTableName))).concat(String.valueOf("_hist SELECT * FROM "))).concat(String.valueOf(pTableName));
             dynamicXmlMapper.insertProcMixedLogic(pTableName,  pMode);
             dynamicXmlMapper.insertAuditLog(pTableName,  pMode,  vSql);
-        } else if (java.util.Objects.equals(pMode, "CLEAN")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pMode)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pMode, "CLEAN"))))) {
             vSql = String.valueOf(String.valueOf("DELETE FROM ").concat(String.valueOf(pTableName))).concat(String.valueOf(" WHERE create_time < SYSDATE - 30"));
             dynamicXmlMapper.deleteProcMixedLogic(pTableName,  pMode);
             dynamicXmlMapper.insertAuditLog_1(pTableName,  pMode,  vSql);

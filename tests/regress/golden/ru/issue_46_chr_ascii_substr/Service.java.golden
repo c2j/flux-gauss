@@ -26,7 +26,7 @@ public class Issue46FunctionsService {
         String vChr = null;
         vChar1 = (int)(((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (5) - 1) + (1)))).charAt(0);
         vChar2 = (int)(((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (6) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (6) - 1) + (1)))).charAt(0);
-        vChr = String.valueOf(String.valueOf((char)((vChar1 == null ? 0 : vChar1) + 48))).concat(String.valueOf((((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1) + (1))))));
+        vChr = String.valueOf(String.valueOf((char)(((java.util.Objects.isNull(vChar1)) ? null : (vChar1 + 48))))).concat(String.valueOf((((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1) + (1))))));
         pResult.set(String.valueOf(vChr));
     }
 
@@ -49,12 +49,12 @@ public class Issue46FunctionsService {
     public void procRangeMapping(String pInput, AtomicReference<String> pResult) {
         Integer vNum = null;
         vNum = (int)(((1)) <= 0 ? null : String.valueOf(pInput).substring(Math.min(String.valueOf(pInput).length(), Math.max(0, (1) - 1)), Math.min(String.valueOf(pInput).length(), Math.max(0, (1) - 1) + (1)))).charAt(0);
-        if ((vNum >= 49 && vNum <= 57)) {
-            pResult.set(String.valueOf(String.valueOf((char)((vNum == null ? 0 : vNum) + 16))));
-        } else if ((vNum >= 65 && vNum <= 74)) {
-            pResult.set(String.valueOf(String.valueOf((char)((vNum == null ? 0 : vNum) - 16))));
-        } else if ((vNum >= 75 && vNum <= 84)) {
-            pResult.set(String.valueOf(String.valueOf((char)((vNum == null ? 0 : vNum) - 30))));
+        if ((Boolean.TRUE.equals(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum >= 49))) && Boolean.TRUE.equals(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum <= 57))))) {
+            pResult.set(String.valueOf(String.valueOf((char)(((java.util.Objects.isNull(vNum)) ? null : (vNum + 16))))));
+        } else if ((Boolean.TRUE.equals(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum >= 65))) && Boolean.TRUE.equals(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum <= 74))))) {
+            pResult.set(String.valueOf(String.valueOf((char)(((java.util.Objects.isNull(vNum)) ? null : (vNum - 16))))));
+        } else if ((Boolean.TRUE.equals(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum >= 75))) && Boolean.TRUE.equals(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum <= 84))))) {
+            pResult.set(String.valueOf(String.valueOf((char)(((java.util.Objects.isNull(vNum)) ? null : (vNum - 30))))));
         } else {
             pResult.set(String.valueOf(String.valueOf((char)(vNum))));
         }

@@ -32,13 +32,13 @@ public class Issue171Service {
         List<Map<String, Object>> rDateList = issue171Mapper.selectPRpt();
         if (rDateList == null) rDateList = new ArrayList<>();
         for (Map<String, Object> rDate : rDateList) {
-            if (Arrays.asList("1", "2").contains(rDate.getOrDefault("depositType", rDate.get("deposit_type")))) {
+            if (Boolean.TRUE.equals(Arrays.asList("1", "2").contains(rDate.getOrDefault("depositType", rDate.get("deposit_type"))))) {
                 if (java.util.Optional.ofNullable((Number) (rDate.getOrDefault("beginDate", rDate.get("begin_date")))).map(Number::longValue).orElse(0L) < java.util.Optional.ofNullable((Number) (rDate.getOrDefault("endDate", rDate.get("end_date")))).map(Number::longValue).orElse(0L)) {
-                    vCnt = (vCnt == null ? 0L : vCnt) + 1;
+                    vCnt = ((java.util.Objects.isNull(vCnt)) ? null : ((vCnt + 1)));
                 }
             }
         }
-        if (vCnt > 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vCnt)) ? (Boolean) null : Boolean.valueOf(vCnt > 0)))) {
             issue171Mapper.insertTDateDst(null,  vCnt);
         }
     }

@@ -32,18 +32,17 @@ public class Issue41TypesService {
     public void procTransfer(long pFromAccount, long pToAccount, java.math.BigDecimal pAmount, java.sql.Date pTransferDate, boolean pIsUrgent, AtomicReference<java.math.BigDecimal> pNewBalance, AtomicReference<String> pStatus) {
         java.math.BigDecimal vFromBalance = null;
         java.math.BigDecimal vToBalance = null;
-        String __SQLERRM__ = "";
         { Object _val = issue41TypesMapper.selectTIssue41Account(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) { vFromBalance = (java.math.BigDecimal) _val; } else { vFromBalance = null; } }
-        if (vFromBalance.compareTo(pAmount) < 0) {
-            throw new BusinessException(__SQLERRM__);
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vFromBalance) || java.util.Objects.isNull(pAmount)) ? (Boolean) null : Boolean.valueOf(vFromBalance.compareTo(pAmount) < 0)))) {
+            throw new BusinessException("insufficient_funds");
         }
         if (pIsUrgent) {
             pStatus.set("URGENT TRANSFER");
         }
-        vFromBalance = (vFromBalance == null ? java.math.BigDecimal.ZERO : vFromBalance).subtract((pAmount == null ? java.math.BigDecimal.ZERO : pAmount));
+        vFromBalance = ((java.util.Objects.isNull(vFromBalance) || java.util.Objects.isNull(pAmount)) ? null : (vFromBalance.subtract(pAmount)));
         issue41TypesMapper.updateTIssue41Account(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent,  vFromBalance);
         { Object _val = issue41TypesMapper.selectTIssue41Account_1(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) { vToBalance = (java.math.BigDecimal) _val; } else { vToBalance = null; } }
-        vToBalance = (vToBalance == null ? java.math.BigDecimal.ZERO : vToBalance).add((pAmount == null ? java.math.BigDecimal.ZERO : pAmount));
+        vToBalance = ((java.util.Objects.isNull(vToBalance) || java.util.Objects.isNull(pAmount)) ? null : (vToBalance.add(pAmount)));
         issue41TypesMapper.updateTIssue41Account_1(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent,  vToBalance);
         pNewBalance.set(vFromBalance);
         pStatus.set("TRANSFER COMPLETE");
@@ -57,13 +56,13 @@ public class Issue41TypesService {
         int __SQLCODE__ = 0;
         try {
             { Object _val = issue41TypesMapper.selectTIssue41Account_2(pAccountId,  pAmount); if (_val != null) { vBalance = (java.math.BigDecimal) _val; } else { vBalance = null; } }
-            if (pAmount.compareTo(java.math.BigDecimal.valueOf(0)) <= 0) {
-                throw new BusinessException(__SQLERRM__);
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(pAmount)) ? (Boolean) null : Boolean.valueOf(pAmount.compareTo(java.math.BigDecimal.valueOf(0)) <= 0)))) {
+                throw new BusinessException("invalid_amount");
             }
-            if (vBalance.compareTo(pAmount) < 0) {
-                throw new BusinessException(__SQLERRM__);
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(vBalance) || java.util.Objects.isNull(pAmount)) ? (Boolean) null : Boolean.valueOf(vBalance.compareTo(pAmount) < 0)))) {
+                throw new BusinessException("insufficient_funds");
             }
-            vBalance = (vBalance == null ? java.math.BigDecimal.ZERO : vBalance).subtract((pAmount == null ? java.math.BigDecimal.ZERO : pAmount));
+            vBalance = ((java.util.Objects.isNull(vBalance) || java.util.Objects.isNull(pAmount)) ? null : (vBalance.subtract(pAmount)));
             issue41TypesMapper.updateTIssue41Account_2(pAccountId,  pAmount,  vBalance);
             pNewBalance.set(vBalance);
             pStatus.set("WITHDRAWAL SUCCESS");
@@ -101,15 +100,15 @@ public class Issue41TypesService {
                 vBalance = null;
                 vActive = null;
             }
-            if (!vActive) {
-                throw new BusinessException(__SQLERRM__);
+            if (Boolean.TRUE.equals((java.util.Objects.isNull(vActive) ? (Boolean) null : !vActive))) {
+                throw new BusinessException("e_account_closed");
             }
             pIsValid.set(true);
             pBalance.set(vBalance);
         } catch (BusinessException __e1) { // NO_DATA_FOUND
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
-            throw new BusinessException(__SQLERRM__, __e1);
+            throw new BusinessException("account_not_found");
         }
     }
 

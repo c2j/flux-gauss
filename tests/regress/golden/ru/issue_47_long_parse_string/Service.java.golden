@@ -47,9 +47,9 @@ public class Issue47TypesService {
     // Source: pkg_issue47_types.proc_process_id (PROCEDURE) — {FIXTURES_ROOT}/issue_47_long_parse_string.sql:88-106
     public void procProcessId(String pType, AtomicReference<String> pProId) {
         String vProId = null;
-        if (java.util.Objects.equals(pType, "NEW")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pType)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pType, "NEW"))))) {
             vProId = "6034";
-        } else if (java.util.Objects.equals(pType, "OLD")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pType)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pType, "OLD"))))) {
             vProId = "5821";
         } else {
             vProId = "9999";
