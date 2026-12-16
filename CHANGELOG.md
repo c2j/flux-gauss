@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.35] - 2026-12-16
+
+### Fixed
+- issue #192 (both engines, PR #193) — PL variables without `DEFAULT` initialize to NULL; zero-row `SELECT ... INTO` / `EXECUTE IMMEDIATE ... INTO` null their targets (row-map extraction via null-preserving `_toX` helpers); explicit `DEFAULT NULL` no longer folds to type-zero; SQL three-value logic preserved: arithmetic/AND/OR/NOT propagate NULL in value contexts (`_and3`/`_or3`/`_not3`), UNKNOWN folds to false only at condition boundaries; `Boolean.TRUE.equals` guards for boolean conditions; `CHR` lowers to `_chr` and `SUBSTR`/`SUBSTRB`/`INSTR` string args coerce via `_toInteger` (no illegal `(char)`/`(int)(long)` unboxing of nullable ternaries); named `RAISE` carries `plName` on `BusinessException`; >=2 named `WHEN` handlers emit a single catch with if/else-if dispatch (fixes duplicate-catch compile errors); zero-row `IS NULL THEN RAISE` repro fixture + generated `assertThrows` oracle tests; `test_parity` fixture added; py-side NULL-semantics alignment tracked in issue #194
+
 ## [0.6.34] - 2026-12-07
 
 ### Fixed
