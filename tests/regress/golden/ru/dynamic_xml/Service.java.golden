@@ -44,7 +44,7 @@ public class DynamicXmlService {
         if (pRemark != null) {
             vSetClause = String.valueOf(String.valueOf(String.valueOf(vSetClause).concat(String.valueOf("remark = '"))).concat(String.valueOf(pRemark))).concat(String.valueOf("'"));
         }
-        if ((vSetClause != null && Boolean.TRUE.equals(((java.util.Objects.isNull(vSetClause)) ? (Boolean) null : Boolean.valueOf(!java.util.Objects.equals(vSetClause, "")))))) {
+        if (Boolean.TRUE.equals(_and3(vSetClause != null, ((java.util.Objects.isNull(vSetClause)) ? (Boolean) null : Boolean.valueOf(!java.util.Objects.equals(vSetClause, "")))))) {
             vSql = String.valueOf(String.valueOf(String.valueOf(String.valueOf(vSql).concat(String.valueOf(" SET "))).concat(String.valueOf(vSetClause))).concat(String.valueOf(" WHERE id = "))).concat(String.valueOf(pId));
             dynamicXmlMapper.updateProcConditionalUpdate(pTableName,  pId,  pStatus,  pAmount,  pRemark);
         }
@@ -65,5 +65,11 @@ public class DynamicXmlService {
         } else {
             // CALL DBE_OUTPUT.PRINT_LINE(String.valueOf("Unknown mode: ").concat(String.valueOf(pMode)))
         }
+    }
+
+    private static Boolean _and3(Boolean a, Boolean b) {
+        if (Boolean.FALSE.equals(a) || Boolean.FALSE.equals(b)) return Boolean.FALSE;
+        if (a == null || b == null) return null;
+        return Boolean.TRUE;
     }
 }

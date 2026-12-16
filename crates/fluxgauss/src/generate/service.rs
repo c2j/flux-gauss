@@ -555,6 +555,45 @@ pub fn write_service_class(
         w.line("    return v == null ? null : String.valueOf(v);");
         w.line("}");
     }
+    // Issue #192 round 3: SQL three-valued-logic helpers for AND/OR/NOT in
+    // value position. `Boolean` params autobox primitive operands; NULL
+    // operands stay NULL (FALSE dominates AND, TRUE dominates OR).
+    if all_body.contains("_and3(") {
+        w.blank();
+        w.line("private static Boolean _and3(Boolean a, Boolean b) {");
+        w.line("    if (Boolean.FALSE.equals(a) || Boolean.FALSE.equals(b)) return Boolean.FALSE;");
+        w.line("    if (a == null || b == null) return null;");
+        w.line("    return Boolean.TRUE;");
+        w.line("}");
+    }
+    if all_body.contains("_or3(") {
+        w.blank();
+        w.line("private static Boolean _or3(Boolean a, Boolean b) {");
+        w.line("    if (Boolean.TRUE.equals(a) || Boolean.TRUE.equals(b)) return Boolean.TRUE;");
+        w.line("    if (a == null || b == null) return null;");
+        w.line("    return Boolean.FALSE;");
+        w.line("}");
+    }
+    if all_body.contains("_not3(") {
+        w.blank();
+        w.line("private static Boolean _not3(Boolean a) {");
+        w.line("    return a == null ? null : !a;");
+        w.line("}");
+    }
+    // Issue #192 round 3: CHR must preserve NULL and accept boxed numeric
+    // operands — `(char)(Integer-ternary)` does not compile (unbox+narrow
+    // is not a legal cast chain).
+    if all_body.contains("_chr(") {
+        w.blank();
+        w.line("private static String _chr(Object v) {");
+        w.line("    if (v == null) return null;");
+        w.line("    int code;");
+        w.line("    if (v instanceof Number) code = ((Number) v).intValue();");
+        w.line("    else if (v instanceof Character) code = (Character) v;");
+        w.line("    else code = Integer.parseInt(String.valueOf(v).trim());");
+        w.line("    return String.valueOf((char) code);");
+        w.line("}");
+    }
     // `substrb` byte semantics: slice the UTF-8 encoding so multi-byte
     // characters can be split (matching the target DB, which returns the
     // raw trailing bytes — Java decodes them as U+FFFD instead).
@@ -1307,8 +1346,11 @@ pub(crate) fn coerce_default_value(
         if trimmed == "\"\"" || trimmed == "''" {
             return "null".to_string();
         }
-        if trimmed == "java.math.bigdecimal.zero" || trimmed == "java.math.bigdecimal.one" {
+        if trimmed == "java.math.bigdecimal.zero" {
             return "java.math.BigDecimal.ZERO".to_string();
+        }
+        if trimmed == "java.math.bigdecimal.one" {
+            return "java.math.BigDecimal.ONE".to_string();
         }
         if trimmed.parse::<i64>().is_ok() {
             return format!("java.math.BigDecimal.valueOf({})", crate::expr::java_int_lit(trimmed));

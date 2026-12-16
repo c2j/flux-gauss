@@ -144,6 +144,145 @@ pub(crate) fn is_unreachable_after_terminal(java_logic_lines: &[String]) -> bool
     false
 }
 
+/// Emit EXCEPTION WHEN handlers as Java catch clauses.
+///
+/// A single named handler keeps the legacy `catch (BusinessException e)`
+/// shape. Two or more named handlers cannot each emit that catch — javac
+/// rejects duplicate catches of the same type — so they share ONE catch
+/// dispatching on the condition name (`BusinessException.plName`, set by
+/// named `RAISE`; falls back to `getMessage()` for legacy
+/// `throw new BusinessException("name")`). Unmatched named exceptions
+/// rethrow; `WHEN OTHERS` handlers merge into a trailing
+/// `catch (Exception)`. A terminal handler body no longer truncates the
+/// remaining handlers.
+pub(crate) fn emit_exception_handlers<F>(
+    proc: &mut ProcedureInfo,
+    handlers: &[ogsql_parser::ast::plpgsql::PlExceptionHandler],
+    mut process_stmt: F,
+) -> Result<(), ConversionError>
+where
+    F: FnMut(&ogsql_parser::ast::plpgsql::PlStatement, &mut ProcedureInfo) -> Result<(), ConversionError>,
+{
+    use ogsql_parser::ast::plpgsql::PlExceptionHandler;
+    let is_others = |h: &PlExceptionHandler| {
+        h.conditions.is_empty() || h.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"))
+    };
+    let named: Vec<&PlExceptionHandler> = handlers.iter().filter(|h| !is_others(h)).collect();
+    let others: Vec<&PlExceptionHandler> = handlers.iter().filter(|h| is_others(h)).collect();
+    let saved_catch_var = proc.current_catch_var.take();
+    let dead_try = enclosing_try_is_dead(proc);
+
+    let emit_scaffold = |proc: &mut ProcedureInfo, line: String| {
+        if dead_try {
+            proc.java_logic_lines.push(format!("// UNREACHABLE: {}", line));
+        } else {
+            proc.java_logic_lines.push(line);
+        }
+    };
+
+    let emit_body = |proc: &mut ProcedureInfo,
+                     evar: &str,
+                     stmts: &[ogsql_parser::ast::plpgsql::PlStatement],
+                     process_stmt: &mut F|
+     -> Result<(), ConversionError> {
+        emit_scaffold(proc, format!("    __SQLERRM__ = {evar}.getMessage();"));
+        emit_scaffold(proc, "    __SQLCODE__ = -1;".into());
+        proc.current_catch_var = Some(evar.to_string());
+        for s in stmts {
+            process_stmt(s, proc)?;
+            // A terminal statement (return/throw/break/continue) makes the
+            // rest of the handler unreachable — javac rejects dead code.
+            if is_unreachable_after_terminal(&proc.java_logic_lines) {
+                break;
+            }
+        }
+        Ok(())
+    };
+
+    if named.len() == 1 {
+        let h = named[0];
+        let evar = next_catch_evar(proc);
+        let cond = h.conditions.join(", ");
+        emit_scaffold(proc, format!("}} catch (BusinessException {evar}) {{ // {}", cond));
+        emit_body(proc, &evar, &h.statements, &mut process_stmt)?;
+    } else if named.len() > 1 {
+        let evar = next_catch_evar(proc);
+        let cond = named.iter().map(|h| h.conditions.join(", ")).collect::<Vec<_>>().join("; ");
+        emit_scaffold(proc, format!("}} catch (BusinessException {evar}) {{ // {}", cond));
+        // Dispatch branches: each WHEN becomes an `else if` guarded by a
+        // name match; unmatched named exceptions rethrow.
+        for (i, h) in named.iter().enumerate() {
+            let kw = if i == 0 { "if" } else { "else if" };
+            let name_checks: Vec<String> = h
+                .conditions
+                .iter()
+                .map(|c| {
+                    let c = c.replace('\\', "\\\\").replace('"', "\\\"");
+                    format!(
+                        "\"{}\".equalsIgnoreCase({}.getPlName()) || \"{}\".equalsIgnoreCase({}.getMessage())",
+                        c, evar, c, evar
+                    )
+                })
+                .collect();
+            emit_scaffold(proc, format!("    {} ({}) {{", kw, name_checks.join(" || ")));
+            emit_body(proc, &evar, &h.statements, &mut process_stmt)?;
+            emit_scaffold(proc, "    }".into());
+        }
+        if others.is_empty() {
+            emit_scaffold(proc, format!("    else {{ throw {evar}; }}"));
+        } else {
+            // PL semantics: a named exception matching no WHEN falls through
+            // to WHEN OTHERS — emit the OTHERS bodies in the else branch
+            // (the trailing catch (Exception) still covers non-Business
+            // throwables).
+            emit_scaffold(proc, "    else {".into());
+            for h in &others {
+                emit_body(proc, &evar, &h.statements, &mut process_stmt)?;
+            }
+            emit_scaffold(proc, "    }".into());
+        }
+    }
+    if !others.is_empty() {
+        let evar = next_catch_evar(proc);
+        emit_scaffold(proc, format!("}} catch (Exception {evar}) {{"));
+        for h in &others {
+            emit_body(proc, &evar, &h.statements, &mut process_stmt)?;
+        }
+    }
+
+    proc.current_catch_var = saved_catch_var;
+    Ok(())
+}
+
+fn next_catch_evar(proc: &mut ProcedureInfo) -> String {
+    let n = proc.catch_counter;
+    proc.catch_counter += 1;
+    format!("__e{}", n + 1)
+}
+
+/// True when the `try {` owning the catch clauses about to be emitted was
+/// itself dead-code-marked (`// UNREACHABLE:`) — e.g. code after an
+/// unconditional RETURN. Catch scaffolding must be commented in lockstep or
+/// javac sees an orphan `catch` with no `try`.
+fn enclosing_try_is_dead(proc: &ProcedureInfo) -> bool {
+    let mut depth: i32 = 0;
+    for line in proc.java_logic_lines.iter().rev() {
+        let raw = line.trim_start();
+        let commented = raw.starts_with("// UNREACHABLE:");
+        let t = raw.strip_prefix("// UNREACHABLE:").unwrap_or(raw).trim_start();
+        if depth == 0 && t.starts_with("try") && t.contains('{') {
+            return commented;
+        }
+        let opens = t.chars().filter(|&c| c == '{').count() as i32;
+        let closes = t.chars().filter(|&c| c == '}').count() as i32;
+        depth += closes - opens;
+        if depth < 0 {
+            break;
+        }
+    }
+    false
+}
+
 fn resolve_var_type<'a>(proc: &'a ProcedureInfo, var_name: &str) -> (&'a str, bool) {
     if let Some(t) = proc.local_vars.get(&var_name.to_lowercase()) {
         return (t.as_str(), false);
@@ -188,6 +327,8 @@ fn row_extraction_expr(row_var: &str, col_name: &str, declared_type: &str) -> (S
         t if t.contains("AtomicReference") && t.contains("Long") => (format!(".set(_toLong({}.get(\"{}\")))", row_var, col_name), true),
         t if t.contains("AtomicReference") && t.contains("BigDecimal") => (format!(".set(_toBigDecimal({}.get(\"{}\")))", row_var, col_name), true),
         t if t.contains("AtomicReference") && t.contains("String") => (format!(".set({}.get(\"{}\") instanceof String ? (String) {}.get(\"{}\") : {}.get(\"{}\") != null ? String.valueOf({}.get(\"{}\")) : null)", row_var, col_name, row_var, col_name, row_var, col_name, row_var, col_name), true),
+        "Boolean" => (format!("({}.get(\"{}\") instanceof Boolean ? (Boolean) {}.get(\"{}\") : null)", row_var, col_name, row_var, col_name), false),
+        "boolean" => (format!("Boolean.TRUE.equals({}.get(\"{}\"))", row_var, col_name), false),
         "Object" => (String::new(), false),
         _ => (format!("{}.get(\"{}\")", row_var, col_name), false),
     }
@@ -3835,7 +3976,11 @@ pub fn process_statement(
                     .find(|o| o.name.eq_ignore_ascii_case("message"))
                     .map(|o| crate::expr::expr_to_java(&o.value, proc))
                     .unwrap_or_else(|| format!("\"{}\"", fallback_name));
-                push_logic_line(proc, format!("throw new BusinessException({msg});"));
+                // Carry the condition name so multi-WHEN EXCEPTION blocks can
+                // dispatch on a single BusinessException catch (javac rejects
+                // duplicate catches of the same type).
+                let name_lit = fallback_name.replace('\\', "\\\\").replace('"', "\\\"");
+                push_logic_line(proc, format!("throw new BusinessException(\"{}\", {});", name_lit, msg));
                 return Ok(());
             }
             let level_str = match &raise_stmt.node.level {
@@ -4033,55 +4178,7 @@ pub fn process_statement(
             }
             if has_exceptions && !ended_with_terminal {
                 if let Some(exc_block) = &block_stmt.node.exception_block {
-                    let mut has_business = false;
-                    let saved_catch_var = proc.current_catch_var.take();
-                    for handler in &exc_block.handlers {
-                        let is_others = handler.conditions.is_empty()
-                            || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
-                        // Merge consecutive BusinessException handlers into the first one
-                        if !is_others && has_business {
-                            // Append body to previous catch (no new header)
-                            for s in &handler.statements {
-                                process_statement(s, proc, ctx)?;
-                                if is_unreachable_after_terminal(&proc.java_logic_lines) {
-                                    break;
-                                }
-                            }
-                            continue;
-                        }
-                        if !is_others {
-                            has_business = true;
-                        }
-                        let evar = format!("__e{}", {
-                            let n = proc.catch_counter;
-                            proc.catch_counter += 1;
-                            n + 1
-                        });
-                        if is_others {
-                            push_logic_line(proc, format!("}} catch (Exception {evar}) {{"));
-                        } else {
-                            let cond = handler.conditions.join(", ");
-                            push_logic_line(proc, format!("}} catch (BusinessException {evar}) {{ // {}", cond));
-                        }
-                        push_logic_line(proc, format!("    __SQLERRM__ = {evar}.getMessage();"));
-                        push_logic_line(proc, "    __SQLCODE__ = -1;".into());
-                        // Issue #157: bare `RAISE;` inside this handler rethrows
-                        // `evar`; restore the outer catch var afterwards.
-                        proc.current_catch_var = Some(evar.clone());
-                        for s in &handler.statements {
-                            process_statement(s, proc, ctx)?;
-                            // A terminal statement (return/throw/break/continue)
-                            // makes the rest of the handler unreachable — javac
-                            // rejects dead code, and PL/pgSQL semantics stop here.
-                            if is_unreachable_after_terminal(&proc.java_logic_lines) {
-                                break;
-                            }
-                        }
-                        if is_unreachable_after_terminal(&proc.java_logic_lines) {
-                            break;
-                        }
-                    }
-                    proc.current_catch_var = saved_catch_var;
+                    emit_exception_handlers(proc, &exc_block.handlers, |s, p| process_statement(s, p, ctx))?;
                 }
                 push_logic_line(proc, "}".into());
             }

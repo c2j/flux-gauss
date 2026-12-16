@@ -34,7 +34,7 @@ public class Issue41TypesService {
         java.math.BigDecimal vToBalance = null;
         { Object _val = issue41TypesMapper.selectTIssue41Account(pFromAccount,  pToAccount,  pAmount,  pTransferDate,  pIsUrgent); if (_val != null) { vFromBalance = (java.math.BigDecimal) _val; } else { vFromBalance = null; } }
         if (Boolean.TRUE.equals(((java.util.Objects.isNull(vFromBalance) || java.util.Objects.isNull(pAmount)) ? (Boolean) null : Boolean.valueOf(vFromBalance.compareTo(pAmount) < 0)))) {
-            throw new BusinessException("insufficient_funds");
+            throw new BusinessException("insufficient_funds", "insufficient_funds");
         }
         if (pIsUrgent) {
             pStatus.set("URGENT TRANSFER");
@@ -57,27 +57,36 @@ public class Issue41TypesService {
         try {
             { Object _val = issue41TypesMapper.selectTIssue41Account_2(pAccountId,  pAmount); if (_val != null) { vBalance = (java.math.BigDecimal) _val; } else { vBalance = null; } }
             if (Boolean.TRUE.equals(((java.util.Objects.isNull(pAmount)) ? (Boolean) null : Boolean.valueOf(pAmount.compareTo(java.math.BigDecimal.valueOf(0)) <= 0)))) {
-                throw new BusinessException("invalid_amount");
+                throw new BusinessException("invalid_amount", "invalid_amount");
             }
             if (Boolean.TRUE.equals(((java.util.Objects.isNull(vBalance) || java.util.Objects.isNull(pAmount)) ? (Boolean) null : Boolean.valueOf(vBalance.compareTo(pAmount) < 0)))) {
-                throw new BusinessException("insufficient_funds");
+                throw new BusinessException("insufficient_funds", "insufficient_funds");
             }
             vBalance = ((java.util.Objects.isNull(vBalance) || java.util.Objects.isNull(pAmount)) ? null : (vBalance.subtract(pAmount)));
             issue41TypesMapper.updateTIssue41Account_2(pAccountId,  pAmount,  vBalance);
             pNewBalance.set(vBalance);
             pStatus.set("WITHDRAWAL SUCCESS");
-        } catch (BusinessException __e1) { // insufficient_funds
-            __SQLERRM__ = __e1.getMessage();
-            __SQLCODE__ = -1;
-            pStatus.set("Insufficient funds");
-            pNewBalance.set(vBalance);
-        } catch (BusinessException __e2) { // invalid_amount
+        } catch (BusinessException __e1) { // insufficient_funds; invalid_amount
+            if ("insufficient_funds".equalsIgnoreCase(__e1.getPlName()) || "insufficient_funds".equalsIgnoreCase(__e1.getMessage())) {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                pStatus.set("Insufficient funds");
+                pNewBalance.set(vBalance);
+            }
+            else if ("invalid_amount".equalsIgnoreCase(__e1.getPlName()) || "invalid_amount".equalsIgnoreCase(__e1.getMessage())) {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                pStatus.set("Invalid amount");
+                pNewBalance.set(vBalance);
+            }
+            else {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                pStatus.set(String.valueOf(String.valueOf("Error: ").concat(String.valueOf(__SQLERRM__))));
+                pNewBalance.set(vBalance);
+            }
+        } catch (Exception __e2) {
             __SQLERRM__ = __e2.getMessage();
-            __SQLCODE__ = -1;
-            pStatus.set("Invalid amount");
-            pNewBalance.set(vBalance);
-        } catch (Exception __e3) {
-            __SQLERRM__ = __e3.getMessage();
             __SQLCODE__ = -1;
             pStatus.set(String.valueOf(String.valueOf("Error: ").concat(String.valueOf(__SQLERRM__))));
             pNewBalance.set(vBalance);
@@ -95,21 +104,34 @@ public class Issue41TypesService {
             Object _row_obj = issue41TypesMapper.selectTIssue41Account_3(pAccountId); Map<String, Object> _row = (_row_obj instanceof java.util.Map) ? (java.util.Map<String, Object>) _row_obj : null;
             if (_row != null) {
                 vBalance = _toBigDecimal(_row.get("v_balance"));
-                vActive = _row.get("v_active");
+                vActive = (_row.get("v_active") instanceof Boolean ? (Boolean) _row.get("v_active") : null);
             } else {
                 vBalance = null;
                 vActive = null;
             }
-            if (Boolean.TRUE.equals((java.util.Objects.isNull(vActive) ? (Boolean) null : !vActive))) {
-                throw new BusinessException("e_account_closed");
+            if (Boolean.TRUE.equals(_not3(vActive))) {
+                throw new BusinessException("e_account_closed", "e_account_closed");
             }
             pIsValid.set(true);
             pBalance.set(vBalance);
-        } catch (BusinessException __e1) { // NO_DATA_FOUND
-            __SQLERRM__ = __e1.getMessage();
-            __SQLCODE__ = -1;
-            throw new BusinessException("account_not_found");
+        } catch (BusinessException __e1) { // NO_DATA_FOUND; e_account_closed
+            if ("NO_DATA_FOUND".equalsIgnoreCase(__e1.getPlName()) || "NO_DATA_FOUND".equalsIgnoreCase(__e1.getMessage())) {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                throw new BusinessException("account_not_found", "account_not_found");
+            }
+            else if ("e_account_closed".equalsIgnoreCase(__e1.getPlName()) || "e_account_closed".equalsIgnoreCase(__e1.getMessage())) {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                pIsValid.set(false);
+                pBalance.set(java.math.BigDecimal.valueOf(0L));
+            }
+            else { throw __e1; }
         }
+    }
+
+    private static Boolean _not3(Boolean a) {
+        return a == null ? null : !a;
     }
 
     private static java.math.BigDecimal _toBigDecimal(Object v) {

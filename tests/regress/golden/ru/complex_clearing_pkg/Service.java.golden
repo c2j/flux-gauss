@@ -117,7 +117,7 @@ public class ComplexClearingPkgService {
         Long vParentId = null;
         String vResult = null;
         if (pDepth > 10) {
-            throw new BusinessException(String.valueOf("Validation depth exceeded for trade ").concat(String.valueOf(pTradeId)));
+            throw new BusinessException("e_trigger_recursion", String.valueOf("Validation depth exceeded for trade ").concat(String.valueOf(pTradeId)));
         }
         { Object _val = complexClearingPkgMapper.selectTradeRecord(pTradeId,  pDepth); if (_val != null) { vParentId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); } else { vParentId = null; } }
         if (vParentId != null) {
@@ -170,11 +170,11 @@ public class ComplexClearingPkgService {
     public void handleAccountChange(String pOp, Map<String, Object> pOldRec, Map<String, Object> pNewRec, boolean pCascade) {
         java.math.BigDecimal vDelta = null;
         Integer vRelatedCount = null;
-        if ((Boolean.TRUE.equals(((java.util.Objects.isNull(gTriggerDepth)) ? (Boolean) null : Boolean.valueOf(gTriggerDepth > 3))) && pCascade)) {
+        if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(gTriggerDepth)) ? (Boolean) null : Boolean.valueOf(gTriggerDepth > 3)), pCascade))) {
             this.logAuditAutonomous(String.valueOf("Account cascade suppressed at depth ").concat(String.valueOf(gTriggerDepth)), "WARN");
             return;
         }
-        if ((Boolean.TRUE.equals(((java.util.Objects.isNull(pOp)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pOp, "UPDATE")))) && pNewRec.getOrDefault("accountId", pNewRec.get("account_id")) != null)) {
+        if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(pOp)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pOp, "UPDATE"))), pNewRec.getOrDefault("accountId", pNewRec.get("account_id")) != null))) {
             { Object _val = complexClearingPkgMapper.selectTradeRecord_2(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) { vDelta = (java.math.BigDecimal) _val; } else { vDelta = null; } }
             if (Boolean.TRUE.equals(((java.util.Objects.isNull(java.util.Objects.isNull(((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance"))))))) ? null : ((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance")))))).abs())) ? (Boolean) null : Boolean.valueOf((java.util.Objects.isNull(((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance"))))))) ? null : ((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance")))))).abs()).compareTo(java.math.BigDecimal.valueOf(1.0)) > 0)))) {
                 complexClearingPkgMapper.updateAccount(pOp,  pOldRec,  pNewRec,  pCascade);
@@ -191,12 +191,12 @@ public class ComplexClearingPkgService {
     public void handleDdlEvent(String pTag, String pObjectName, String pObjectType, String pCommand) {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
-        gDdlStack = String.valueOf(String.valueOf(String.valueOf(String.valueOf(gDdlStack).concat(String.valueOf(String.valueOf((char)(10))))).concat(String.valueOf(pTag))).concat(String.valueOf(":"))).concat(String.valueOf(pObjectName));
-        if ((Boolean.TRUE.equals(pTag.contains("DROP")) && Boolean.TRUE.equals(pObjectName.contains("trade")))) {
-            throw new BusinessException(String.valueOf("DDL intercept: Cannot drop trade-related objects. Command: ").concat(String.valueOf(pCommand)));
+        gDdlStack = String.valueOf(String.valueOf(String.valueOf(String.valueOf(gDdlStack).concat(String.valueOf(_chr(10)))).concat(String.valueOf(pTag))).concat(String.valueOf(":"))).concat(String.valueOf(pObjectName));
+        if (Boolean.TRUE.equals(_and3(pTag.contains("DROP"), pObjectName.contains("trade")))) {
+            throw new BusinessException("e_ddl_intercept", String.valueOf("DDL intercept: Cannot drop trade-related objects. Command: ").concat(String.valueOf(pCommand)));
         }
         this.logAuditAutonomous(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf("DDL executed: ").concat(String.valueOf(pTag))).concat(String.valueOf(" on "))).concat(String.valueOf(pObjectType))).concat(String.valueOf(" "))).concat(String.valueOf(pObjectName)), "INFO");
-        if ((Boolean.TRUE.equals(((java.util.Objects.isNull(pTag)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pTag, "CREATE TABLE")))) && !pObjectName.matches("pg..*"))) {
+        if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(pTag)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pTag, "CREATE TABLE"))), !pObjectName.matches("pg..*")))) {
             try {
                 complexClearingPkgMapper.updateHandleDdlEvent(pTag,  pObjectName,  pObjectType,  pCommand);
                 complexClearingPkgMapper.updateHandleDdlEvent_1(pTag,  pObjectName,  pObjectType,  pCommand);
@@ -232,6 +232,25 @@ public class ComplexClearingPkgService {
 
     private static String _strOrNull(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    private static Boolean _and3(Boolean a, Boolean b) {
+        if (Boolean.FALSE.equals(a) || Boolean.FALSE.equals(b)) return Boolean.FALSE;
+        if (a == null || b == null) return null;
+        return Boolean.TRUE;
+    }
+
+    private static Boolean _not3(Boolean a) {
+        return a == null ? null : !a;
+    }
+
+    private static String _chr(Object v) {
+        if (v == null) return null;
+        int code;
+        if (v instanceof Number) code = ((Number) v).intValue();
+        else if (v instanceof Character) code = (Character) v;
+        else code = Integer.parseInt(String.valueOf(v).trim());
+        return String.valueOf((char) code);
     }
 
     private static Long _toLong(Object v) {

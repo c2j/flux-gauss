@@ -51,14 +51,14 @@ public class GaussCompleteExamplesService {
         }
         vEnd = String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1;
         while (Boolean.TRUE.equals(((java.util.Objects.isNull(vEnd)) ? (Boolean) null : Boolean.valueOf(vEnd > 0)))) {
-            while (vArray.size() < (int)(long)(vIdx)) { vArray.add(null); }
-            vArray.set((int)(long)(vIdx) - 1, (((((java.util.Objects.isNull(vEnd) || java.util.Objects.isNull(vStart)) ? null : (vEnd - vStart)))) <= 0 ? null : String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1)), Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1) + (((java.util.Objects.isNull(vEnd) || java.util.Objects.isNull(vStart)) ? null : (vEnd - vStart)))))).trim());
+            while (vArray.size() < (java.util.Objects.isNull(vIdx) ? 0 : (int)(long)(vIdx))) { vArray.add(null); }
+            vArray.set((java.util.Objects.isNull(vIdx) ? 0 : (int)(long)(vIdx)) - 1, ((java.util.Objects.isNull(vStart) || java.util.Objects.isNull(((java.util.Objects.isNull(vEnd) || java.util.Objects.isNull(vStart)) ? null : (vEnd - vStart)))) ? null : ((((((java.util.Objects.isNull(vEnd) || java.util.Objects.isNull(vStart)) ? null : (vEnd - vStart)))) <= 0 ? null : String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1)), Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1) + (((java.util.Objects.isNull(vEnd) || java.util.Objects.isNull(vStart)) ? null : (vEnd - vStart)))))))).trim());
             vIdx = ((java.util.Objects.isNull(vIdx)) ? null : ((vIdx + 1)));
             vStart = ((java.util.Objects.isNull(vEnd)) ? null : ((vEnd + pDelimiter.length())));
             vEnd = String.valueOf(pString).indexOf(String.valueOf(pDelimiter), Math.max(0, (vStart) - 1)) + 1;
         }
-        while (vArray.size() < (int)(long)(vIdx)) { vArray.add(null); }
-        vArray.set((int)(long)(vIdx) - 1, String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1))).trim());
+        while (vArray.size() < (java.util.Objects.isNull(vIdx) ? 0 : (int)(long)(vIdx))) { vArray.add(null); }
+        vArray.set((java.util.Objects.isNull(vIdx) ? 0 : (int)(long)(vIdx)) - 1, (java.util.Objects.isNull(vStart) ? null : (String.valueOf(pString).substring(Math.min(String.valueOf(pString).length(), Math.max(0, (vStart) - 1))))).trim());
         return vArray;
     }
 

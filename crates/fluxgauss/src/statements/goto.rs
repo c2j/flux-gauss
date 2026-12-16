@@ -432,29 +432,9 @@ fn process_cleanup_stmt(
                 process_cleanup_stmt(s, cleanup_label, proc, stmt_ctx)?;
             }
             if let Some(exc_block) = &block.node.exception_block {
-                for handler in &exc_block.handlers {
-                    let is_others = handler.conditions.is_empty()
-                        || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
-                    let evar = format!("__e{}", {
-                        let n = proc.catch_counter;
-                        proc.catch_counter += 1;
-                        n + 1
-                    });
-                    if is_others {
-                        proc.java_logic_lines.push(format!("}} catch (Exception {evar}) {{"));
-                    } else {
-                        let cond = handler.conditions.join(", ");
-                        proc.java_logic_lines.push(format!("}} catch (BusinessException {evar}) {{ // {}", cond));
-                    }
-                    proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
-                    proc.java_logic_lines.push("    __SQLCODE__ = -1;".to_string());
-                    for s in &handler.statements {
-                        process_cleanup_stmt(s, cleanup_label, proc, stmt_ctx)?;
-                    }
-                    if crate::statement::is_unreachable_after_terminal(&proc.java_logic_lines) {
-                        break;
-                    }
-                }
+                crate::statement::emit_exception_handlers(proc, &exc_block.handlers, |s, p| {
+                    process_cleanup_stmt(s, cleanup_label, p, stmt_ctx)
+                })?;
             }
             if has_exceptions {
                 proc.java_logic_lines.push("}".to_string());
@@ -780,24 +760,9 @@ fn process_with_goto_replace(
                 }
                 process_with_goto_replace(&block.node.body, goto_labels, proc, stmt_ctx)?;
                 if let Some(exc_block) = &block.node.exception_block {
-                    for handler in &exc_block.handlers {
-                        let is_others = handler.conditions.is_empty()
-                            || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
-                        let evar = format!("__e{}", {
-                            let n = proc.catch_counter;
-                            proc.catch_counter += 1;
-                            n + 1
-                        });
-                        if is_others {
-                            proc.java_logic_lines.push(format!("}} catch (Exception {evar}) {{"));
-                        } else {
-                            let cond = handler.conditions.join(", ");
-                            proc.java_logic_lines.push(format!("}} catch (BusinessException {evar}) {{ // {}", cond));
-                        }
-                        proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
-                        proc.java_logic_lines.push("    __SQLCODE__ = -1;".to_string());
-                        process_with_goto_replace(&handler.statements, goto_labels, proc, stmt_ctx)?;
-                    }
+                    crate::statement::emit_exception_handlers(proc, &exc_block.handlers, |s, p| {
+                        process_with_goto_replace(std::slice::from_ref(s), goto_labels, p, stmt_ctx)
+                    })?;
                 }
                 if has_exceptions {
                     proc.java_logic_lines.push("}".to_string());
@@ -1093,27 +1058,9 @@ fn gnb_stmt(
             }
             gnb_body(&block.node.body, gnb, proc, stmt_ctx)?;
             if let Some(exc_block) = &block.node.exception_block {
-                for handler in &exc_block.handlers {
-                    let is_others = handler.conditions.is_empty()
-                        || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
-                    let evar = format!("__e{}", {
-                        let n = proc.catch_counter;
-                        proc.catch_counter += 1;
-                        n + 1
-                    });
-                    if is_others {
-                        proc.java_logic_lines.push(format!("}} catch (Exception {evar}) {{"));
-                    } else {
-                        let cond = handler.conditions.join(", ");
-                        proc.java_logic_lines.push(format!("}} catch (BusinessException {evar}) {{ // {}", cond));
-                    }
-                    proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
-                    proc.java_logic_lines.push("    __SQLCODE__ = -1;".to_string());
-                    gnb_body(&handler.statements, gnb, proc, stmt_ctx)?;
-                    if crate::statement::is_unreachable_after_terminal(&proc.java_logic_lines) {
-                        break;
-                    }
-                }
+                crate::statement::emit_exception_handlers(proc, &exc_block.handlers, |s, p| {
+                    gnb_body(std::slice::from_ref(s), gnb, p, stmt_ctx)
+                })?;
             }
             if has_exceptions {
                 proc.java_logic_lines.push("}".to_string());

@@ -6,6 +6,7 @@
 CREATE OR REPLACE PACKAGE pkg_issue192 IS
     FUNCTION fnc_probe(p_amt NUMBER) RETURN NUMBER;
     PROCEDURE prc_flags;
+    PROCEDURE prc_guard(p_id NUMBER);
 END pkg_issue192;
 /
 
@@ -42,6 +43,18 @@ CREATE OR REPLACE PACKAGE BODY pkg_issue192 IS
         EXECUTE IMMEDIATE 'SELECT 1 FROM sys_dummy WHERE 1 = 0' INTO v_n;
         IF v_n IS NULL THEN
             NULL;
+        END IF;
+    END;
+
+    -- Original issue #192 repro: zero-row SELECT INTO must NULL the target
+    -- so `IS NULL THEN RAISE` fires (previously the var kept BigDecimal.ZERO
+    -- / stale value and the guard never triggered).
+    PROCEDURE prc_guard(p_id NUMBER) IS
+        v_old VARCHAR2(100);
+    BEGIN
+        SELECT emp_name INTO v_old FROM emp WHERE id = p_id;
+        IF v_old IS NULL THEN
+            RAISE EXCEPTION 'employee name missing for id ' || p_id;
         END IF;
     END;
 END pkg_issue192;

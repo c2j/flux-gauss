@@ -370,38 +370,9 @@ pub fn analyze_procedure(
         // Only ONE final "}" after all handlers — do NOT close per-handler
         // (that orphans subsequent catch clauses; Issue #61 / MergeSales).
         if let Some(exc_block) = &body_inner.exception_block {
-            let saved_catch_var = proc.current_catch_var.take();
-            for handler in &exc_block.handlers {
-                let is_others = handler.conditions.is_empty()
-                    || handler.conditions.iter().any(|c| c.eq_ignore_ascii_case("others"));
-                let evar = format!("__e{}", {
-                    let n = proc.catch_counter;
-                    proc.catch_counter += 1;
-                    n + 1
-                });
-                if is_others {
-                    proc.java_logic_lines.push(format!("}} catch (Exception {evar}) {{"));
-                } else {
-                    let cond = handler.conditions.join(", ");
-                    proc.java_logic_lines.push(format!("}} catch (BusinessException {evar}) {{ // {}", cond));
-                }
-                proc.java_logic_lines.push(format!("    __SQLERRM__ = {evar}.getMessage();"));
-                proc.java_logic_lines.push("    __SQLCODE__ = -1;".into());
-                // Issue #157: bare `RAISE;` rethrows this handler's exception.
-                proc.current_catch_var = Some(evar.clone());
-                for s in &handler.statements {
-                    if crate::statement::process_statement(s, proc, &mut stmt_ctx).is_err() {
-                        break;
-                    }
-                    if crate::statement::is_unreachable_after_terminal(&proc.java_logic_lines) {
-                        break;
-                    }
-                }
-                if crate::statement::is_unreachable_after_terminal(&proc.java_logic_lines) {
-                    break;
-                }
-            }
-            proc.current_catch_var = saved_catch_var;
+            crate::statement::emit_exception_handlers(proc, &exc_block.handlers, |s, p| {
+                crate::statement::process_statement(s, p, &mut stmt_ctx)
+            })?;
             if has_exceptions {
                 proc.java_logic_lines.push("}".into());
             }

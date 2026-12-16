@@ -31,6 +31,7 @@ class Issue192ServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue192Mapper.selectAcct(any())).thenReturn(999L);
         when(issue192Mapper.selectSysDummy()).thenReturn(999);
+        when(issue192Mapper.selectEmp(any())).thenReturn("1");
         var result = service.fncProbe(pAmt);
         assertNotNull(result, "function/cursor return must be produced");
     }
@@ -41,6 +42,32 @@ class Issue192ServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue192Mapper.selectAcct(any())).thenReturn(999L);
         when(issue192Mapper.selectSysDummy()).thenReturn(999);
+        when(issue192Mapper.selectEmp(any())).thenReturn("1");
         service.prcFlags();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGuard_success() {
+        Long pId = 1L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192Mapper.selectAcct(any())).thenReturn(999L);
+        when(issue192Mapper.selectSysDummy()).thenReturn(999);
+        when(issue192Mapper.selectEmp(any())).thenReturn("1");
+        service.prcGuard(pId);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGuard_zeroRowIntoThrows() {
+        Long pId = 1L;
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192Mapper.selectAcct(any())).thenReturn(999L);
+        when(issue192Mapper.selectSysDummy()).thenReturn(999);
+        when(issue192Mapper.selectEmp(any())).thenReturn("1");
+        when(issue192Mapper.selectEmp(any())).thenReturn(null);
+        // Issue #192: zero-row SELECT INTO must NULL the target so
+        // the IS NULL guard fires and RAISE throws BusinessException.
+        org.junit.jupiter.api.Assertions.assertThrows(BusinessException.class, () -> service.prcGuard(pId));
     }
 }

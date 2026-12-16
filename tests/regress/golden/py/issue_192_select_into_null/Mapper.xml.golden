@@ -3,7 +3,7 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.demo.mapper.Issue192SelectIntoNullMapper">
 
-    <!-- Source: issue_192_select_into_null.sql:21-21 — pkg_issue192.fnc_probe.selectAcct -->
+    <!-- Source: issue_192_select_into_null.sql:22-22 — pkg_issue192.fnc_probe.selectAcct -->
     <select id="selectAcct" parameterType="java.math.BigDecimal" resultType="java.math.BigDecimal">
         select balance
         from acct
@@ -11,11 +11,19 @@
                 LIMIT 1
     </select>
 
-    <!-- Source: issue_192_select_into_null.sql:42-42 — pkg_issue192.prc_flags.selectPrcFlags -->
+    <!-- Source: issue_192_select_into_null.sql:43-43 — pkg_issue192.prc_flags.selectPrcFlags -->
     <select id="selectPrcFlags" resultType="int">
         select 1
         from sys_dummy
         where 1 = 0
+                LIMIT 1
+    </select>
+
+    <!-- Source: issue_192_select_into_null.sql:55-55 — pkg_issue192.prc_guard.selectEmp -->
+    <select id="selectEmp" parameterType="java.math.BigDecimal" resultType="string">
+        select emp_name
+        from emp
+        where id = #{pId, jdbcType=NUMERIC, javaType=java.math.BigDecimal}
                 LIMIT 1
     </select>
 

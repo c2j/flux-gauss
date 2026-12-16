@@ -7,8 +7,10 @@ import org.apache.ibatis.annotations.*;
 @Mapper
 public interface Issue192SelectIntoNullMapper {
 
-        // issue_192_select_into_null.sql:13 — pkg_issue192.fnc_probe
+        // issue_192_select_into_null.sql:14 — pkg_issue192.fnc_probe
 java.math.BigDecimal selectAcct(@Param("pAmt") java.math.BigDecimal pAmt);
-// issue_192_select_into_null.sql:39 — pkg_issue192.prc_flags
+// issue_192_select_into_null.sql:40 — pkg_issue192.prc_flags
 Integer selectPrcFlags();
+// issue_192_select_into_null.sql:52 — pkg_issue192.prc_guard
+String selectEmp(@Param("pId") java.math.BigDecimal pId);
 }

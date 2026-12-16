@@ -31,6 +31,7 @@ class Issue192SelectIntoNullServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.TEN);
         when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(999);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("1");
         var result = service.fncProbe(pAmt);
         assertNotNull(result);
     }
@@ -41,6 +42,32 @@ class Issue192SelectIntoNullServiceTest {
         var _rowTmpl = new java.util.HashMap<String,Object>();
         when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.TEN);
         when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(999);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("1");
         service.prcFlags();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGuard_throwsBusinessException() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(false, "auto-generated error test requires domain-specific test data");
+        java.math.BigDecimal pId = new java.math.BigDecimal("99.99");
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.ZERO);
+        when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(0);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("");
+        assertThrows(BusinessException.class, () -> {
+            service.prcGuard(pId);
+        });
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGuard_success() {
+        java.math.BigDecimal pId = new java.math.BigDecimal("99.99");
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.TEN);
+        when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(999);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("1");
+        service.prcGuard(pId);
     }
 }

@@ -172,15 +172,6 @@ pub fn write_service_test(
             0,
             &mut std::collections::HashSet::new(),
         );
-        if std::env::var("FG_DEBUG_STUB").is_ok() {
-            eprintln!(
-                "STUBCHECK {}::{} reaches={} own_lines={}",
-                pkg.package_name,
-                proc.proc_name,
-                reaches_stub,
-                proc.java_logic_lines.iter().filter(|l| l.contains("fluxgaussUnresolvedFn(")).count()
-            );
-        }
         let test_method = build_success_test(
             proc,
             &mapper_var,
@@ -201,6 +192,14 @@ pub fn write_service_test(
                 for line in error_branch.split('\n') {
                     w.raw_line(line);
                 }
+            }
+        }
+        if let Some(zero_row) =
+            build_zero_row_throw_test(proc, &mapper_var, pkg, &suffix, &cross_service_lines, reaches_stub)
+        {
+            w.blank();
+            for line in zero_row.split('\n') {
+                w.raw_line(line);
             }
         }
     }
@@ -270,7 +269,7 @@ fn build_success_test(
         // non-null unless the body is a stub/empty/error/unhandled/TODO-null
         // (Python `_build_success_test` parity).
         let assert_result = (has_refcursor_out && !proc.open_cursors.is_empty())
-            || (proc.is_function && function_return_assertable(proc, object_pkg_var_names));
+            || (proc.is_function && function_return_assertable(proc, pkg, object_pkg_var_names));
         if assert_result {
             lines.push("        assertNotNull(result, \"function/cursor return must be produced\");".to_string());
         }
@@ -368,6 +367,105 @@ fn build_success_test(
 
     lines.push("    }".to_string());
     lines.join("\n")
+}
+
+/// Issue #192 r3: true when the proc has scalar SELECTs AND a `throw` is
+/// guarded (within a few lines) by an `IS NULL`-style `== null`/`isNull(`
+/// check — the issue's original `SELECT INTO` zero-row → `IS NULL THEN
+/// RAISE` repro shape. `!= null` guards are excluded: they fire on the
+/// non-null mock path, not on zero rows.
+fn zero_row_guarded_throw(proc: &crate::types::ProcedureInfo) -> bool {
+    if !proc.dml_statements.iter().any(|d| d.sql_type == DmlType::Select && !d.is_forall_batch) {
+        return false;
+    }
+    // A raised BusinessException caught by the proc's own EXCEPTION block
+    // never escapes — assertThrows would be a false oracle.
+    if proc.java_logic_lines.iter().any(|l| l.contains("catch (BusinessException") || l.contains("catch (Exception")) {
+        return false;
+    }
+    proc.java_logic_lines.iter().enumerate().any(|(i, l)| {
+        let t = l.trim();
+        if !(t.starts_with("if (") || t.starts_with("} else if (")) {
+            return false;
+        }
+        // The guard must be a PURE null check (`v == null` / `isNull(v)`):
+        // `isNull` nested inside a comparison ternary (`v < qty` → NULL →
+        // condition UNKNOWN → IF doesn't fire) is not an IS NULL THEN RAISE.
+        let pure_null_check = (t.contains("== null") || t.contains(".isNull("))
+            && !t.contains('?')
+            && !t.contains('<')
+            && !t.contains('>')
+            && !t.contains("&&")
+            && !t.contains("||")
+            && !t.contains("compareTo");
+        pure_null_check
+            && proc.java_logic_lines[i + 1..].iter().take(12).any(|w| w.contains("throw new BusinessException"))
+    })
+}
+
+/// Companion to `build_success_test`: the success test's non-null mocks
+/// can never reach an `IS NULL`-guarded throw, so emit a dedicated test
+/// that re-stubs every scalar SELECT to `thenReturn(null)` (Mockito's
+/// last stubbing wins over the defaults) and asserts BusinessException.
+fn build_zero_row_throw_test(
+    proc: &crate::types::ProcedureInfo,
+    mapper_name: &str,
+    pkg: &PackageInfo,
+    overload_suffix: &str,
+    cross_service_lines: &[String],
+    reaches_stub: bool,
+) -> Option<String> {
+    if reaches_stub || proc_has_unterminated_loop(proc, pkg) || !zero_row_guarded_throw(proc) {
+        return None;
+    }
+    let method_name = java_method_name(&proc.proc_name);
+    let mut lines = Vec::new();
+    lines.push("    @Test".to_string());
+    lines.push(
+        "    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)".to_string(),
+    );
+    lines.push(format!("    void test_{}_zeroRowIntoThrows{}() {{", method_name, overload_suffix));
+    let (param_values, param_args) = test_param_setup(proc, pkg, None);
+    for pv in &param_values {
+        lines.push(format!("        {}", pv));
+    }
+    for ml in mock_all_mapper_methods(mapper_name, pkg) {
+        lines.push(ml);
+    }
+    for sl in cross_service_lines {
+        lines.push(sl.clone());
+    }
+    // Force zero rows on every scalar SELECT feeding the IS NULL guard —
+    // stubbings registered after `mock_all_mapper_methods` win.
+    let sig_dmls: Vec<(String, Vec<String>)> = pkg
+        .procedures
+        .iter()
+        .flat_map(|pp| {
+            pp.dml_statements.iter().map(move |dd| {
+                (dd.method_id.clone(), crate::generate::mapper::mapper_param_types(pp, dd, &pkg.package_vars))
+            })
+        })
+        .collect();
+    let overloaded = overloaded_mapper_ids(&sig_dmls);
+    for d in proc.dml_statements.iter().filter(|d| d.sql_type == DmlType::Select && !d.is_forall_batch) {
+        let pts = crate::generate::mapper::mapper_param_types(proc, d, &pkg.package_vars);
+        let any_args = mapper_method_any(&d.method_id, &pts, &overloaded);
+        let call = if any_args.is_empty() {
+            format!("{}.{}()", mapper_name, d.method_id)
+        } else {
+            format!("{}.{}({})", mapper_name, d.method_id, any_args)
+        };
+        lines.push(format!("        when({}).thenReturn(null);", call));
+    }
+    lines.push("        // Issue #192: zero-row SELECT INTO must NULL the target so".to_string());
+    lines.push("        // the IS NULL guard fires and RAISE throws BusinessException.".to_string());
+    lines.push(format!(
+        "        org.junit.jupiter.api.Assertions.assertThrows(BusinessException.class, () -> service.{}({}));",
+        method_name,
+        param_args.join(", ")
+    ));
+    lines.push("    }".to_string());
+    Some(lines.join("\n"))
 }
 
 /// Shared IN/OUT param fixture builder for unit tests (success + errorBranch
@@ -475,7 +573,11 @@ fn test_param_setup(
 /// converter stubs, empty bodies, `// ERROR:`/unhandled statements,
 /// `return null;`, and TODO-null-return variables all make null an honest
 /// result, so the assert would be a false failure.
-fn function_return_assertable(proc: &crate::types::ProcedureInfo, object_pkg_var_names: &[String]) -> bool {
+fn function_return_assertable(
+    proc: &crate::types::ProcedureInfo,
+    pkg: &PackageInfo,
+    object_pkg_var_names: &[String],
+) -> bool {
     if proc.java_logic_lines.is_empty() {
         return false;
     }
@@ -508,15 +610,63 @@ fn function_return_assertable(proc: &crate::types::ProcedureInfo, object_pkg_var
             }
         }
     }
-    // Issue #192 round 2: NULL-propagating returns (`return (cond ? null :
-    // expr)` / `? (Boolean) null :`) legitimately yield null when inputs
-    // are SQL NULL — assertNotNull would be a false oracle, same class as
-    // the TODO-null and null-fallback exclusions above.
-    if proc.java_logic_lines.iter().any(|l| {
-        let t = l.trim();
-        t.starts_with("return ") && (t.contains("? null :") || t.contains("? (Boolean) null :"))
-    }) {
-        return false;
+    // Issue #192 round 3 (narrowed from round 2): a `? null :` return only
+    // justifies dropping assertNotNull when its guard references a source
+    // that is PROVABLY null under the generated test seeds — a `DEFAULT
+    // NULL` IN param or package var (test_param_setup seeds them `null`).
+    // Guards on regular params / SELECT-INTO vars are non-null under the
+    // mocks, so the null branch is unreachable there and assertNotNull
+    // remains a real oracle.
+    let null_seeded: std::collections::HashSet<String> = proc
+        .parameters
+        .iter()
+        .filter(|p| !p.is_out() && p.default_value.as_ref().is_some_and(|d| d.trim().eq_ignore_ascii_case("null")))
+        .map(|p| snake_to_camel(&p.name))
+        .chain(
+            pkg.package_vars
+                .iter()
+                // Uninitialised package vars are NULL under PL semantics
+                // (declared `x NUMBER;` → Java `= null`), same as an
+                // explicit `DEFAULT NULL`.
+                .filter(|(_, v)| v.default_value.as_ref().is_none_or(|d| d.trim().eq_ignore_ascii_case("null")))
+                .map(|(n, _)| snake_to_camel(n)),
+        )
+        .collect();
+    if !null_seeded.is_empty() {
+        // Null propagates through assignments: a var whose RHS is a
+        // null-yielding ternary (`v = (cond ? null : x)`) can itself be null
+        // at the return guard even though it isn't a declared seed — e.g.
+        // func_calc_bonus's v_bonus derives NULL from an uninitialised
+        // package var. Treat such vars as nullable too.
+        static ASSIGN_NULL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"^\s*([A-Za-z_]\w*)\s*=[^;]*\?\s*(?:\([^()]*\)\s*)?null\s*:"#).unwrap()
+        });
+        let mut nullable: std::collections::HashSet<String> = null_seeded.iter().cloned().collect();
+        for line in proc.java_logic_lines.iter() {
+            if let Some(c) = ASSIGN_NULL_RE.captures(line.trim_start()) {
+                nullable.insert(c[1].to_string());
+            }
+        }
+        static WORD_RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"\b[A-Za-z_]\w*\b").unwrap());
+        for line in &proc.java_logic_lines {
+            let t = line.trim();
+            if !t.starts_with("return ") {
+                continue;
+            }
+            let null_pos = t
+                .find("? null :")
+                .or_else(|| t.find("? (Boolean) null :"))
+                .or_else(|| t.find("? (java.lang.Boolean) null :"));
+            let Some(pos) = null_pos else { continue };
+            // Only the ternary CONDITION (text before `?`) decides whether
+            // the null branch is reachable — identifiers in the value
+            // branch don't matter.
+            let guard = &t[..pos];
+            if WORD_RE.find_iter(guard).any(|m| nullable.contains(m.as_str())) {
+                return false;
+            }
+        }
     }
     // Issue #153 r4-B fix: `build_service_method` appends `return null;`
     // when a non-void body can fall through (last executable line isn't
@@ -3123,18 +3273,50 @@ mod tests {
 
     #[test]
     fn r4_function_return_assertable_guards() {
+        let pkg = make_pkg("pkg", vec![]);
         let mut proc = make_proc("fn_ok");
         proc.is_function = true;
         proc.java_logic_lines = vec!["        return result;".to_string()];
-        assert!(function_return_assertable(&proc, &[]));
+        assert!(function_return_assertable(&proc, &pkg, &[]));
 
         proc.java_logic_lines = vec!["        return null;".to_string()];
-        assert!(!function_return_assertable(&proc, &[]));
+        assert!(!function_return_assertable(&proc, &pkg, &[]));
 
         proc.java_logic_lines.clear();
-        assert!(!function_return_assertable(&proc, &[]));
+        assert!(!function_return_assertable(&proc, &pkg, &[]));
 
         proc.java_logic_lines = vec!["        // ERROR: unsupported".to_string(), "        return x;".to_string()];
-        assert!(!function_return_assertable(&proc, &[]));
+        assert!(!function_return_assertable(&proc, &pkg, &[]));
+    }
+
+    #[test]
+    fn issue192_null_ternary_return_assertable_narrowed() {
+        // A `? null :` return whose guard only touches mock-non-null vars
+        // keeps the assertNotNull oracle (round-3 narrowing).
+        let pkg = make_pkg("pkg", vec![]);
+        let mut proc = make_proc("fn_guarded");
+        proc.is_function = true;
+        proc.java_logic_lines = vec![
+            "        if (vBal == null) {".to_string(),
+            "            return (java.util.Objects.isNull(vBal) ? null : vBal.add(x));".to_string(),
+            "        }".to_string(),
+            "        return java.math.BigDecimal.TEN;".to_string(),
+        ];
+        assert!(function_return_assertable(&proc, &pkg, &[]));
+
+        // Guard on a DEFAULT NULL IN param → seeded `null` in the test →
+        // the null branch is reachable → assert must be relaxed.
+        let mut proc2 = make_proc("fn_null_param");
+        proc2.is_function = true;
+        proc2.parameters.push(crate::types::Parameter {
+            name: "p_opt".to_string(),
+            java_type: "java.math.BigDecimal".to_string(),
+            sql_type: "NUMBER".to_string(),
+            mode: Some(crate::types::ParamMode::In),
+            default_value: Some("NULL".to_string()),
+        });
+        proc2.java_logic_lines =
+            vec!["        return ((pOpt == null) ? null : pOpt.add(java.math.BigDecimal.ONE));".to_string()];
+        assert!(!function_return_assertable(&proc2, &pkg, &[]));
     }
 }

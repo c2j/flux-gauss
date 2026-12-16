@@ -35,16 +35,16 @@ public class CollTypesService {
         Long vI = 1L;
         java.util.List<Long> vNums = new java.util.ArrayList<>();
         java.util.List<Map<String, Object>> vRectab = new java.util.ArrayList<>();
-        vCnt = ((vI) >= 1 && (vI) <= (vNums).size() ? (((Number)(vNums.get((int)(long)(vI) - 1))).longValue()) : null);
+        vCnt = ((java.util.Objects.isNull(vI)) || (vI) < 1 || (vI) > (vNums).size() ? null : (((Number)(vNums.get((java.util.Objects.isNull(vI) ? 0 : (int)(long)(vI)) - 1))).longValue()));
         vCnt = Long.valueOf(((java.util.List<?>) vNums).size());
         if (((1) >= 1 && (1) <= (vNums).size())) {
             vNums.remove((int)(long)(1) - 1);
         }
         for (int _ext = 0; _ext < (int)(long)(2); _ext++) { vNums.add(null); }
         for (int _trim = 0; _trim < (int)(long)(1) && !vNums.isEmpty(); _trim++) { vNums.remove(vNums.size() - 1); }
-        while (vNums.size() < (int)(long)(vI)) { vNums.add(null); }
-        vNums.set((int)(long)(vI) - 1, vCnt);
-        vCnt = (((vI) + 1) <= (vNums).size() ? (java.lang.Long.valueOf((vI) + 1)) : null);
+        while (vNums.size() < (java.util.Objects.isNull(vI) ? 0 : (int)(long)(vI))) { vNums.add(null); }
+        vNums.set((java.util.Objects.isNull(vI) ? 0 : (int)(long)(vI)) - 1, vCnt);
+        vCnt = ((java.util.Objects.isNull(vI)) ? null : ((((vI) + 1) <= (vNums).size() ? (java.lang.Long.valueOf((vI) + 1)) : null)));
         vAmt = ((java.util.Objects.isNull(vAmt)) ? null : (((vAmt).negate())));
         vRectab = collTypesMapper.selectEmp(pMode);
         vD = java.sql.Date.valueOf(new java.sql.Date((new java.sql.Timestamp(System.currentTimeMillis())).getTime()).toLocalDate().plusMonths(Long.parseLong(String.valueOf(1))));
@@ -58,11 +58,11 @@ public class CollTypesService {
         Long vI = 1L;
         java.util.List<Long> vNums = new java.util.ArrayList<>();
         java.util.List<Map<String, Object>> vRectab = new java.util.ArrayList<>();
-        final int _collIdx1 = (int)(long)(((java.util.Objects.isNull(vI)) ? null : (vI + 1)));
+        final int _collIdx1 = (java.util.Objects.isNull(((java.util.Objects.isNull(vI)) ? null : (vI + 1))) ? 0 : (int)(long)(((java.util.Objects.isNull(vI)) ? null : (vI + 1))));
         while (vNums.size() < _collIdx1) { vNums.add(null); }
         vNums.set(_collIdx1 - 1, vCnt);
-        ((java.util.Map<String, Object>) vRectab.get((int)(long)(vI) - 1)).put("itemId", vCnt);
-        ((java.util.Map<String, Object>) vRectab.get((int)(long)(vI) - 1)).put("itemName", "demo");
-        vCnt = ((((java.util.Objects.isNull(vI)) ? null : (vI + 1))) >= 1 && (((java.util.Objects.isNull(vI)) ? null : (vI + 1))) <= (vNums).size() ? (((Number)(vNums.get((int)(long)(((java.util.Objects.isNull(vI)) ? null : (vI + 1))) - 1))).longValue()) : null);
+        ((java.util.Map<String, Object>) vRectab.get((java.util.Objects.isNull(vI) ? 0 : (int)(long)(vI)) - 1)).put("itemId", vCnt);
+        ((java.util.Map<String, Object>) vRectab.get((java.util.Objects.isNull(vI) ? 0 : (int)(long)(vI)) - 1)).put("itemName", "demo");
+        vCnt = ((java.util.Objects.isNull((java.util.Objects.isNull(vI)) ? null : (vI + 1))) || (((java.util.Objects.isNull(vI)) ? null : (vI + 1))) < 1 || (((java.util.Objects.isNull(vI)) ? null : (vI + 1))) > (vNums).size() ? null : (((Number)(vNums.get((java.util.Objects.isNull(((java.util.Objects.isNull(vI)) ? null : (vI + 1))) ? 0 : (int)(long)(((java.util.Objects.isNull(vI)) ? null : (vI + 1)))) - 1))).longValue()));
     }
 }

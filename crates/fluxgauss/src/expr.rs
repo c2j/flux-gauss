@@ -47,11 +47,16 @@ fn expr_never_null_java(expr: &str, proc: &ProcedureInfo) -> bool {
     if t == "true" || t == "false" || t.starts_with('"') || t.starts_with('\'') {
         return true;
     }
-    if !t.is_empty()
-        && t.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
-        && t.chars().any(|c| c.is_ascii_digit())
     {
-        return true;
+        // Numeric literals, optionally `L`/`l`-suffixed (`2L`, `-3.5`) —
+        // primitives, never null.
+        let digits = t.strip_suffix(&['L', 'l'][..]).unwrap_or(t);
+        if !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
+            && digits.chars().any(|c| c.is_ascii_digit())
+        {
+            return true;
+        }
     }
     for m in [
         ".doubleValue()",
@@ -282,12 +287,12 @@ fn unresolved_stub_numeric(expr: &str) -> String {
     }
 }
 
-/// SQL NULL is not a Java boolean primitive — `x && NULL` / `x || NULL`
-/// cannot compile. In boolean context SQL NULL is falsy, so the operand
-/// degrades to `false` (delivery postprocess patched `&& (null)` -> `&&
-/// false` for the same reason). The other operand is still evaluated, so
-/// side effects are preserved.
-fn boolean_operand_java(expr: &str, proc: &ProcedureInfo) -> String {
+/// Operand prep for the `_and3`/`_or3`/`_not3` three-valued-logic helpers
+/// (issue #192 round 3). SQL NULL is not a Java boolean primitive — the
+/// helpers take `Boolean` params so primitive operands autobox and NULL
+/// operands stay NULL; only generic unresolved fns need a `(Boolean)`
+/// cast to type correctly.
+fn logic_operand_java(expr: &str) -> String {
     // Issue #144 batch5 (Python `&&`/`||` 分支对偶): `_unsupportedScalarSublink`
     // 是泛型 `<T> T`，在布尔上下文推断为 Object 不合法 —— cast Boolean 定型
     // （反正必抛 UnsupportedOperationException）。
@@ -301,16 +306,10 @@ fn boolean_operand_java(expr: &str, proc: &ProcedureInfo) -> String {
     } else {
         expr.to_string()
     };
-    if is_nullish_java_expr(strip_outer_parens_all(&e)) {
-        "false".to_string()
-    } else if java_condition_may_be_null(&e, proc) {
-        // Issue #192 round 2: nullable Boolean operand inside && / || —
-        // `Boolean.TRUE.equals` folds NULL→false without unboxing (SQL
-        // UNKNOWN behaves as false in condition position).
-        format!("Boolean.TRUE.equals({})", e)
-    } else {
-        e
-    }
+    // NULL literals and nullable Boolean exprs pass through untouched so
+    // `_and3`/`_or3`/`_not3` see SQL NULL — folding to `false` here would
+    // destroy three-valued logic in value position (issue #192 round 3).
+    e
 }
 
 fn as_double_expr(expr: &str) -> String {
@@ -2325,6 +2324,22 @@ fn to_int_cast(expr: &str, proc: &ProcedureInfo) -> String {
     format!("(int)({})", expr)
 }
 
+/// SUBSTR/SUBSTRING position & length args: String/Object-typed operands
+/// need numeric coercion (`(pStart) - 1` on a String does not compile) —
+/// route them through the `_toInteger` helper. Numeric exprs keep the
+/// existing `might_be_long`/`to_int_cast` path.
+fn substr_index_cast(expr: &str, proc: &ProcedureInfo) -> String {
+    let decl = bare_var_decl_type(expr.trim(), proc);
+    if decl == "String" || decl == "java.lang.String" || decl == "Object" || decl == "java.lang.Object" {
+        return format!("_toInteger({})", expr);
+    }
+    if might_be_long(expr, proc) {
+        to_int_cast(expr, proc)
+    } else {
+        format!("({})", expr)
+    }
+}
+
 fn might_be_long(expr: &str, proc: &ProcedureInfo) -> bool {
     let stripped = expr.trim();
     // Issue #144 batch5f: Python `_might_be_long` 亦将 BigDecimal 变量视作
@@ -2406,10 +2421,12 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
             let _hi = expr_to_java(high, proc);
             let ge = binary_op_to_java(expr, ">=", low, proc);
             let le = binary_op_to_java(expr, "<=", high, proc);
+            // `ge`/`le` are null-propagating `(Boolean) null` ternaries —
+            // `&&` would unbox-NPE; `_and3` preserves 3VL (issue #192 r3).
             if *negated {
-                format!("!({} && {})", ge, le)
+                format!("_not3(_and3({}, {}))", ge, le)
             } else {
-                format!("({} && {})", ge, le)
+                format!("_and3({}, {})", ge, le)
             }
         }
         Expr::Exists(_) => "/* EXISTS */ true".into(),
@@ -2463,7 +2480,9 @@ fn expr_to_java_impl(expr: &ogsql_parser::ast::Expr, proc: &ProcedureInfo) -> St
                     obj_java
                 };
                 if record_list_field_access(object, proc) {
-                    format!("{}.get((int) (({}) - 1))", obj_java, idx)
+                    // `coll_idx_java` null-guards the index (issue #192 r3)
+                    // and handles the 1-based `- 1` shift uniformly.
+                    format!("{}.get({} - 1)", obj_java, coll_idx_java(&idx, proc))
                 } else {
                     format!("{}.get({})", obj_java, idx)
                 }
@@ -4016,6 +4035,12 @@ fn java_condition_may_be_null(s: &str, proc: &ProcedureInfo) -> bool {
     if has_top_level_question(t) {
         return true;
     }
+    // `_and3`/`_or3`/`_not3` always return a nullable `Boolean` — check
+    // before the operator contains-probes below, which would misfire on
+    // `==`/`&&` inside the helper's arguments (issue #192 round 3).
+    if t.starts_with("_and3(") || t.starts_with("_or3(") || t.starts_with("_not3(") {
+        return true;
+    }
     if t.contains("&&")
         || t.contains("||")
         || t.contains("==")
@@ -4424,8 +4449,32 @@ fn binary_op_to_java_inner(
                 format!("!java.util.Objects.equals({}, {})", l, r)
             }
         }
-        "AND" => format!("({} && {})", boolean_operand_java(&l, proc), boolean_operand_java(&r, proc)),
-        "OR" => format!("({} || {})", boolean_operand_java(&l, proc), boolean_operand_java(&r, proc)),
+        // Issue #192 round 3: AND/OR in *value* position must preserve
+        // SQL three-valued logic (`v := a AND b` with b NULL yields NULL,
+        // not false). `_and3`/`_or3` helpers take `Boolean` params so
+        // primitive-boolean operands autobox and NULL operands stay NULL;
+        // condition boundaries still fold UNKNOWN→false via
+        // `Boolean.TRUE.equals` in `bool_expr_to_java`. When BOTH operands
+        // are provably non-null (primitive comparisons, literals) the
+        // helper adds nothing — emit plain `&&`/`||` instead.
+        "AND" => {
+            let lj = logic_operand_java(&l);
+            let rj = logic_operand_java(&r);
+            if java_condition_may_be_null(&lj, proc) || java_condition_may_be_null(&rj, proc) {
+                format!("_and3({}, {})", lj, rj)
+            } else {
+                format!("({} && {})", lj, rj)
+            }
+        }
+        "OR" => {
+            let lj = logic_operand_java(&l);
+            let rj = logic_operand_java(&r);
+            if java_condition_may_be_null(&lj, proc) || java_condition_may_be_null(&rj, proc) {
+                format!("_or3({}, {})", lj, rj)
+            } else {
+                format!("({} || {})", lj, rj)
+            }
+        }
         "IS" | "IS NOT" => {
             // `x IS [NOT] NULL` on an expression that can never be null
             // (primitive unbox, Math.*, String.valueOf, literals) folds to a
@@ -4752,15 +4801,13 @@ fn unary_op_to_java(op: &str, operand: &ogsql_parser::ast::Expr, proc: &Procedur
         "NOT" => {
             if !java_condition_may_be_null(&inner, proc) {
                 format!("!{}", inner)
-            } else if is_bare_identifier(inner.trim()) {
-                // `NOT v` preserves NULL: `(v == null ? null : !v)`.
-                // `Objects.isNull` keeps this legal when `v` is a primitive
-                // (`boolean found` cursor flags are not PL vars).
-                format!("(java.util.Objects.isNull({}) ? (Boolean) null : !{})", inner.trim(), inner.trim())
             } else {
-                // Complex nullable operand — single evaluation; NULL folds
-                // to false (SQL `NOT NULL` is UNKNOWN→false in conditions).
-                format!("Boolean.FALSE.equals({})", inner)
+                // Issue #192 round 3: `NOT NULL` is NULL in SQL 3VL — the
+                // `_not3` helper preserves it (value position); condition
+                // boundaries still fold UNKNOWN→false via
+                // `Boolean.TRUE.equals`. `Boolean` param autoboxes
+                // primitive operands safely.
+                format!("_not3({})", logic_operand_java(&inner))
             }
         }
         _ => format!("{}{}", op, inner),
@@ -4858,7 +4905,17 @@ pub(crate) fn coll_idx_java(idx: &str, proc: &ProcedureInfo) -> String {
     if string_idx {
         return format!("(int) Long.parseLong(String.valueOf({}))", t);
     }
-    format!("(int)(long)({})", idx)
+    let cast = format!("(int)(long)({})", idx);
+    // Issue #192 round 3: a NULL-propagating index (`vI + 1` ternary)
+    // unboxes inside `(int)(long)` → NPE. Index targets are primitive
+    // (`final int _collIdxN`, `.get(int)`), so NULL degrades to 0 — the
+    // downstream `.get(-1)`/bounds check still rejects it, matching the
+    // engine's primitive-context zero-coercion compromise.
+    if expr_may_be_null_java(t, proc) {
+        format!("(java.util.Objects.isNull({}) ? 0 : {})", t, cast)
+    } else {
+        cast
+    }
 }
 
 /// Issue #124: lower PL/SQL collection pseudo-methods used in expression
@@ -4870,12 +4927,50 @@ fn collection_expr_method(method: &str, obj: &str, jargs: &[String], proc: &Proc
         || proc.out_local_vars.contains_key(&obj.to_lowercase());
     let base = if deref { format!("{}.get()", var) } else { var };
     let idx = jargs.first().map(|s| s.as_str()).unwrap_or("1");
+    // Issue #192 r3: a NULL-yielding index must not reach the unboxing
+    // bounds arithmetic — guard first (`||`/`?:` short-circuit).
+    let idx_null = !null_guard_clauses(&[idx], proc).is_empty();
     match method {
-        "EXISTS" => format!("(({}) >= 1 && ({}) <= ({}).size())", idx, idx, base),
+        "EXISTS" => {
+            if idx_null {
+                format!(
+                    "(({}) ? false : (({}) >= 1 && ({}) <= ({}).size()))",
+                    null_guard_clauses(&[idx], proc).join(" || "),
+                    idx,
+                    idx,
+                    base
+                )
+            } else {
+                format!("(({}) >= 1 && ({}) <= ({}).size())", idx, idx, base)
+            }
+        }
         // Box both ternary arms as Long (review #129 P2): mixing a primitive
         // numeric with `null` produces uncompilable or unboxing-surprise code.
-        "NEXT" => format!("((({}) + 1) <= ({}).size() ? java.lang.Long.valueOf(({}) + 1) : null)", idx, base, idx),
-        "PRIOR" => format!("((({}) - 1) >= 1 ? java.lang.Long.valueOf(({}) - 1) : null)", idx, idx),
+        "NEXT" => {
+            if idx_null {
+                format!(
+                    "(({}) ? null : ((({}) + 1) <= ({}).size() ? java.lang.Long.valueOf(({}) + 1) : null))",
+                    null_guard_clauses(&[idx], proc).join(" || "),
+                    idx,
+                    base,
+                    idx
+                )
+            } else {
+                format!("((({}) + 1) <= ({}).size() ? java.lang.Long.valueOf(({}) + 1) : null)", idx, base, idx)
+            }
+        }
+        "PRIOR" => {
+            if idx_null {
+                format!(
+                    "(({}) ? null : ((({}) - 1) >= 1 ? java.lang.Long.valueOf(({}) - 1) : null))",
+                    null_guard_clauses(&[idx], proc).join(" || "),
+                    idx,
+                    idx
+                )
+            } else {
+                format!("((({}) - 1) >= 1 ? java.lang.Long.valueOf(({}) - 1) : null)", idx, idx)
+            }
+        }
         "COUNT" => format!("({}).size()", base),
         "FIRST" => format!("(({}).isEmpty() ? null : java.lang.Long.valueOf(1))", base),
         "LAST" => format!("(({}).isEmpty() ? null : java.lang.Long.valueOf(({}).size()))", base, base),
@@ -4979,8 +5074,23 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 // callers/tests treat collection reads as nullable — emit
                 // `null` instead of crashing on `List.get`. Only applied to
                 // typed lists so the ternary yields the concrete element type.
+                // Issue #192 r3: a NULL-yielding index (null-propagating
+                // arith ternary) must not reach the `>= 1`/`<= size`
+                // unboxing comparisons — `||` short-circuit yields NULL.
+                let idx_guards = null_guard_clauses(&[idx.as_str()], proc);
+                if idx_guards.is_empty() {
+                    return format!(
+                        "(({}) >= 1 && ({}) <= ({}).size() ? {}.get({} - 1) : null)",
+                        idx,
+                        idx,
+                        base,
+                        base,
+                        coll_idx_java(&idx, proc)
+                    );
+                }
                 return format!(
-                    "(({}) >= 1 && ({}) <= ({}).size() ? {}.get({} - 1) : null)",
+                    "(({}) || ({}) < 1 || ({}) > ({}).size() ? null : {}.get({} - 1))",
+                    idx_guards.join(" || "),
                     idx,
                     idx,
                     base,
@@ -5175,7 +5285,9 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                     let scale_int = if is_bigdecimal_var(&jargs[1], proc) {
                         format!("{}.intValue()", jargs[1])
                     } else {
-                        format!("(int)(long)({})", jargs[1])
+                        // NULL scale cannot reach setScale (primitive int) —
+                        // degrade to 0 like other primitive-target contexts.
+                        coll_idx_java(&jargs[1], proc)
                     };
                     null_safe_bd_call(arg, format!("{}.setScale({}, java.math.RoundingMode.HALF_UP)", arg, scale_int), proc)
                 } else {
@@ -5288,18 +5400,23 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
                 let len = &jargs[2];
-                let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
-                let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
+                let start_cast = substr_index_cast(start, proc);
+                let len_cast = substr_index_cast(len, proc);
                 // Oracle/openGauss: substr(s, start, len<=0) is NULL (verified
                 // on the target instance via `is null`), not "". Emit the
                 // null branch explicitly — clamping to "" would change
                 // downstream `is null` / `=` three-valued logic.
-                format!("(({}) <= 0 ? null : {}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {})))", len_cast, s, s, start_cast, s, start_cast, len_cast)
+                substr3_null_guarded(&s, start, len, &start_cast, &len_cast, proc)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
-                let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast)
+                let start_cast = substr_index_cast(start, proc);
+                let body = format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast);
+                if expr_may_be_null_java(start, proc) {
+                    format!("(java.util.Objects.isNull({}) ? null : ({}))", start, body)
+                } else {
+                    body
+                }
             } else {
                 "null".into()
             }
@@ -5309,10 +5426,10 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
         "SUBSTRB" if jargs.len() >= 2 => {
             let s = &jargs[0];
             let start = &jargs[1];
-            let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
+            let start_cast = substr_index_cast(start, proc);
             if jargs.len() >= 3 {
                 let len = &jargs[2];
-                let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
+                let len_cast = substr_index_cast(len, proc);
                 format!("_substrb({}, {}, {})", s, start_cast, len_cast)
             } else {
                 format!("_substrb({}, {}, null)", s, start_cast)
@@ -5634,7 +5751,13 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
         "TXID_CURRENT" => "Thread.currentThread().getId()".into(),
         "SYSDATE" | "CURRENT_TIMESTAMP" | "NOW" | "SYSTIMESTAMP" | "LOCALTIMESTAMP" => "new java.sql.Timestamp(System.currentTimeMillis())".into(),
         "CURRENT_DATE" => "new java.sql.Date(System.currentTimeMillis())".into(),
-        "CHR" if !jargs.is_empty() => format!("String.valueOf((char)({}))", jargs[0]),
+        // `_chr` preserves NULL and accepts boxed numerics — a bare
+        // `(char)(expr)` neither compiles on Integer-typed null-ternaries
+        // (unbox+narrow is not a legal cast) nor propagates NULL (issue
+        // #192 round 3).
+        "CHR" if !jargs.is_empty() => {
+            if jargs[0].trim() == "null" { "null".into() } else { format!("_chr({})", jargs[0]) }
+        }
         "ASCII" if !jargs.is_empty() => {
             if jargs[0].trim() == "null" { "null".into() } else { format!("(int){}.charAt(0)", jargs[0]) }
         }
@@ -5654,7 +5777,7 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             let s = if jargs[0].starts_with('"') || jargs[0].starts_with('\'') { jargs[0].clone() } else { format!("String.valueOf({})", jargs[0]) };
             let sub = if jargs[1].starts_with('"') || jargs[1].starts_with('\'') { jargs[1].clone() } else { format!("String.valueOf({})", jargs[1]) };
             let start = &jargs[2];
-            let start_cast = if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
+            let start_cast = substr_index_cast(start, proc);
             format!("{}.indexOf({}, Math.max(0, {} - 1)) + 1", s, sub, start_cast)
         }
         "INSTR" if jargs.len() >= 2 => {
@@ -5662,7 +5785,17 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
             let sub = if jargs[1].starts_with('"') || jargs[1].starts_with('\'') { jargs[1].clone() } else { format!("String.valueOf({})", jargs[1]) };
             format!("{}.indexOf({}) + 1", s, sub)
         }
-        "TRUNC" if !jargs.is_empty() => format!("(int) Math.floor((double)({}))", parse_string_math_arg(&jargs[0], proc)),
+        "TRUNC" if !jargs.is_empty() => {
+            let a = parse_string_math_arg(&jargs[0], proc);
+            let body = format!("(int) Math.floor((double)({}))", a);
+            // `(double)` unboxes a null-ternary arg → NPE; TRUNC's int
+            // result can't hold NULL, so degrade to 0 (issue #192 r3).
+            if expr_may_be_null_java(&a, proc) {
+                format!("(java.util.Objects.isNull({}) ? 0 : {})", a, body)
+            } else {
+                body
+            }
+        }
         "JSONB_ARRAY_LENGTH" => format!("this.jsonbArrayLength({})", jargs.join(", ")),
         "JSONB_BUILD_OBJECT" => {
             let coerced: Vec<String> = jargs.iter().enumerate().map(|(i, a)| {
@@ -5998,6 +6131,37 @@ fn function_call_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &Pr
     }
 }
 
+/// 3-arg SUBSTR body: `len <= 0 → NULL` else substring. When the raw
+/// start/len args can hold SQL NULL the whole call must yield NULL —
+/// guards wrap the RAW exprs because `(int)(long)` casts would unbox a
+/// null-ternary before `isNull` ever sees it (issue #192 round 3).
+fn substr3_body(s: &str, start_cast: &str, len_cast: &str) -> String {
+    format!("(({}) <= 0 ? null : {}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {})))", len_cast, s, s, start_cast, s, start_cast, len_cast)
+}
+
+fn substr3_null_guarded(
+    s: &str,
+    start: &str,
+    len: &str,
+    start_cast: &str,
+    len_cast: &str,
+    proc: &ProcedureInfo,
+) -> String {
+    let body = substr3_body(s, start_cast, len_cast);
+    let mut guards = Vec::new();
+    if expr_may_be_null_java(start, proc) {
+        guards.push(format!("java.util.Objects.isNull({})", start));
+    }
+    if expr_may_be_null_java(len, proc) {
+        guards.push(format!("java.util.Objects.isNull({})", len));
+    }
+    if guards.is_empty() {
+        body
+    } else {
+        format!("(({}) ? null : ({}))", guards.join(" || "), body)
+    }
+}
+
 fn special_function_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: &ProcedureInfo) -> String {
     let lower = name.to_lowercase();
     match lower.as_str() {
@@ -6019,18 +6183,21 @@ fn special_function_to_java(name: &str, args: &[ogsql_parser::ast::Expr], proc: 
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
                 let len = &jargs[2];
-                let start_cast =
-                    if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
-                let len_cast = if might_be_long(len, proc) { to_int_cast(len, proc) } else { format!("({})", len) };
+                let start_cast = substr_index_cast(start, proc);
+                let len_cast = substr_index_cast(len, proc);
                 // Oracle/openGauss: substr(s, start, len<=0) is NULL (verified
                 // on the target instance via `is null`), not "".
-                format!("(({}) <= 0 ? null : {}.substring(Math.min({}.length(), Math.max(0, {} - 1)), Math.min({}.length(), Math.max(0, {} - 1) + {})))", len_cast, s, s, start_cast, s, start_cast, len_cast)
+                substr3_null_guarded(&s, start, len, &start_cast, &len_cast, proc)
             } else if jargs.len() >= 2 {
                 let s = wrap_s(&jargs[0]);
                 let start = &jargs[1];
-                let start_cast =
-                    if might_be_long(start, proc) { to_int_cast(start, proc) } else { format!("({})", start) };
-                format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast)
+                let start_cast = substr_index_cast(start, proc);
+                let body = format!("{}.substring(Math.min({}.length(), Math.max(0, {} - 1)))", s, s, start_cast);
+                if expr_may_be_null_java(start, proc) {
+                    format!("(java.util.Objects.isNull({}) ? null : ({}))", start, body)
+                } else {
+                    body
+                }
             } else {
                 jargs.first().cloned().unwrap_or_else(|| "null".into())
             }
@@ -6183,7 +6350,7 @@ fn like_to_java(
         if op == "AND" {
             let left_java = like_to_java(expr, bop_left, negated, proc);
             let right_java = expr_to_java(bop_right, proc);
-            return format!("{} && {}", left_java, right_java);
+            return format!("_and3({}, {})", left_java, right_java);
         }
     }
     let left_raw = expr_to_java(expr, proc);
@@ -7139,18 +7306,19 @@ mod tests {
 
     #[test]
     fn test_and_or_null_operand_degrades_to_false() {
-        // `x && NULL` / `x || NULL` cannot compile (SQL NULL is not a Java
-        // boolean). In boolean context NULL is falsy -> `false` operand; the
-        // delivery postprocess patched `&& (null)` -> `&& false` the same way.
+        // Issue #192 round 3: AND/OR/NOT preserve SQL three-valued logic in
+        // value position via `_and3`/`_or3`/`_not3` — a NULL operand stays
+        // NULL (not folded to false); condition boundaries fold UNKNOWN
+        // via `Boolean.TRUE.equals` in `bool_expr_to_java`.
         let mut proc = empty_proc();
         proc.local_vars.insert("v_flag".into(), "boolean".into());
         let flag =
             || Box::new(ogsql_parser::ast::Expr::ColumnRef(vec!["v_flag".into()])) as Box<ogsql_parser::ast::Expr>;
         let nul = || Box::new(ogsql_parser::ast::Expr::Literal(ogsql_parser::ast::Literal::Null));
         let and = ogsql_parser::ast::Expr::BinaryOp { left: flag(), op: "AND".into(), right: nul() };
-        assert_eq!(expr_to_java(&and, &proc), "(vFlag && false)");
+        assert_eq!(expr_to_java(&and, &proc), "_and3(vFlag, null)");
         let or = ogsql_parser::ast::Expr::BinaryOp { left: flag(), op: "OR".into(), right: nul() };
-        assert_eq!(expr_to_java(&or, &proc), "(vFlag || false)");
+        assert_eq!(expr_to_java(&or, &proc), "_or3(vFlag, null)");
         // Parenthesized NULL (the delivery-observed `(null)` shape) too.
         let paren_null = || {
             Box::new(ogsql_parser::ast::Expr::Parenthesized(Box::new(ogsql_parser::ast::Expr::Literal(
@@ -7158,14 +7326,28 @@ mod tests {
             )))) as Box<ogsql_parser::ast::Expr>
         };
         let and_p = ogsql_parser::ast::Expr::BinaryOp { left: flag(), op: "AND".into(), right: paren_null() };
-        assert_eq!(expr_to_java(&and_p, &proc), "(vFlag && false)");
-        // Non-null operands pass through unchanged.
+        assert_eq!(expr_to_java(&and_p, &proc), "_and3(vFlag, (null))");
+        // Non-null operands on a PROVABLY non-null (primitive boolean) var
+        // emit plain `&&` — the helper is only emitted when an operand can
+        // actually hold NULL.
         let and_ok = ogsql_parser::ast::Expr::BinaryOp {
             left: flag(),
             op: "AND".into(),
             right: Box::new(ogsql_parser::ast::Expr::Literal(ogsql_parser::ast::Literal::Boolean(true))),
         };
         assert_eq!(expr_to_java(&and_ok, &proc), "(vFlag && true)");
+
+        // A BOXED Boolean var can hold NULL → `_and3` preserves 3VL even
+        // when the other operand is a non-null literal.
+        proc.local_vars.insert("v_bflag".into(), "Boolean".into());
+        let bflag =
+            || Box::new(ogsql_parser::ast::Expr::ColumnRef(vec!["v_bflag".into()])) as Box<ogsql_parser::ast::Expr>;
+        let and_b = ogsql_parser::ast::Expr::BinaryOp {
+            left: bflag(),
+            op: "AND".into(),
+            right: Box::new(ogsql_parser::ast::Expr::Literal(ogsql_parser::ast::Literal::Boolean(true))),
+        };
+        assert_eq!(expr_to_java(&and_b, &proc), "_and3(vBflag, true)");
     }
 
     #[test]
@@ -8288,7 +8470,9 @@ mod tests {
 
     #[test]
     fn test_shim_subscript_is_one_based() {
-        // `pm.v[i]` → typed list .get((int)((i) - 1))
+        // `pm.v[i]` → typed list .get(<coll_idx> - 1); the index goes
+        // through coll_idx_java which null-guards may-be-null operands
+        // (issue #192 round 3) — `i` is unresolved here so it guards.
         let proc = shim_proc();
         let sub = ogsql_parser::ast::Expr::Subscript {
             object: Box::new(plvar(&["pm", "v"])),
@@ -8297,7 +8481,11 @@ mod tests {
             is_slice: false,
         };
         let out = expr_to_java(&sub, &proc);
-        assert!(out.contains(".get((int) ((i) - 1))"), "1-based subscript expected, got: {}", out);
+        assert!(
+            out.contains(".get((java.util.Objects.isNull(i) ? 0 : (int)(long)(i)) - 1)"),
+            "1-based subscript expected, got: {}",
+            out
+        );
     }
 
     #[test]
@@ -9198,6 +9386,10 @@ mod tests {
         assert_eq!(cond, "Boolean.TRUE.equals(vActive)");
         let not = ogsql_parser::ast::Expr::UnaryOp { op: "NOT".into(), expr: var() };
         let out = expr_to_java(&not, &proc);
-        assert!(out.contains("java.util.Objects.isNull(vActive) ? (Boolean) null : !vActive"), "got: {}", out);
+        // `_not3` preserves NULL in value position (issue #192 round 3).
+        assert_eq!(out, "_not3(vActive)");
+        // The condition boundary still folds UNKNOWN→false.
+        let not_cond = bool_expr_to_java(&not, &proc);
+        assert_eq!(not_cond, "Boolean.TRUE.equals(_not3(vActive))");
     }
 }

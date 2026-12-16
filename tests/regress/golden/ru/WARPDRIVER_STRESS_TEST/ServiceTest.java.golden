@@ -794,6 +794,7 @@ class WarpdriverStressTestServiceTest {
         when(warpdriverStressTestMapper.insertSpSavepointHell(any(), any())).thenReturn(1);
         when(warpdriverStressTestMapper.selectAccounts_1(any(), any())).thenReturn(null);
         var result = service.fnMultiCursorReturn(pCustomerId, pCurOrders, pCurPayments);
+        assertNotNull(result, "function/cursor return must be produced");
         org.junit.jupiter.api.Assumptions.assumeTrue(pCurOrders.get() != null && pCurPayments.get() != null, "OUT write-back not provable on mocked path — unit oracle gated: pCurOrders, pCurPayments");
     }
 

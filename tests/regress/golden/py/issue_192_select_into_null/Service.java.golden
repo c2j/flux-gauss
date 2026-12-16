@@ -79,7 +79,9 @@ public class Issue192SelectIntoNullService {
             return a.divide(b, new java.math.MathContext(40, java.math.RoundingMode.HALF_UP));
         }
     }
-    // Source: pkg_issue192.fnc_probe (FUNCTION) — issue_192_select_into_null.sql:13-37
+
+    private static String _strOrNull(Object v) { return v == null ? null : String.valueOf(v); }
+    // Source: pkg_issue192.fnc_probe (FUNCTION) — issue_192_select_into_null.sql:14-38
     public java.math.BigDecimal fncProbe(java.math.BigDecimal pAmt) {
         java.math.BigDecimal vBal = java.math.BigDecimal.ZERO;
         Integer vCnt = 0;
@@ -102,13 +104,22 @@ public class Issue192SelectIntoNullService {
         return java.math.BigDecimal.valueOf((vCnt != null ? vCnt : -1));
     }
 
-    // Source: pkg_issue192.prc_flags (PROCEDURE) — issue_192_select_into_null.sql:39-46
+    // Source: pkg_issue192.prc_flags (PROCEDURE) — issue_192_select_into_null.sql:40-47
     public void prcFlags() {
         Integer vN = 0;
         vN = issue192SelectIntoNullMapper.selectPrcFlags();
         if (vN == null) vN = 0;
         if (vN == null) {
             // [EMPTY-BRANCH:empty-src 源分支本就为空（NULL;/仅注释，良性）]
+        }
+    }
+
+    // Source: pkg_issue192.prc_guard (PROCEDURE) — issue_192_select_into_null.sql:52-59
+    public void prcGuard(java.math.BigDecimal pId) {
+        String vOld = null;
+        vOld = _strOrNull(issue192SelectIntoNullMapper.selectEmp(pId));
+        if (vOld == null) {
+            throw new BusinessException("employee name missing for id ' || p_id");
         }
     }
 }

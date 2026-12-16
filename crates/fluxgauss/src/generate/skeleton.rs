@@ -317,15 +317,35 @@ fn write_business_exception(exc_dir: &Path, base_package: &str, encoding: &'stat
     w.blank();
     w.line("public class BusinessException extends RuntimeException {");
     w.push_indent();
+    w.line("private final String plName;");
+    w.blank();
     w.line("public BusinessException(String message) {");
     w.push_indent();
     w.line("super(message);");
+    w.line("this.plName = null;");
     w.pop_indent();
     w.line("}");
     w.blank();
     w.line("public BusinessException(String message, Throwable cause) {");
     w.push_indent();
     w.line("super(message, cause);");
+    w.line("this.plName = null;");
+    w.pop_indent();
+    w.line("}");
+    w.blank();
+    // Named PL/SQL `RAISE cond_name` — plName carries the condition name so
+    // multi-WHEN EXCEPTION blocks can dispatch on one catch (javac rejects
+    // duplicate `catch (BusinessException)` clauses).
+    w.line("public BusinessException(String plName, String message) {");
+    w.push_indent();
+    w.line("super(message);");
+    w.line("this.plName = plName;");
+    w.pop_indent();
+    w.line("}");
+    w.blank();
+    w.line("public String getPlName() {");
+    w.push_indent();
+    w.line("return plName;");
     w.pop_indent();
     w.line("}");
     w.pop_indent();
