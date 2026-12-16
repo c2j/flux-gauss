@@ -27,7 +27,7 @@ public class WbHelperService {
 
     // Source: pkg_wb_probe.prc (PROCEDURE) — {FIXTURES_ROOT}/issue_144_expr_out_writeback.sql:31-38
     public void prc(long pSeed, AtomicReference<Long> pAfter) {
-        Long vR = ((Number)(0L)).longValue();
+        Long vR = null;
         vR = ((Number)(this.bump(pSeed))).longValue();
         pAfter.set(Long.valueOf(pSeed));
     }

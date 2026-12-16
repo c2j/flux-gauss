@@ -20156,12 +20156,25 @@ def _write_business_exception(base_path: Path):
         package {BASE_PACKAGE}.exception;
 
         public class BusinessException extends RuntimeException {{
+            private final String plName;
+
             public BusinessException(String message) {{
                 super(message);
+                this.plName = null;
             }}
 
             public BusinessException(String message, Throwable cause) {{
                 super(message, cause);
+                this.plName = null;
+            }}
+
+            public BusinessException(String plName, String message) {{
+                super(message);
+                this.plName = plName;
+            }}
+
+            public String getPlName() {{
+                return plName;
             }}
         }}
     """)

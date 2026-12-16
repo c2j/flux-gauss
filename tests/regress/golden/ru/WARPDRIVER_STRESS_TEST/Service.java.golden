@@ -74,7 +74,7 @@ public class WarpdriverStressTestService {
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.fn_dynamic_executor (FUNCTION) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:123-133
     public Integer fnDynamicExecutor(String pSql, long pParam1, String pParam2) {
-        Integer vAffected = 0;
+        Integer vAffected = null;
         int __ROWCOUNT__ = 0;
         // TODO: EXECUTE p_sql — could not resolve SQL string
         vAffected = Integer.valueOf(__ROWCOUNT__);
@@ -118,7 +118,7 @@ public class WarpdriverStressTestService {
         __st.pTotalAmt = pTotalAmt;
         __st.pLogId = pLogId;
         transactionTemplate.executeWithoutResult(txStatus -> {
-            __st.vCleaned = 0;
+            __st.vCleaned = null;
             __st.vHasError = false;
             __st.vIdx = 0;
             __st.vRec = new HashMap<>();
@@ -140,10 +140,10 @@ public class WarpdriverStressTestService {
                 // State machine generated from GOTO labels
                 __st.currentState = SpMainOrchestratorState.FetchLoop;
                 while (__st.running && __st._smGuard++ < 10000) {
-                    gSessionCounter = gSessionCounter + 1;
+                    gSessionCounter = ((java.util.Objects.isNull(gSessionCounter)) ? null : ((gSessionCounter + 1)));
                     __st.pLogId.set(_toLong(this.nextval("seq_log_master")));
                     this.spAutonomousAudit("ORCH_START", String.valueOf(String.valueOf(String.valueOf("Mode=").concat(String.valueOf(__st.pMode))).concat(String.valueOf("|Date="))).concat(String.valueOf(__st.pBizDate)));
-                    if (java.util.Objects.equals(__st.pMode, "FAST")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pMode)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pMode, "FAST"))))) {
                         __st.vCurOrdersResult = warpdriverStressTestMapper.selectSpMainOrchestrator_2(__st.pBizDate,  __st.pMode,  __st.vDate,  gBatchSize);
                         if (__st.vCurOrdersResult == null) __st.vCurOrdersResult = new java.util.ArrayList<>();
                         __st.vCurOrdersIdx = 0;
@@ -160,7 +160,7 @@ public class WarpdriverStressTestService {
                             __st.vCurOrdersIdx++;
                             __st.vRec = (Map<String, Object>) __st._row.get("v_rec");
                         }
-                        if (!__st.found) {
+                        if (Boolean.TRUE.equals(_not3(__st.found))) {
                             __st.currentState = SpMainOrchestratorState.CloseCursor;
                             // UNREACHABLE: break;
                         }
@@ -170,18 +170,18 @@ public class WarpdriverStressTestService {
                             try {
                                 __st.vCleaned = ((Number) this.fnRecursiveTreeCleanup(_toLong(__st.vRec.getOrDefault("orderId", __st.vRec.get("order_id"))), Integer.valueOf(0))).intValue();
                                 __st.__ROWCOUNT__ = warpdriverStressTestMapper.updateOrders_1(__st.pBizDate,  __st.pMode,  __st.vRec);
-                                if (java.util.Objects.equals(__st.__ROWCOUNT__, 0)) {
+                                if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.__ROWCOUNT__)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.__ROWCOUNT__, 0))))) {
                                     // SQL: ROLLBACK TO SAVEPOINT ${__st.vSavepoint1}
                                     __st.currentState = SpMainOrchestratorState.FetchLoop;
                                     // UNREACHABLE: break;
                                 }
-                                __st.vIdx = __st.vIdx + 1;
-                                ((java.util.Map<String, Object>) __st.vItemTab.get((int)(long)(__st.vIdx) - 1)).put("itemId", __st.vRec.getOrDefault("orderId", __st.vRec.get("order_id")));
-                                ((java.util.Map<String, Object>) __st.vItemTab.get((int)(long)(__st.vIdx) - 1)).put("productCode", String.valueOf("PROD_").concat(String.valueOf((((Number) java.util.Objects.requireNonNullElse(__st.vRec.getOrDefault("orderId", __st.vRec.get("order_id")), 0)).doubleValue() % 100))));
-                                ((java.util.Map<String, Object>) __st.vItemTab.get((int)(long)(__st.vIdx) - 1)).put("quantity", java.util.Optional.ofNullable((Number) (__st.vRec.getOrDefault("totalAmount", __st.vRec.get("total_amount")))).map(Number::longValue).orElse(0L) / 100);
-                                ((java.util.Map<String, Object>) __st.vItemTab.get((int)(long)(__st.vIdx) - 1)).put("unitPrice", 100);
-                                ((java.util.Map<String, Object>) __st.vItemTab.get((int)(long)(__st.vIdx) - 1)).put("metadata", this.jsonbBuildObject(String.valueOf("order_id"), __st.vRec.getOrDefault("orderId", __st.vRec.get("order_id")), String.valueOf("mode"), __st.pMode, String.valueOf("seq"), gSessionCounter));
-                                __st.vSum = __st.vSum.add(new java.math.BigDecimal(String.valueOf(__st.vRec.getOrDefault("totalAmount", __st.vRec.get("total_amount")))));
+                                __st.vIdx = ((java.util.Objects.isNull(__st.vIdx)) ? null : ((__st.vIdx + 1)));
+                                ((java.util.Map<String, Object>) __st.vItemTab.get((java.util.Objects.isNull(__st.vIdx) ? 0 : (int)(long)(__st.vIdx)) - 1)).put("itemId", __st.vRec.getOrDefault("orderId", __st.vRec.get("order_id")));
+                                ((java.util.Map<String, Object>) __st.vItemTab.get((java.util.Objects.isNull(__st.vIdx) ? 0 : (int)(long)(__st.vIdx)) - 1)).put("productCode", String.valueOf("PROD_").concat(String.valueOf((((Number) java.util.Objects.requireNonNullElse(__st.vRec.getOrDefault("orderId", __st.vRec.get("order_id")), 0)).doubleValue() % 100))));
+                                ((java.util.Map<String, Object>) __st.vItemTab.get((java.util.Objects.isNull(__st.vIdx) ? 0 : (int)(long)(__st.vIdx)) - 1)).put("quantity", java.util.Optional.ofNullable((Number) (__st.vRec.getOrDefault("totalAmount", __st.vRec.get("total_amount")))).map(Number::longValue).orElse(0L) / 100);
+                                ((java.util.Map<String, Object>) __st.vItemTab.get((java.util.Objects.isNull(__st.vIdx) ? 0 : (int)(long)(__st.vIdx)) - 1)).put("unitPrice", 100);
+                                ((java.util.Map<String, Object>) __st.vItemTab.get((java.util.Objects.isNull(__st.vIdx) ? 0 : (int)(long)(__st.vIdx)) - 1)).put("metadata", this.jsonbBuildObject(String.valueOf("order_id"), __st.vRec.getOrDefault("orderId", __st.vRec.get("order_id")), String.valueOf("mode"), __st.pMode, String.valueOf("seq"), gSessionCounter));
+                                __st.vSum = ((java.util.Objects.isNull(__st.vSum)) ? null : (__st.vSum.add(new java.math.BigDecimal(String.valueOf(__st.vRec.getOrDefault("totalAmount", __st.vRec.get("total_amount")))))));
                                 if (java.util.Optional.ofNullable((Number) (__st.vRec.getOrDefault("totalAmount", __st.vRec.get("total_amount")))).map(Number::longValue).orElse(0L) > 1000000) {
                                     this.spDynamicSchedulerDispatch(String.valueOf(__st.vRec.getOrDefault("orderId", __st.vRec.get("order_id"))), "JOB_BIG_ORDER_");
                                 } else if (java.util.Optional.ofNullable((Number) (__st.vRec.getOrDefault("totalAmount", __st.vRec.get("total_amount")))).map(Number::longValue).orElse(0L) < 0) {
@@ -217,14 +217,14 @@ public class WarpdriverStressTestService {
                         break;
                         case CloseCursor:
                         // CLOSE __st.v_cur_orders;
-                        if (__st.vIdx > 0) {
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vIdx)) ? (Boolean) null : Boolean.valueOf(__st.vIdx > 0)))) {
                             for (int i = 1; i <= __st.vIdx; i++) {
                                 __st.__ROWCOUNT__ = warpdriverStressTestMapper.insertOrderItemSnapshot_1(__st.pBizDate,  __st.pMode,  __st.pLogId.get(),  i,  __st.vItemTab);
                             }
                         }
                         __st.pTotalAmt.set(__st.vSum);
                         transactionTemplate.executeWithoutResult(txStatus1 -> {
-                            if (!__st.vHasError) {
+                            if (Boolean.TRUE.equals(_not3(__st.vHasError))) {
                                 // COMMIT → tx segment
                             } else {
                                 try { TransactionAspectSupport.currentTransactionStatus().setRollbackOnly(); } catch (Exception _tx) {}
@@ -271,30 +271,30 @@ public class WarpdriverStressTestService {
         __st.pOrderId = pOrderId;
         __st.pResult = pResult;
         transactionTemplate.executeWithoutResult(txStatus -> {
+            __st.vConnId = null;
             __st.vLockKey = null;
-            __st.vTempAmt = java.math.BigDecimal.ZERO;
+            __st.vTempAmt = null;
             __st.found = false;
             __st.__SQLERRM__ = "";
             __st.__SQLCODE__ = 0;
             __st.__ROWCOUNT__ = 0;
-            __st.vConnId = ((Number)(0L)).longValue();
             try {
                 transactionTemplate.executeWithoutResult(txStatus1 -> {
                     try {
                         __st.vLockKey = String.valueOf("LOCK_ORDER_").concat(String.valueOf(__st.pOrderId));
                         __st.vConnId = ((Number)(Thread.currentThread().getId())).longValue();
                         __st.__ROWCOUNT__ = warpdriverStressTestMapper.insertDistributedLocks_1(__st.pOrderId,  __st.vConnId,  __st.vLockKey);
-                        { Object _val = warpdriverStressTestMapper.selectOrders_1(__st.pOrderId); if (_val != null) __st.vTempAmt = (java.math.BigDecimal) _val; }
-                        if (!__st.found) {
+                        { Object _val = warpdriverStressTestMapper.selectOrders_1(__st.pOrderId); if (_val != null) { __st.vTempAmt = (java.math.BigDecimal) _val; } else { __st.vTempAmt = null; } }
+                        if (Boolean.TRUE.equals(_not3(__st.found))) {
                             __st.pResult.set("ORDER_NOT_FOUND");
                             { __st.txDone = true; return; }
                         }
-                        if ((__st.vTempAmt == null || __st.vTempAmt.compareTo(java.math.BigDecimal.valueOf(0)) <= 0)) {
+                        if (Boolean.TRUE.equals(_or3(__st.vTempAmt == null, ((java.util.Objects.isNull(__st.vTempAmt)) ? (Boolean) null : Boolean.valueOf(__st.vTempAmt.compareTo(java.math.BigDecimal.valueOf(0)) <= 0))))) {
                             __st.pResult.set("INVALID_AMOUNT");
                             { __st.txDone = true; return; }
                         }
                         __st.__ROWCOUNT__ = warpdriverStressTestMapper.updateOrders_3(__st.pOrderId);
-                        if (java.util.Objects.equals(__st.__ROWCOUNT__, 0)) {
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.__ROWCOUNT__)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.__ROWCOUNT__, 0))))) {
                             __st.pResult.set("CONFLICT");
                             { __st.txDone = true; return; }
                         }
@@ -338,21 +338,21 @@ public class WarpdriverStressTestService {
             __st.vBatch = 500;
             __st.vCutoff = null;
             __st.vDeleted = 0;
-            __st.vRowcount = 0;
+            __st.vRowcount = null;
             __st.__ROWCOUNT__ = 0;
             __st.vCutoff = new java.sql.Timestamp(new java.sql.Timestamp(System.currentTimeMillis()).getTime() - (long)(__st.pRetentionDays) * 24 * 60 * 60 * 1000);
             do {
                 __st.__ROWCOUNT__ = warpdriverStressTestMapper.deleteOperationLogs_1(__st.pRetentionDays,  __st.vBatch,  __st.vCutoff);
                 __st.vRowcount = Integer.valueOf(__st.__ROWCOUNT__);
-                __st.vDeleted = __st.vDeleted + __st.vRowcount;
+                __st.vDeleted = ((java.util.Objects.isNull(__st.vDeleted) || java.util.Objects.isNull(__st.vRowcount)) ? null : ((__st.vDeleted + __st.vRowcount)));
                 transactionTemplate.executeWithoutResult(txStatus1 -> {
-                    if (__st.vRowcount > 0) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vRowcount)) ? (Boolean) null : Boolean.valueOf(__st.vRowcount > 0)))) {
                         // COMMIT → tx segment
                         this.spAutonomousAudit("PURGE_BATCH", String.valueOf(String.valueOf("Deleted ").concat(String.valueOf(__st.vRowcount))).concat(String.valueOf(" rows")));
                     }
                 });
                 if (__st.txDone) { return; }
-            } while (java.util.Objects.equals(__st.vRowcount, __st.vBatch));
+            } while (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vRowcount) || java.util.Objects.isNull(__st.vBatch)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.vRowcount, __st.vBatch)))));
             __st.pDeletedCnt.set(__st.vDeleted);
         });
         if (__st.txDone) { return; }
@@ -367,19 +367,19 @@ public class WarpdriverStressTestService {
         String vDetail = "";
         String vHeader = null;
         java.sql.Date vDate = java.sql.Date.valueOf(_parseLocalDate(String.valueOf(pBizDate), "[yyyy-MM-dd][yyyyMMdd][yyyy-M-d]"));
-        vHeader = String.valueOf(String.valueOf(String.valueOf("=== 清算报告 (").concat(String.valueOf(pBizDate))).concat(String.valueOf(") ==="))).concat(String.valueOf(String.valueOf((char)(10))));
+        vHeader = String.valueOf(String.valueOf(String.valueOf("=== 清算报告 (").concat(String.valueOf(pBizDate))).concat(String.valueOf(") ==="))).concat(String.valueOf(_chr(10)));
         if (!(java.util.Objects.equals(String.valueOf(pReportType).toUpperCase(), "SUMMARY"))) {
             // for rec in query: (       SELECT region_code,              COUNT(*) AS cnt,              SUM(settle_amount) AS amt,              AVG(fee_rate) AS avg_fee       FROM settlement       WHERE settle_date = v_date       GROUP BY region_code       HAVING COUNT(*) > 10       ORDER BY amt DESC     )
             List<Map<String, Object>> recList = warpdriverStressTestMapper.selectSpGotoSkipLogic_1(pReportType,  pBizDate,  vDate);
             if (recList == null) recList = new ArrayList<>();
             for (Map<String, Object> rec : recList) {
-                vDetail = String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(vDetail).concat(String.valueOf(rec.getOrDefault("regionCode", rec.get("region_code"))))).concat(String.valueOf("|"))).concat(String.valueOf(rec.get("cnt")))).concat(String.valueOf("|"))).concat(String.valueOf(rec.get("amt")))).concat(String.valueOf("|"))).concat(String.valueOf(rec.getOrDefault("avgFee", rec.get("avg_fee"))))).concat(String.valueOf(String.valueOf((char)(10))));
+                vDetail = String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(vDetail).concat(String.valueOf(rec.getOrDefault("regionCode", rec.get("region_code"))))).concat(String.valueOf("|"))).concat(String.valueOf(rec.get("cnt")))).concat(String.valueOf("|"))).concat(String.valueOf(rec.get("amt")))).concat(String.valueOf("|"))).concat(String.valueOf(rec.getOrDefault("avgFee", rec.get("avg_fee"))))).concat(String.valueOf(_chr(10)));
             }
         }
         if (java.util.Objects.equals(String.valueOf(pReportType).toUpperCase(), "SUMMARY")) {
-            vDetail = _strOrNull(warpdriverStressTestMapper.selectSettlement_1(pReportType,  pBizDate,  vDate));
+            { Object _strResult = warpdriverStressTestMapper.selectSettlement_1(pReportType,  pBizDate,  vDate); vDetail = (_strResult == null) ? null : String.valueOf(_strResult); }
         }
-        pContent.set(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(vHeader).concat(String.valueOf(vDetail))).concat(String.valueOf(String.valueOf((char)(10))))).concat(String.valueOf("Generated at:"))).concat(String.valueOf(new java.sql.Timestamp(System.currentTimeMillis())))));
+        pContent.set(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf(vHeader).concat(String.valueOf(vDetail))).concat(String.valueOf(_chr(10)))).concat(String.valueOf("Generated at:"))).concat(String.valueOf(new java.sql.Timestamp(System.currentTimeMillis())))));
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_goto_deep_escape (PROCEDURE) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:442-512
@@ -409,8 +409,8 @@ public class WarpdriverStressTestService {
             __st.riskRec = new HashMap<>();
             __st.stockRec = new HashMap<>();
             __st.vInvalid = 0;
-            __st.vScore = 0;
-            __st.vStock = 0;
+            __st.vScore = null;
+            __st.vStock = null;
             __st.__SQLERRM__ = "";
             __st.__SQLCODE__ = 0;
             mainLoop: while (true) {
@@ -418,16 +418,16 @@ public class WarpdriverStressTestService {
                     __st.mainRec = _mainRec;
                     for (Map<String, Object> _blackRec : java.util.Collections.<Map<String, Object>>emptyList()) {
                         __st.blackRec = _blackRec;
-                        __st.vInvalid = __st.vInvalid + 1;
+                        __st.vInvalid = ((java.util.Objects.isNull(__st.vInvalid)) ? null : ((__st.vInvalid + 1)));
                         warpdriverStressTestMapper.updateBulkOrders_4(__st.pBatchId,  __st.mainRec);
                         continue;
                     }
                     for (Map<String, Object> _riskRec : java.util.Collections.<Map<String, Object>>emptyList()) {
                         __st.riskRec = _riskRec;
                         try {
-                            { Object _val = warpdriverStressTestMapper.selectCustomerRisk_1(__st.pBatchId,  __st.mainRec,  __st.riskRec); if (_val != null) __st.vScore = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
-                            if (__st.vScore > java.util.Optional.ofNullable((Number) (__st.riskRec.get("threshold"))).map(Number::longValue).orElse(0L)) {
-                                __st.vInvalid = __st.vInvalid + 1;
+                            { Object _val = warpdriverStressTestMapper.selectCustomerRisk_1(__st.pBatchId,  __st.mainRec,  __st.riskRec); if (_val != null) { __st.vScore = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { __st.vScore = null; } }
+                            if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vScore)) ? (Boolean) null : Boolean.valueOf(__st.vScore > java.util.Optional.ofNullable((Number) (__st.riskRec.get("threshold"))).map(Number::longValue).orElse(0L))))) {
+                                __st.vInvalid = ((java.util.Objects.isNull(__st.vInvalid)) ? null : ((__st.vInvalid + 1)));
                                 warpdriverStressTestMapper.updateBulkOrders_5(__st.pBatchId,  __st.mainRec,  __st.riskRec);
                                 continue;
                             }
@@ -438,9 +438,9 @@ public class WarpdriverStressTestService {
                     }
                     for (Map<String, Object> _stockRec : java.util.Collections.<Map<String, Object>>emptyList()) {
                         __st.stockRec = _stockRec;
-                        { Object _val = warpdriverStressTestMapper.selectInventory_1(__st.pBatchId,  __st.stockRec); if (_val != null) __st.vStock = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
-                        if (__st.vStock < java.util.Optional.ofNullable((Number) (__st.stockRec.getOrDefault("requiredQty", __st.stockRec.get("required_qty")))).map(Number::longValue).orElse(0L)) {
-                            __st.vInvalid = __st.vInvalid + 1;
+                        { Object _val = warpdriverStressTestMapper.selectInventory_1(__st.pBatchId,  __st.stockRec); if (_val != null) { __st.vStock = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { __st.vStock = null; } }
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vStock)) ? (Boolean) null : Boolean.valueOf(__st.vStock < java.util.Optional.ofNullable((Number) (__st.stockRec.getOrDefault("requiredQty", __st.stockRec.get("required_qty")))).map(Number::longValue).orElse(0L))))) {
+                            __st.vInvalid = ((java.util.Objects.isNull(__st.vInvalid)) ? null : ((__st.vInvalid + 1)));
                             warpdriverStressTestMapper.updateBulkOrders_6(__st.pBatchId,  __st.mainRec,  __st.stockRec);
                             continue;
                         }
@@ -489,31 +489,31 @@ public class WarpdriverStressTestService {
             while (__st.running && __st._smGuard++ < 10000) {
                 switch (__st.currentState) {
                     case StateInit:
-                    if (java.util.Objects.equals(__st.pEvent, "SUBMIT")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "SUBMIT"))))) {
                         warpdriverStressTestMapper.updateOrders_16(__st.pOrderId,  __st.pEvent);
                         __st.vState = "PENDING";
                         __st.currentState = SpGotoStateMachineState.StatePending;
                         // UNREACHABLE: break;
-                    } else if (java.util.Objects.equals(__st.pEvent, "RESUME")) {
+                    } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "RESUME"))))) {
                         __st.currentState = SpGotoStateMachineState.StateCheck;
                         // UNREACHABLE: break;
                     }
                     __st.currentState = SpGotoStateMachineState.StateDone;
                     break;
                     case StatePending:
-                    if (java.util.Objects.equals(__st.pEvent, "PAY")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "PAY"))))) {
                         warpdriverStressTestMapper.updateOrders_17(__st.pOrderId,  __st.pEvent);
                         __st.vState = "PAID";
                         __st.currentState = SpGotoStateMachineState.StatePaid;
                         // UNREACHABLE: break;
-                    } else if (java.util.Objects.equals(__st.pEvent, "CANCEL")) {
+                    } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "CANCEL"))))) {
                         warpdriverStressTestMapper.updateOrders_18(__st.pOrderId,  __st.pEvent);
                         __st.vState = "CANCELLED";
                         __st.currentState = SpGotoStateMachineState.StateDone;
                         // UNREACHABLE: break;
-                    } else if (java.util.Objects.equals(__st.pEvent, "TIMEOUT")) {
-                        if (__st.vRetry < __st.vMaxRetry) {
-                            __st.vRetry = __st.vRetry + 1;
+                    } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "TIMEOUT"))))) {
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vRetry) || java.util.Objects.isNull(__st.vMaxRetry)) ? (Boolean) null : Boolean.valueOf(__st.vRetry < __st.vMaxRetry)))) {
+                            __st.vRetry = ((java.util.Objects.isNull(__st.vRetry)) ? null : ((__st.vRetry + 1)));
                             warpdriverStressTestMapper.updateOrders_19(__st.pOrderId,  __st.pEvent,  __st.vRetry);
                             __st.currentState = SpGotoStateMachineState.StatePending;
                             // UNREACHABLE: break;
@@ -527,12 +527,12 @@ public class WarpdriverStressTestService {
                     __st.currentState = SpGotoStateMachineState.StateDone;
                     break;
                     case StatePaid:
-                    if (java.util.Objects.equals(__st.pEvent, "SHIP")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "SHIP"))))) {
                         warpdriverStressTestMapper.updateOrders_21(__st.pOrderId,  __st.pEvent);
                         __st.vState = "SHIPPED";
                         __st.currentState = SpGotoStateMachineState.StateShipped;
                         // UNREACHABLE: break;
-                    } else if (java.util.Objects.equals(__st.pEvent, "REFUND_REQ")) {
+                    } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "REFUND_REQ"))))) {
                         warpdriverStressTestMapper.updateOrders_22(__st.pOrderId,  __st.pEvent);
                         __st.vState = "REFUNDING";
                         __st.currentState = SpGotoStateMachineState.StateRefunding;
@@ -541,10 +541,10 @@ public class WarpdriverStressTestService {
                     __st.currentState = SpGotoStateMachineState.StateDone;
                     break;
                     case StateShipped:
-                    if (java.util.Objects.equals(__st.pEvent, "DELIVER")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "DELIVER"))))) {
                         warpdriverStressTestMapper.updateOrders_23(__st.pOrderId,  __st.pEvent);
                         __st.vState = "COMPLETED";
-                    } else if (java.util.Objects.equals(__st.pEvent, "RETURN")) {
+                    } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "RETURN"))))) {
                         warpdriverStressTestMapper.updateOrders_24(__st.pOrderId,  __st.pEvent);
                         __st.vState = "REFUNDING";
                         __st.currentState = SpGotoStateMachineState.StateRefunding;
@@ -553,17 +553,17 @@ public class WarpdriverStressTestService {
                     __st.currentState = SpGotoStateMachineState.StateDone;
                     break;
                     case StateRefunding:
-                    if (java.util.Objects.equals(__st.pEvent, "REFUND_APPROVE")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "REFUND_APPROVE"))))) {
                         warpdriverStressTestMapper.updateOrders_25(__st.pOrderId,  __st.pEvent);
                         __st.vState = "REFUNDED";
                         __st.currentState = SpGotoStateMachineState.StateDone;
                         // UNREACHABLE: break;
-                    } else if (java.util.Objects.equals(__st.pEvent, "REFUND_REJECT")) {
+                    } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "REFUND_REJECT"))))) {
                         warpdriverStressTestMapper.updateOrders_26(__st.pOrderId,  __st.pEvent);
                         __st.vState = "PAID";
                         __st.currentState = SpGotoStateMachineState.StatePaid;
                         // UNREACHABLE: break;
-                    } else if (java.util.Objects.equals(__st.pEvent, "PARTIAL_REFUND")) {
+                    } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pEvent)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.pEvent, "PARTIAL_REFUND"))))) {
                         warpdriverStressTestMapper.updateOrders_27(__st.pOrderId,  __st.pEvent);
                         __st.vState = "PAID";
                         __st.currentState = SpGotoStateMachineState.StatePaid;
@@ -572,21 +572,21 @@ public class WarpdriverStressTestService {
                     __st.currentState = SpGotoStateMachineState.StateDone;
                     break;
                     case StateCheck:
-                    __st.vDbState = _strOrNull(warpdriverStressTestMapper.selectOrders_3(__st.pOrderId,  __st.pEvent));
+                    { Object _strResult = warpdriverStressTestMapper.selectOrders_3(__st.pOrderId,  __st.pEvent); __st.vDbState = (_strResult == null) ? null : String.valueOf(_strResult); }
                     __st.vState = String.valueOf(__st.vDbState);
-                    if (java.util.Objects.equals(__st.vDbState, "PENDING")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vDbState)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.vDbState, "PENDING"))))) {
                         __st.currentState = SpGotoStateMachineState.StatePending;
                         // UNREACHABLE: break;
                     }
-                    if (java.util.Objects.equals(__st.vDbState, "PAID")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vDbState)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.vDbState, "PAID"))))) {
                         __st.currentState = SpGotoStateMachineState.StatePaid;
                         // UNREACHABLE: break;
                     }
-                    if (java.util.Objects.equals(__st.vDbState, "SHIPPED")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vDbState)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.vDbState, "SHIPPED"))))) {
                         __st.currentState = SpGotoStateMachineState.StateShipped;
                         // UNREACHABLE: break;
                     }
-                    if (java.util.Objects.equals(__st.vDbState, "REFUNDING")) {
+                    if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.vDbState)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(__st.vDbState, "REFUNDING"))))) {
                         __st.currentState = SpGotoStateMachineState.StateRefunding;
                         // UNREACHABLE: break;
                     }
@@ -616,12 +616,12 @@ public class WarpdriverStressTestService {
     // Source: PKG_WARPDRIVER_STRESS_TEST.fn_recursive_tree_cleanup (FUNCTION) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:697-725
     @Transactional
     public Integer fnRecursiveTreeCleanup(long pParentId, int pDepth) {
+        Long vChildId = null;
         Integer vCount = 0;
         List<Map<String, Object>> vCurResult = null;
         int vCurIdx = 0;
         boolean found = false;
         int _loopGuard1 = 0;
-        Long vChildId = ((Number)(0L)).longValue();
         Object vCur = null;
         Object v_cur = null;
         if (pDepth > 10) {
@@ -636,13 +636,13 @@ public class WarpdriverStressTestService {
             if (found) {
                 Map<String, Object> _row = vCurResult.get(vCurIdx);
                 vCurIdx++;
-                vChildId = (_row.get("v_child_id") instanceof Number ? ((Number) _row.get("v_child_id")).longValue() : 0L);
+                vChildId = _toLong(_row.get("v_child_id"));
             }
-            if (!found) { break; }
-            vCount = vCount + this.fnRecursiveTreeCleanup(Long.valueOf(vChildId), pDepth + 1);
+            if (Boolean.TRUE.equals(_not3(found))) { break; }
+            vCount = ((java.util.Objects.isNull(vCount)) ? null : ((vCount + this.fnRecursiveTreeCleanup(Long.valueOf(vChildId), pDepth + 1))));
             warpdriverStressTestMapper.deleteTreeAttributes(pParentId,  pDepth,  vChildId);
             warpdriverStressTestMapper.deleteTreeNodes(pParentId,  pDepth,  vChildId);
-            vCount = vCount + 1;
+            vCount = ((java.util.Objects.isNull(vCount)) ? null : ((vCount + 1)));
         }
         // CLOSE v_cur;
         return vCount;
@@ -650,9 +650,9 @@ public class WarpdriverStressTestService {
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.fn_array_jsonb_processor (FUNCTION) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:730-764
     public String fnArrayJsonbProcessor(String pItems, java.math.BigDecimal pDiscount) {
-        Integer vIdx = 0;
+        Integer vIdx = null;
         String vItem = null;
-        java.math.BigDecimal vNewPrice = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vNewPrice = null;
         String vArr = String.valueOf(pItems);
         String vResult = String.valueOf("[]");
         if (java.util.Objects.equals(this.jsonbArrayLength(vArr), 0)) {
@@ -660,16 +660,16 @@ public class WarpdriverStressTestService {
         }
         for (vIdx = 0; vIdx <= this.jsonbArrayLength(vArr) - 1; vIdx++) {
             vItem = _strOrNull(this.jsonbGet(vArr, vIdx));
-            vNewPrice = java.math.BigDecimal.valueOf(((Number) java.util.Objects.requireNonNullElse((this.jsonbGetText(vItem, "price")), 0L)).longValue()).multiply((java.math.BigDecimal.valueOf(1).subtract(pDiscount)));
-            vResult = String.valueOf(String.valueOf(vResult).concat(_strOrNull(this.jsonbBuildObject(String.valueOf("product_id"), this.jsonbGetText(vItem, "product_id"), String.valueOf("original_price"), java.math.BigDecimal.valueOf(((Number) java.util.Objects.requireNonNullElse((this.jsonbGetText(vItem, "price")), 0L)).longValue()), String.valueOf("discount_rate"), pDiscount, String.valueOf("final_price"), vNewPrice.setScale((int)(long)(2), java.math.RoundingMode.HALF_UP), String.valueOf("processed_at"), new java.sql.Timestamp(System.currentTimeMillis())))));
+            vNewPrice = ((java.util.Objects.isNull((java.util.Objects.isNull(pDiscount)) ? null : (java.math.BigDecimal.valueOf(1).subtract(pDiscount)))) ? null : (java.math.BigDecimal.valueOf(((Number) java.util.Objects.requireNonNullElse((this.jsonbGetText(vItem, "price")), 0L)).longValue()).multiply((((java.util.Objects.isNull(pDiscount)) ? null : (java.math.BigDecimal.valueOf(1).subtract(pDiscount)))))));
+            vResult = String.valueOf(String.valueOf(vResult).concat(_strOrNull(this.jsonbBuildObject(String.valueOf("product_id"), this.jsonbGetText(vItem, "product_id"), String.valueOf("original_price"), java.math.BigDecimal.valueOf(((Number) java.util.Objects.requireNonNullElse((this.jsonbGetText(vItem, "price")), 0L)).longValue()), String.valueOf("discount_rate"), pDiscount, String.valueOf("final_price"), (java.util.Objects.isNull(vNewPrice) ? null : vNewPrice.setScale((int)(long)(2), java.math.RoundingMode.HALF_UP)), String.valueOf("processed_at"), new java.sql.Timestamp(System.currentTimeMillis())))));
         }
         return _strOrNull(this.jsonbBuildObject(String.valueOf("items"), vResult, String.valueOf("total_count"), this.jsonbArrayLength(vArr), String.valueOf("summary_discount"), pDiscount));
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.fn_multi_cursor_return (FUNCTION) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:769-796
     public Integer fnMultiCursorReturn(long pCustomerId, AtomicReference<Object> pCurOrders, AtomicReference<Object> pCurPayments) {
-        Integer vOrderCnt = 0;
-        Integer vPayCnt = 0;
+        Integer vOrderCnt = null;
+        Integer vPayCnt = null;
         List<Map<String, Object>> pCurOrdersResult = null;
         int pCurOrdersIdx = 0;
         List<Map<String, Object>> pCurPaymentsResult = null;
@@ -682,9 +682,9 @@ public class WarpdriverStressTestService {
         pCurPaymentsResult = warpdriverStressTestMapper.selectFnMultiCursorReturn_1(pCustomerId);
         if (pCurPaymentsResult == null) pCurPaymentsResult = new java.util.ArrayList<>();
         pCurPaymentsIdx = 0;
-        { Object _val = warpdriverStressTestMapper.selectOrders_4(pCustomerId); if (_val != null) vOrderCnt = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
-        { Object _val = warpdriverStressTestMapper.selectPayments(pCustomerId); if (_val != null) vPayCnt = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
-        return vOrderCnt + vPayCnt;
+        { Object _val = warpdriverStressTestMapper.selectOrders_4(pCustomerId); if (_val != null) { vOrderCnt = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vOrderCnt = null; } }
+        { Object _val = warpdriverStressTestMapper.selectPayments(pCustomerId); if (_val != null) { vPayCnt = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vPayCnt = null; } }
+        return ((java.util.Objects.isNull(vOrderCnt) || java.util.Objects.isNull(vPayCnt)) ? null : ((vOrderCnt + vPayCnt)));
     }
 
     // Source: PKG_WARPDRIVER_STRESS_TEST.sp_savepoint_hell (PROCEDURE) — {FIXTURES_ROOT}/PKG_WARPDRIVER_STRESS_TEST.sql:801-863
@@ -708,7 +708,7 @@ public class WarpdriverStressTestService {
         __st.pAmount = pAmount;
         __st.pFinalBal = pFinalBal;
         transactionTemplate.executeWithoutResult(txStatus -> {
-            __st.vBalance = java.math.BigDecimal.ZERO;
+            __st.vBalance = null;
             __st.vIns = null;
             __st.vSp1 = null;
             __st.vSp2 = null;
@@ -717,7 +717,7 @@ public class WarpdriverStressTestService {
             __st.__SQLCODE__ = 0;
             transactionTemplate.executeWithoutResult(txStatus1 -> {
                 try {
-                    { Object _val = warpdriverStressTestMapper.selectAccounts(__st.pAccountId,  __st.pAmount); if (_val != null) __st.vBalance = (java.math.BigDecimal) _val; }
+                    { Object _val = warpdriverStressTestMapper.selectAccounts(__st.pAccountId,  __st.pAmount); if (_val != null) { __st.vBalance = (java.math.BigDecimal) _val; } else { __st.vBalance = null; } }
                     __st.vSp1 = String.valueOf("sp_pre_").concat(String.valueOf(__st.pAccountId));
                     // SQL: SAVEPOINT ${__st.vSp1}
                     warpdriverStressTestMapper.updateAccounts_2(__st.pAccountId,  __st.pAmount);
@@ -725,7 +725,7 @@ public class WarpdriverStressTestService {
                     // SQL: SAVEPOINT ${__st.vSp2}
                     warpdriverStressTestMapper.insertAccountJournal(__st.pAccountId,  __st.pAmount);
                     transactionTemplate.executeWithoutResult(txStatus2 -> {
-                        if (__st.pAmount.compareTo(__st.vBalance) > 0) {
+                        if (Boolean.TRUE.equals(((java.util.Objects.isNull(__st.pAmount) || java.util.Objects.isNull(__st.vBalance)) ? (Boolean) null : Boolean.valueOf(__st.pAmount.compareTo(__st.vBalance) > 0)))) {
                             // SQL: ROLLBACK TO SAVEPOINT ${__st.vSp1}
                             warpdriverStressTestMapper.updateAccounts_3(__st.pAccountId,  __st.pAmount);
                             warpdriverStressTestMapper.insertRiskEvents(__st.pAccountId,  __st.pAmount);
@@ -747,7 +747,7 @@ public class WarpdriverStressTestService {
                         // TODO: EXECUTE v_sp3 — could not resolve SQL string
                     }
                     // COMMIT → tx segment
-                    __st.pFinalBal.set(new java.math.BigDecimal(_strOrNull(warpdriverStressTestMapper.selectAccounts_1(__st.pAccountId,  __st.pAmount))));
+                    { Object _outVal = warpdriverStressTestMapper.selectAccounts_1(__st.pAccountId,  __st.pAmount); __st.pFinalBal.set(_outVal == null ? null : new java.math.BigDecimal(String.valueOf(_outVal))); }
                 } catch (Exception __e2) {
                     __st.__SQLERRM__ = __e2.getMessage();
                     __st.__SQLCODE__ = -1;
@@ -781,6 +781,25 @@ public class WarpdriverStressTestService {
 
     private static String _strOrNull(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    private static Boolean _or3(Boolean a, Boolean b) {
+        if (Boolean.TRUE.equals(a) || Boolean.TRUE.equals(b)) return Boolean.TRUE;
+        if (a == null || b == null) return null;
+        return Boolean.FALSE;
+    }
+
+    private static Boolean _not3(Boolean a) {
+        return a == null ? null : !a;
+    }
+
+    private static String _chr(Object v) {
+        if (v == null) return null;
+        int code;
+        if (v instanceof Number) code = ((Number) v).intValue();
+        else if (v instanceof Character) code = (Character) v;
+        else code = Integer.parseInt(String.valueOf(v).trim());
+        return String.valueOf((char) code);
     }
 
     private static Long _toLong(Object v) {

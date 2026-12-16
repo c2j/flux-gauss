@@ -24,13 +24,13 @@ public class Issue34OrderService {
     // Source: pkg_issue34_order.proc_create_order (PROCEDURE) — {FIXTURES_ROOT}/issue_34_35_dto_naming.sql:71-114
     @Transactional
     public void procCreateOrder(String pCustomerName, String pProductCode, int pQuantity, java.math.BigDecimal pUnitPrice, String pCreatedBy, AtomicReference<Long> pOrderId, AtomicReference<java.math.BigDecimal> pTotalAmount, AtomicReference<String> pStatusMsg) {
-        java.math.BigDecimal vAmount = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vAmount = null;
+        Long vOrderId = null;
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
-        Long vOrderId = ((Number)(0L)).longValue();
         try {
-            { Object _val = issue34OrderMapper.selectTIssue34Order(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy); if (_val != null) vOrderId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
-            vAmount = java.math.BigDecimal.valueOf(pQuantity).multiply(pUnitPrice);
+            { Object _val = issue34OrderMapper.selectTIssue34Order(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy); if (_val != null) { vOrderId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); } else { vOrderId = null; } }
+            vAmount = ((java.util.Objects.isNull(pUnitPrice)) ? null : (java.math.BigDecimal.valueOf(pQuantity).multiply(pUnitPrice)));
             issue34OrderMapper.insertTIssue34Order(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy,  vAmount,  vOrderId);
             issue34OrderMapper.insertTIssue34OrderLog(pCustomerName,  pProductCode,  pQuantity,  pUnitPrice,  pCreatedBy,  vOrderId);
             pOrderId.set(Long.valueOf(vOrderId));
@@ -47,20 +47,16 @@ public class Issue34OrderService {
     // Source: pkg_issue34_order.proc_query_order_stats (PROCEDURE) — {FIXTURES_ROOT}/issue_34_35_dto_naming.sql:117-143
     public void procQueryOrderStats(String pStatus, java.math.BigDecimal pMinAmount, AtomicReference<Integer> pOrderCount, AtomicReference<java.math.BigDecimal> pTotalRevenue, AtomicReference<java.math.BigDecimal> pAvgAmount) {
         pOrderCount.set((Integer) issue34OrderMapper.selectTIssue34Order_1(pStatus,  pMinAmount));
-        pTotalRevenue.set(new java.math.BigDecimal(_strOrNull(issue34OrderMapper.selectTIssue34Order_2(pStatus,  pMinAmount))));
-        pAvgAmount.set(new java.math.BigDecimal(_strOrNull(issue34OrderMapper.selectTIssue34Order_3(pStatus,  pMinAmount))));
+        { Object _outVal = issue34OrderMapper.selectTIssue34Order_2(pStatus,  pMinAmount); pTotalRevenue.set(_outVal == null ? null : new java.math.BigDecimal(String.valueOf(_outVal))); }
+        { Object _outVal = issue34OrderMapper.selectTIssue34Order_3(pStatus,  pMinAmount); pAvgAmount.set(_outVal == null ? null : new java.math.BigDecimal(String.valueOf(_outVal))); }
     }
 
     // Source: pkg_issue34_order.proc_update_order (PROCEDURE) — {FIXTURES_ROOT}/issue_34_35_dto_naming.sql:146-175
     @Transactional
     public void procUpdateOrder(long pOrderId, String pNewStatus, String pUpdatedBy, AtomicReference<String> pOldStatus, AtomicReference<Integer> pRowsUpdated) {
-        pOldStatus.set(_strOrNull(issue34OrderMapper.selectTIssue34Order_4(pOrderId,  pNewStatus,  pUpdatedBy)));
+        { Object _outVal = issue34OrderMapper.selectTIssue34Order_4(pOrderId,  pNewStatus,  pUpdatedBy); pOldStatus.set(_outVal == null ? null : String.valueOf(_outVal)); }
         issue34OrderMapper.updateTIssue34Order(pOrderId,  pNewStatus,  pUpdatedBy);
         pRowsUpdated.set((Integer) issue34OrderMapper.selectTIssue34Order_5(pOrderId,  pNewStatus,  pUpdatedBy));
         issue34OrderMapper.insertTIssue34OrderLog_1(pOrderId,  pNewStatus,  pUpdatedBy,  pOldStatus.get());
-    }
-
-    private static String _strOrNull(Object v) {
-        return v == null ? null : String.valueOf(v);
     }
 }

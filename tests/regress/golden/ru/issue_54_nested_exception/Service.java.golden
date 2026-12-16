@@ -26,7 +26,7 @@ public class Issue54NestedExcService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            vData = _strOrNull(issue54NestedExcMapper.selectTIssue54Data());
+            { Object _strResult = issue54NestedExcMapper.selectTIssue54Data(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
             if (vData == null) {
                 vMsg = "no_config";
             }
@@ -34,7 +34,7 @@ public class Issue54NestedExcService {
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
             try {
-                vData = _strOrNull(issue54NestedExcMapper.selectTIssue54Data_1());
+                { Object _strResult = issue54NestedExcMapper.selectTIssue54Data_1(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
                 pResult.set("fallback_ok");
             } catch (Exception __e2) {
                 __SQLERRM__ = __e2.getMessage();
@@ -53,13 +53,13 @@ public class Issue54NestedExcService {
         try {
             vVal = "start";
             try {
-                vTmp = _strOrNull(issue54NestedExcMapper.selectTIssue54Data_2());
+                { Object _strResult = issue54NestedExcMapper.selectTIssue54Data_2(); vTmp = (_strResult == null) ? null : String.valueOf(_strResult); }
                 vVal = String.valueOf(vTmp);
             } catch (Exception __e1) {
                 __SQLERRM__ = __e1.getMessage();
                 __SQLCODE__ = -1;
                 try {
-                    vTmp = _strOrNull(issue54NestedExcMapper.selectTIssue54Data_3());
+                    { Object _strResult = issue54NestedExcMapper.selectTIssue54Data_3(); vTmp = (_strResult == null) ? null : String.valueOf(_strResult); }
                     vVal = String.valueOf(vTmp);
                 } catch (Exception __e2) {
                     __SQLERRM__ = __e2.getMessage();
@@ -73,9 +73,5 @@ public class Issue54NestedExcService {
             __SQLCODE__ = -1;
             pResult.set("outer_fallback");
         }
-    }
-
-    private static String _strOrNull(Object v) {
-        return v == null ? null : String.valueOf(v);
     }
 }

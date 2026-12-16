@@ -21,8 +21,8 @@ public class Issue144BindIndexService {
     // Source: issue_144_bind_index.prc_bind_index (PROCEDURE) — {FIXTURES_ROOT}/issue_144_bind_index.sql:13-37
     public void prcBindIndex(String pSeqno, String pFundId) {
         String vCol = null;
+        Long vParaNum = null;
         String vSql = null;
-        Long vParaNum = ((Number)(0L)).longValue();
         String vXmlTmp = null;
         vCol = "pk_id";
         vParaNum = Long.valueOf(2);
@@ -34,7 +34,7 @@ public class Issue144BindIndexService {
             }
         }
         vSql = vSql.replace(":element_name", "col_a as \"A\"");
-        if (java.util.Objects.equals(vParaNum, 1L)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vParaNum)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vParaNum, 1L))))) {
             issue144BindIndexMapper.selectPrcBindIndex(pSeqno,  pFundId,  "col_a as \"A\"");
         } else {
             issue144BindIndexMapper.selectPrcBindIndex_1(pSeqno,  pFundId,  "col_a as \"A\"");

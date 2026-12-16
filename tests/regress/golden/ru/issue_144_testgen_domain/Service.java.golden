@@ -23,11 +23,11 @@ public class Issue144TestgenDomainService {
 
     // Source: issue_144_testgen_domain.fnc_pick_day (FUNCTION) — {FIXTURES_ROOT}/issue_144_testgen_domain.sql:22-43
     public String fncPickDay(String pMode, String pStartDate, String pEndDate) {
+        Long vCnt = null;
         String vDay = null;
-        Long vCnt = ((Number)(0L)).longValue();
-        if (java.util.Objects.equals(pMode, "FAST")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pMode)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pMode, "FAST"))))) {
             vDay = String.valueOf(pStartDate);
-        } else if (java.util.Objects.equals(pMode, "SLOW")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pMode)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pMode, "SLOW"))))) {
             vDay = String.valueOf(pEndDate);
         } else {
             vDay = "00000000";
@@ -64,10 +64,13 @@ public class Issue144TestgenDomainService {
         if (_row != null) {
             vStatus = (_row.get("v_status") instanceof String ? (String) _row.get("v_status") : _row.get("v_status") != null ? String.valueOf(_row.get("v_status")) : null);
             vMsg = (_row.get("v_msg") instanceof String ? (String) _row.get("v_msg") : _row.get("v_msg") != null ? String.valueOf(_row.get("v_msg")) : null);
+        } else {
+            vStatus = null;
+            vMsg = null;
         }
-        if (Arrays.asList("1", "3").contains(vStatus)) {
+        if (Boolean.TRUE.equals(Arrays.asList("1", "3").contains(vStatus))) {
             vMsg = "send";
-        } else if (java.util.Objects.equals(vStatus, "9")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(vStatus)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vStatus, "9"))))) {
             vMsg = "reject";
         } else {
             vMsg = "skip";

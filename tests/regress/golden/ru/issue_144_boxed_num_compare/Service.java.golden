@@ -20,46 +20,46 @@ public class BoxedService {
 
     // Source: pkg_boxed.prc (PROCEDURE) — {FIXTURES_ROOT}/issue_144_boxed_num_compare.sql:19-58
     public void prc(long pN, String pS) {
-        Double vD = 0.0d;
-        Integer vI = 0;
-        Integer vJ = 0;
-        Long vA = ((Number)(0L)).longValue();
-        Long vB = ((Number)(0L)).longValue();
-        Long vFlag = ((Number)(0L)).longValue();
-        Long vN2 = ((Number)(0L)).longValue();
-        Long vR = ((Number)(0L)).longValue();
+        Long vA = null;
+        Long vB = null;
+        Double vD = null;
+        Long vFlag = null;
+        Integer vI = null;
+        Integer vJ = null;
+        Long vN2 = null;
+        Long vR = null;
         vA = Long.valueOf(1000);
         vB = Long.valueOf(1000);
         vI = 7;
         vJ = 7;
-        if (java.util.Objects.equals(vA, vB)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vA) || java.util.Objects.isNull(vB)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vA, vB))))) {
             vFlag = Long.valueOf(1);
         }
-        if (!java.util.Objects.equals(vA, vB)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vA) || java.util.Objects.isNull(vB)) ? (Boolean) null : Boolean.valueOf(!java.util.Objects.equals(vA, vB))))) {
             vFlag = Long.valueOf(2);
         }
-        if (java.util.Objects.equals(vI, vJ)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vI) || java.util.Objects.isNull(vJ)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vI, vJ))))) {
             vFlag = Long.valueOf(3);
         }
-        if (java.util.Objects.equals(vA, 1000L)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vA)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vA, 1000L))))) {
             vFlag = Long.valueOf(4);
         }
         vR = ((Number)((vA == vB ? 1 : 0))).longValue();
         vR = ((Number)((vA == 1000 ? 1 : 0))).longValue();
-        vR = ((Number)((vA == vI ? 1 : 0))).longValue();
-        if (java.util.Objects.equals(pS, "5")) {
+        vR = ((Number)((((java.util.Objects.isNull(vA) || java.util.Objects.isNull(vI)) ? (Boolean) null : Boolean.valueOf(vA == vI)) ? 1 : 0))).longValue();
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pS)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pS, "5"))))) {
             vFlag = Long.valueOf(5);
         }
         vD = 1.5;
-        if (Double.parseDouble(pS) == vD) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pS) || java.util.Objects.isNull(vD)) ? (Boolean) null : Boolean.valueOf(Double.parseDouble(pS) == vD)))) {
             vFlag = Long.valueOf(8);
         }
         vN2 = _toLong(pS);
         vA = 0L;
-        if (java.util.Objects.equals(vA, 1L)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vA)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vA, 1L))))) {
             vFlag = Long.valueOf(6);
         }
-        if (!java.util.Objects.equals(vA, 1L)) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vA)) ? (Boolean) null : Boolean.valueOf(!java.util.Objects.equals(vA, 1L))))) {
             vFlag = Long.valueOf(7);
         }
     }

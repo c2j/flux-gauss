@@ -20,7 +20,7 @@ public class Issue143subService {
 
     // Source: pkg_issue143sub.f_any (FUNCTION) — {FIXTURES_ROOT}/issue_143_sublink.sql:10-16
     public Long fAny(long pValue) {
-        if (_unsupportedScalarSublink("pkg_issue143sub.f_any")) {
+        if (Boolean.TRUE.equals(_unsupportedScalarSublink("pkg_issue143sub.f_any"))) {
             return Long.valueOf(1);
         }
         return Long.valueOf(0);

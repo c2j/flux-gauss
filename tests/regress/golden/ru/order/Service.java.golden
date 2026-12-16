@@ -31,12 +31,15 @@ public class OrderService {
     // Source: pkg_order.cancel_order (PROCEDURE) — {FIXTURES_ROOT}/pkg_order.sql:14-29
     @Transactional
     public void cancelOrder(long pOrderId) {
-        Integer vQty = 0;
-        Long vProductId = ((Number)(0L)).longValue();
+        Long vProductId = null;
+        Integer vQty = null;
         Object _row_obj = orderMapper.selectTOrders(pOrderId,  vProductId,  vQty); Map<String, Object> _row = (_row_obj instanceof java.util.Map) ? (java.util.Map<String, Object>) _row_obj : null;
         if (_row != null) {
-            vProductId = (_row.get("v_product_id") instanceof Number ? ((Number) _row.get("v_product_id")).longValue() : 0L);
-            vQty = (_row.get("v_qty") instanceof Number ? ((Number) _row.get("v_qty")).intValue() : 0);
+            vProductId = _toLong(_row.get("v_product_id"));
+            vQty = _toInteger(_row.get("v_qty"));
+        } else {
+            vProductId = null;
+            vQty = null;
         }
         // CALL pkg_inventory.release_stock(vProductId, vQty)
         orderMapper.updateTOrders(pOrderId);
@@ -66,5 +69,25 @@ public class OrderService {
 
     private static <T> T fluxgaussUnresolvedFn(String fn, String caller, int line) {
         throw new UnsupportedOperationException("unresolved PL/pgSQL function " + fn + " invoked by " + caller + " (source line " + line + ")");
+    }
+
+    private static Long _toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof Character) return (long) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Long.parseLong(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Long from '" + _s + "'", e); }
+    }
+
+    private static Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Integer.parseInt(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Integer from '" + _s + "'", e); }
     }
 }

@@ -22,17 +22,17 @@ public class Issue48CompareService {
 
     // Source: pkg_issue48_compare.proc_check_pro_id (PROCEDURE) — {FIXTURES_ROOT}/issue_48_long_compareto_string.sql:51-75
     public void procCheckProId(long pProId, AtomicReference<String> pResult) {
-        Integer vCount = 0;
-        Long vProId = ((Number)(0L)).longValue();
+        Integer vCount = null;
+        Long vProId = null;
         vProId = pProId;
-        if (java.util.Objects.equals(vProId, "9999")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vProId)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vProId, "9999"))))) {
             pResult.set("MATCH_9999");
-        } else if (java.util.Objects.equals(vProId, "350")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(vProId)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(vProId, "350"))))) {
             pResult.set("MATCH_350");
         } else {
             pResult.set("NO_MATCH");
         }
-        { Object _val = issue48CompareMapper.selectDual(pProId); if (_val != null) vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
+        { Object _val = issue48CompareMapper.selectDual(pProId); if (_val != null) { vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vCount = null; } }
     }
 
     // Source: pkg_issue48_compare.proc_check_count (PROCEDURE) — {FIXTURES_ROOT}/issue_48_long_compareto_string.sql:80-95
@@ -50,11 +50,11 @@ public class Issue48CompareService {
 
     // Source: pkg_issue48_compare.proc_check_status (PROCEDURE) — {FIXTURES_ROOT}/issue_48_long_compareto_string.sql:100-116
     public void procCheckStatus(String pStatus, AtomicReference<Integer> pCode) {
-        if (java.util.Objects.equals(pStatus, "0")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pStatus)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pStatus, "0"))))) {
             pCode.set(0);
-        } else if (java.util.Objects.equals(pStatus, "1")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pStatus)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pStatus, "1"))))) {
             pCode.set(1);
-        } else if (java.util.Objects.equals(pStatus, "2")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pStatus)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pStatus, "2"))))) {
             pCode.set(2);
         } else {
             pCode.set((-1));
@@ -63,9 +63,9 @@ public class Issue48CompareService {
 
     // Source: pkg_issue48_compare.proc_compare_level (PROCEDURE) — {FIXTURES_ROOT}/issue_48_long_compareto_string.sql:122-135
     public void procCompareLevel(java.math.BigDecimal pLevel, String pThreshold, AtomicReference<String> pResult) {
-        if (pLevel.compareTo(new java.math.BigDecimal(pThreshold)) >= 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pLevel) || java.util.Objects.isNull(pThreshold)) ? (Boolean) null : Boolean.valueOf(pLevel.compareTo(new java.math.BigDecimal(pThreshold)) >= 0)))) {
             pResult.set("ABOVE");
-        } else if (pLevel.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pLevel)) ? (Boolean) null : Boolean.valueOf(pLevel.compareTo(java.math.BigDecimal.valueOf(0)) > 0)))) {
             pResult.set("POSITIVE");
         } else {
             pResult.set("ZERO_OR_NEGATIVE");

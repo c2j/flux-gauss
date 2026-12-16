@@ -33,7 +33,7 @@ public class ComplexClearingPkgService {
     private static final Throwable eTriggerRecursion = null;
     private static String gAuditTrail = "";
     private static String gDdlStack = "";
-    private static final Long gLastTradeId = 0L;
+    private static final Long gLastTradeId = null;
     private static final Integer gLoopCounter = 0;
     private static Boolean gMutatingTableGuard = false;
     private static final java.util.List<java.util.List<java.math.BigDecimal>> gPrivateCache = new java.util.ArrayList<>();
@@ -54,7 +54,7 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.私有函数_居然支持$特殊字符# (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:90-91
     public java.math.BigDecimal _unnamed(java.math.BigDecimal pInput) {
-        return pInput.multiply((java.math.BigDecimal.valueOf(1).add(cEpsilon)));
+        return ((java.util.Objects.isNull(pInput) || java.util.Objects.isNull((java.util.Objects.isNull(cEpsilon)) ? null : (java.math.BigDecimal.valueOf(1).add(cEpsilon)))) ? null : (pInput.multiply((((java.util.Objects.isNull(cEpsilon)) ? null : (java.math.BigDecimal.valueOf(1).add(cEpsilon)))))));
     }
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:93-93
@@ -64,17 +64,17 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:95-100
     public java.math.BigDecimal calcFee(java.math.BigDecimal pAmount, int pVipLevel) {
-        java.math.BigDecimal vRate = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vRate = null;
         vRate = java.math.BigDecimal.valueOf((pVipLevel == 1 ? 0.0015 : pVipLevel == 2 ? 0.0010 : pVipLevel == 3 ? 0.0005 : 0.0020));
-        return pAmount.multiply(vRate).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP);
+        return (java.util.Objects.isNull(((java.util.Objects.isNull(pAmount) || java.util.Objects.isNull(vRate)) ? null : (pAmount.multiply(vRate)))) ? null : ((java.util.Objects.isNull(pAmount) || java.util.Objects.isNull(vRate)) ? null : (pAmount.multiply(vRate))).setScale((int)(long)(2), java.math.RoundingMode.HALF_UP));
     }
 
     // Source: complex_clearing_pkg.calc_fee (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:102-107
     public java.math.BigDecimal calcFee(java.math.BigDecimal pAmount, java.math.BigDecimal pDiscountRate, boolean pApplyCeil) {
-        java.math.BigDecimal vRaw = java.math.BigDecimal.ZERO;
-        vRaw = pAmount.multiply(pDiscountRate);
+        java.math.BigDecimal vRaw = null;
+        vRaw = ((java.util.Objects.isNull(pAmount) || java.util.Objects.isNull(pDiscountRate)) ? null : (pAmount.multiply(pDiscountRate)));
         if (Boolean.TRUE.equals(pApplyCeil)) {
-            return vRaw.setScale(0, java.math.RoundingMode.CEILING);
+            return (java.util.Objects.isNull(vRaw) ? null : vRaw.setScale(0, java.math.RoundingMode.CEILING));
         } else {
             return vRaw;
         }
@@ -114,12 +114,12 @@ public class ComplexClearingPkgService {
     // Source: complex_clearing_pkg.recursive_validate (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:121-150
     public String recursiveValidate(long pTradeId, int pDepth) {
         String vChain = "";
+        Long vParentId = null;
         String vResult = null;
-        Long vParentId = ((Number)(0L)).longValue();
         if (pDepth > 10) {
-            log.info("e_trigger_recursion");
+            throw new BusinessException("e_trigger_recursion", String.valueOf("Validation depth exceeded for trade ").concat(String.valueOf(pTradeId)));
         }
-        { Object _val = complexClearingPkgMapper.selectTradeRecord(pTradeId,  pDepth); if (_val != null) vParentId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        { Object _val = complexClearingPkgMapper.selectTradeRecord(pTradeId,  pDepth); if (_val != null) { vParentId = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); } else { vParentId = null; } }
         if (vParentId != null) {
             vResult = _strOrNull(this.recursiveValidate(Long.valueOf(vParentId), pDepth + 1));
             vChain = String.valueOf(String.valueOf(pTradeId).concat(String.valueOf("->"))).concat(String.valueOf(vResult));
@@ -134,20 +134,20 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.check_cross_table_consistency (FUNCTION) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:155-203
     public Boolean checkCrossTableConsistency(Long pAccountId, int pCheckMode) {
-        java.math.BigDecimal vBalance = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vDiff = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vThreshold = java.math.BigDecimal.ZERO;
-        java.math.BigDecimal vTradeSum = java.math.BigDecimal.ZERO;
-        if (gMutatingTableGuard) {
+        java.math.BigDecimal vBalance = null;
+        java.math.BigDecimal vDiff = null;
+        java.math.BigDecimal vThreshold = null;
+        java.math.BigDecimal vTradeSum = null;
+        if (Boolean.TRUE.equals(gMutatingTableGuard)) {
             this.logAuditAutonomous(String.valueOf("Mutating table guard hit for account ").concat(String.valueOf(pAccountId)), "WARN");
             return true;
         }
         gMutatingTableGuard = true;
-        { Object _val = complexClearingPkgMapper.selectAccount(pAccountId,  pCheckMode); if (_val != null) vBalance = (java.math.BigDecimal) _val; }
-        { Object _val = complexClearingPkgMapper.selectTradeRecord_1(pAccountId,  pCheckMode); if (_val != null) vTradeSum = (java.math.BigDecimal) _val; }
-        vDiff = vBalance.subtract(vTradeSum).abs();
+        { Object _val = complexClearingPkgMapper.selectAccount(pAccountId,  pCheckMode); if (_val != null) { vBalance = (java.math.BigDecimal) _val; } else { vBalance = null; } }
+        { Object _val = complexClearingPkgMapper.selectTradeRecord_1(pAccountId,  pCheckMode); if (_val != null) { vTradeSum = (java.math.BigDecimal) _val; } else { vTradeSum = null; } }
+        vDiff = (java.util.Objects.isNull(((java.util.Objects.isNull(vBalance) || java.util.Objects.isNull(vTradeSum)) ? null : (vBalance.subtract(vTradeSum)))) ? null : ((java.util.Objects.isNull(vBalance) || java.util.Objects.isNull(vTradeSum)) ? null : (vBalance.subtract(vTradeSum))).abs());
         vThreshold = (pCheckMode == 1 ? cEpsilon : pCheckMode == 2 ? java.math.BigDecimal.valueOf(1.0) : java.math.BigDecimal.valueOf(999999999));
-        if (vDiff.compareTo(vThreshold) > 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vDiff) || java.util.Objects.isNull(vThreshold)) ? (Boolean) null : Boolean.valueOf(vDiff.compareTo(vThreshold) > 0)))) {
             if (pCheckMode == 3) {
                 this.logAuditAutonomous(String.valueOf(String.valueOf(String.valueOf("Consistency mismatch: account=").concat(String.valueOf(pAccountId))).concat(String.valueOf(" diff="))).concat(String.valueOf(vDiff)), "WARN");
                 return true;
@@ -168,18 +168,18 @@ public class ComplexClearingPkgService {
     // Source: complex_clearing_pkg.handle_account_change (PROCEDURE) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:380-418
     @Transactional
     public void handleAccountChange(String pOp, Map<String, Object> pOldRec, Map<String, Object> pNewRec, boolean pCascade) {
-        java.math.BigDecimal vDelta = java.math.BigDecimal.ZERO;
-        Integer vRelatedCount = 0;
-        if ((gTriggerDepth > 3 && pCascade)) {
+        java.math.BigDecimal vDelta = null;
+        Integer vRelatedCount = null;
+        if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(gTriggerDepth)) ? (Boolean) null : Boolean.valueOf(gTriggerDepth > 3)), pCascade))) {
             this.logAuditAutonomous(String.valueOf("Account cascade suppressed at depth ").concat(String.valueOf(gTriggerDepth)), "WARN");
             return;
         }
-        if ((java.util.Objects.equals(pOp, "UPDATE") && pNewRec.getOrDefault("accountId", pNewRec.get("account_id")) != null)) {
-            { Object _val = complexClearingPkgMapper.selectTradeRecord_2(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) vDelta = (java.math.BigDecimal) _val; }
-            if (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance")))).abs().compareTo(java.math.BigDecimal.valueOf(1.0)) > 0) {
+        if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(pOp)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pOp, "UPDATE"))), pNewRec.getOrDefault("accountId", pNewRec.get("account_id")) != null))) {
+            { Object _val = complexClearingPkgMapper.selectTradeRecord_2(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) { vDelta = (java.math.BigDecimal) _val; } else { vDelta = null; } }
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(java.util.Objects.isNull(((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance"))))))) ? null : ((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance")))))).abs())) ? (Boolean) null : Boolean.valueOf((java.util.Objects.isNull(((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance"))))))) ? null : ((java.util.Objects.isNull(vDelta)) ? null : (vDelta.subtract(new java.math.BigDecimal(String.valueOf(pNewRec.get("balance")))))).abs()).compareTo(java.math.BigDecimal.valueOf(1.0)) > 0)))) {
                 complexClearingPkgMapper.updateAccount(pOp,  pOldRec,  pNewRec,  pCascade);
-                { Object _val = complexClearingPkgMapper.selectTradeRecord_3(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) vRelatedCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
-                if (vRelatedCount > 0) {
+                { Object _val = complexClearingPkgMapper.selectTradeRecord_3(pOp,  pOldRec,  pNewRec,  pCascade); if (_val != null) { vRelatedCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vRelatedCount = null; } }
+                if (Boolean.TRUE.equals(((java.util.Objects.isNull(vRelatedCount)) ? (Boolean) null : Boolean.valueOf(vRelatedCount > 0)))) {
                     this.logAuditAutonomous(String.valueOf(String.valueOf(String.valueOf(String.valueOf("Account ").concat(String.valueOf(pNewRec.getOrDefault("accountId", pNewRec.get("account_id"))))).concat(String.valueOf(" has "))).concat(String.valueOf(vRelatedCount))).concat(String.valueOf(" disputed trades")), "WARN");
                 }
             }
@@ -191,12 +191,12 @@ public class ComplexClearingPkgService {
     public void handleDdlEvent(String pTag, String pObjectName, String pObjectType, String pCommand) {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
-        gDdlStack = String.valueOf(String.valueOf(String.valueOf(String.valueOf(gDdlStack).concat(String.valueOf(String.valueOf((char)(10))))).concat(String.valueOf(pTag))).concat(String.valueOf(":"))).concat(String.valueOf(pObjectName));
-        if ((pTag.contains("DROP") && pObjectName.contains("trade"))) {
-            log.info("e_ddl_intercept");
+        gDdlStack = String.valueOf(String.valueOf(String.valueOf(String.valueOf(gDdlStack).concat(String.valueOf(_chr(10)))).concat(String.valueOf(pTag))).concat(String.valueOf(":"))).concat(String.valueOf(pObjectName));
+        if (Boolean.TRUE.equals(_and3(pTag.contains("DROP"), pObjectName.contains("trade")))) {
+            throw new BusinessException("e_ddl_intercept", String.valueOf("DDL intercept: Cannot drop trade-related objects. Command: ").concat(String.valueOf(pCommand)));
         }
         this.logAuditAutonomous(String.valueOf(String.valueOf(String.valueOf(String.valueOf(String.valueOf("DDL executed: ").concat(String.valueOf(pTag))).concat(String.valueOf(" on "))).concat(String.valueOf(pObjectType))).concat(String.valueOf(" "))).concat(String.valueOf(pObjectName)), "INFO");
-        if ((java.util.Objects.equals(pTag, "CREATE TABLE") && !pObjectName.matches("pg..*"))) {
+        if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(pTag)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pTag, "CREATE TABLE"))), !pObjectName.matches("pg..*")))) {
             try {
                 complexClearingPkgMapper.updateHandleDdlEvent(pTag,  pObjectName,  pObjectType,  pCommand);
                 complexClearingPkgMapper.updateHandleDdlEvent_1(pTag,  pObjectName,  pObjectType,  pCommand);
@@ -210,7 +210,7 @@ public class ComplexClearingPkgService {
 
     // Source: complex_clearing_pkg.run_clearing (PROCEDURE) — {FIXTURES_ROOT}/complex_clearing_pkg.sql:453-463
     public void runClearing(java.sql.Date pBatchDate, int pParallelDegree, boolean pDryRun, AtomicReference<String> oSummary, AtomicReference<String> oStatus) {
-        if (gTriggerDepth > 0) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(gTriggerDepth)) ? (Boolean) null : Boolean.valueOf(gTriggerDepth > 0)))) {
             this.logAuditAutonomous(String.valueOf("run_clearing called from trigger context at depth ").concat(String.valueOf(gTriggerDepth)), "WARN");
         }
         oStatus.set("SUCCESS");
@@ -232,6 +232,25 @@ public class ComplexClearingPkgService {
 
     private static String _strOrNull(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    private static Boolean _and3(Boolean a, Boolean b) {
+        if (Boolean.FALSE.equals(a) || Boolean.FALSE.equals(b)) return Boolean.FALSE;
+        if (a == null || b == null) return null;
+        return Boolean.TRUE;
+    }
+
+    private static Boolean _not3(Boolean a) {
+        return a == null ? null : !a;
+    }
+
+    private static String _chr(Object v) {
+        if (v == null) return null;
+        int code;
+        if (v instanceof Number) code = ((Number) v).intValue();
+        else if (v instanceof Character) code = (Character) v;
+        else code = Integer.parseInt(String.valueOf(v).trim());
+        return String.valueOf((char) code);
     }
 
     private static Long _toLong(Object v) {

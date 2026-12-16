@@ -22,18 +22,18 @@ public class Issue44BugsService {
 
     // Source: pkg_issue44_bugs.proc_dynamic_sql_if_else (PROCEDURE) — {FIXTURES_ROOT}/issue_44_if_elsif_goto.sql:56-95
     public void procDynamicSqlIfElse(String pStatus, String pDate, AtomicReference<String> pResult) {
-        Integer vCount = 0;
+        Integer vCount = null;
         String vName = null;
         String vSql = null;
         vSql = "SELECT order_id, order_name FROM t_issue44_orders WHERE 1=1";
-        { Object _val = issue44BugsMapper.selectTIssue44Orders(pStatus,  pDate); if (_val != null) vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); }
-        if (vCount > 0) {
-            vName = _strOrNull(issue44BugsMapper.selectTIssue44Orders_1(pStatus,  pDate));
+        { Object _val = issue44BugsMapper.selectTIssue44Orders(pStatus,  pDate); if (_val != null) { vCount = (_val instanceof Number ? ((Number)_val).intValue() : Integer.parseInt(String.valueOf(_val))); } else { vCount = null; } }
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vCount)) ? (Boolean) null : Boolean.valueOf(vCount > 0)))) {
+            { Object _strResult = issue44BugsMapper.selectTIssue44Orders_1(pStatus,  pDate); vName = (_strResult == null) ? null : String.valueOf(_strResult); }
             pResult.set(String.valueOf(vName));
         } else {
-            if (java.util.Objects.equals(pStatus, "ACTIVE")) {
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(pStatus)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pStatus, "ACTIVE"))))) {
                 pResult.set("NO_ACTIVE_ORDERS");
-            } else if (java.util.Objects.equals(pStatus, "PENDING")) {
+            } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pStatus)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pStatus, "PENDING"))))) {
                 pResult.set("NO_PENDING_ORDERS");
             } else {
                 pResult.set("NO_ORDERS");
@@ -43,7 +43,7 @@ public class Issue44BugsService {
 
     // Source: pkg_issue44_bugs.proc_dynamic_sql_if_elsif (PROCEDURE) — {FIXTURES_ROOT}/issue_44_if_elsif_goto.sql:98-129
     public void procDynamicSqlIfElsif(String pFilter, int pMode, AtomicReference<String> pResult) {
-        Integer vCount = 0;
+        Integer vCount = null;
         String vSql = null;
         vSql = "SELECT COUNT(*) FROM t_issue44_orders WHERE 1=1";
         if (pMode == 1) {
@@ -56,7 +56,7 @@ public class Issue44BugsService {
             vSql = String.valueOf(vSql).concat(String.valueOf(" AND status = 'CLOSED'"));
         }
         if (pFilter != null) {
-            { Object _strResult = issue44BugsMapper.selectTIssue44Orders_2(pFilter,  pMode); if (_strResult != null) { vCount = _toInteger(_strResult); } }
+            { Object _strResult = issue44BugsMapper.selectTIssue44Orders_2(pFilter,  pMode); if (_strResult != null) { vCount = _toInteger(_strResult); } else { vCount = null; } }
             pResult.set(String.valueOf(String.valueOf("FILTERED: ").concat(String.valueOf(String.valueOf(vCount)))));
         } else {
             pResult.set("ALL_MODE");
@@ -65,17 +65,17 @@ public class Issue44BugsService {
 
     // Source: pkg_issue44_bugs.proc_nested_dynamic_if (PROCEDURE) — {FIXTURES_ROOT}/issue_44_if_elsif_goto.sql:132-160
     public void procNestedDynamicIf(String pType, String pSubType, AtomicReference<String> pResult) {
-        java.math.BigDecimal vAmount = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal vAmount = null;
         String vSql = null;
         vSql = "SELECT COALESCE(SUM(amount), 0) FROM t_issue44_orders WHERE 1=1";
-        if (java.util.Objects.equals(pType, "SUMMARY")) {
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pType)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pType, "SUMMARY"))))) {
             vSql = String.valueOf(vSql).concat(String.valueOf(" GROUP BY status"));
         } else {
         }
-        { Object _val = issue44BugsMapper.selectTIssue44Orders_3(pType,  pSubType); if (_val != null) vAmount = (java.math.BigDecimal) _val; }
-        if (vAmount.compareTo(java.math.BigDecimal.valueOf(0)) > 0) {
+        { Object _val = issue44BugsMapper.selectTIssue44Orders_3(pType,  pSubType); if (_val != null) { vAmount = (java.math.BigDecimal) _val; } else { vAmount = null; } }
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(vAmount)) ? (Boolean) null : Boolean.valueOf(vAmount.compareTo(java.math.BigDecimal.valueOf(0)) > 0)))) {
             pResult.set(String.valueOf(String.valueOf("AMOUNT: ").concat(String.valueOf(String.valueOf(vAmount)))));
-        } else if (java.util.Objects.equals(pType, "SUMMARY")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pType)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pType, "SUMMARY"))))) {
             pResult.set("ZERO_SUMMARY");
         } else {
             pResult.set("ZERO");
@@ -85,10 +85,10 @@ public class Issue44BugsService {
     // Source: pkg_issue44_bugs.proc_non_dynamic_if_else (PROCEDURE) — {FIXTURES_ROOT}/issue_44_if_elsif_goto.sql:163-184
     public void procNonDynamicIfElse(String pFlag, AtomicReference<String> pResult) {
         String vName = null;
-        if (java.util.Objects.equals(pFlag, "1")) {
-            vName = _strOrNull(issue44BugsMapper.selectTIssue44Orders_4(pFlag));
+        if (Boolean.TRUE.equals(((java.util.Objects.isNull(pFlag)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pFlag, "1"))))) {
+            { Object _strResult = issue44BugsMapper.selectTIssue44Orders_4(pFlag); vName = (_strResult == null) ? null : String.valueOf(_strResult); }
             pResult.set(String.valueOf(vName));
-        } else if (java.util.Objects.equals(pFlag, "2")) {
+        } else if (Boolean.TRUE.equals(((java.util.Objects.isNull(pFlag)) ? (Boolean) null : Boolean.valueOf(java.util.Objects.equals(pFlag, "2"))))) {
             if (vName == null) {
                 pResult.set("NULL_NAME");
             } else {
@@ -101,12 +101,12 @@ public class Issue44BugsService {
 
     // Source: pkg_issue44_bugs.proc_chained_if_with_concat (PROCEDURE) — {FIXTURES_ROOT}/issue_44_if_elsif_goto.sql:187-217
     public void procChainedIfWithConcat(String pCode, AtomicReference<String> pResult) {
-        Integer vCount = 0;
+        Integer vCount = null;
         String vSql = null;
         vSql = "SELECT COUNT(*) FROM t_issue44_orders WHERE 1=1";
         if (pCode != null) {
-            { Object _strResult = issue44BugsMapper.selectTIssue44Orders_5(pCode); if (_strResult != null) { vCount = _toInteger(_strResult); } }
-            if (vCount > 10) {
+            { Object _strResult = issue44BugsMapper.selectTIssue44Orders_5(pCode); if (_strResult != null) { vCount = _toInteger(_strResult); } else { vCount = null; } }
+            if (Boolean.TRUE.equals(((java.util.Objects.isNull(vCount)) ? (Boolean) null : Boolean.valueOf(vCount > 10)))) {
                 pResult.set(String.valueOf(String.valueOf("MANY: ").concat(String.valueOf(String.valueOf(vCount)))));
             } else {
                 pResult.set(String.valueOf(String.valueOf("FEW: ").concat(String.valueOf(String.valueOf(vCount)))));
@@ -114,10 +114,6 @@ public class Issue44BugsService {
         } else {
             pResult.set("NO_CODE");
         }
-    }
-
-    private static String _strOrNull(Object v) {
-        return v == null ? null : String.valueOf(v);
     }
 
     private static Integer _toInteger(Object v) {

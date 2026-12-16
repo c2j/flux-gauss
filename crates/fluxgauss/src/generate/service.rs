@@ -357,8 +357,20 @@ pub fn write_service_class(
         // comment), so `public static final` stays correct for reads.
         let is_readonly =
             var_info.is_constant || (!written_package_vars.contains(var_name.as_str()) && !externally_shared);
-        let default_val = var_info.default_value.as_deref().unwrap_or_else(|| default_for_type(&var_info.java_type));
-        let coerced_default = coerce_default_value(&var_info.java_type, default_val, None);
+        // Issue #192: with no explicit DEFAULT the initializer must stay
+        // `null` — coercion would resurrect type-zero literals
+        // (BigDecimal.ZERO / 0L / 0) for the implicit default.
+        let coerced_default = match var_info.default_value.as_deref() {
+            Some(d) => coerce_default_value(&var_info.java_type, d, None),
+            None => {
+                let d = default_for_type(&var_info.java_type);
+                if d == "null" {
+                    "null".to_string()
+                } else {
+                    coerce_default_value(&var_info.java_type, d, None)
+                }
+            }
+        };
         let vis = if externally_shared { "public" } else { "private" };
         if is_readonly {
             w.line(&format!("{} static final {} {} = {};", vis, var_info.java_type, field_name, coerced_default));
@@ -541,6 +553,45 @@ pub fn write_service_class(
         w.blank();
         w.line("private static String _strOrNull(Object v) {");
         w.line("    return v == null ? null : String.valueOf(v);");
+        w.line("}");
+    }
+    // Issue #192 round 3: SQL three-valued-logic helpers for AND/OR/NOT in
+    // value position. `Boolean` params autobox primitive operands; NULL
+    // operands stay NULL (FALSE dominates AND, TRUE dominates OR).
+    if all_body.contains("_and3(") {
+        w.blank();
+        w.line("private static Boolean _and3(Boolean a, Boolean b) {");
+        w.line("    if (Boolean.FALSE.equals(a) || Boolean.FALSE.equals(b)) return Boolean.FALSE;");
+        w.line("    if (a == null || b == null) return null;");
+        w.line("    return Boolean.TRUE;");
+        w.line("}");
+    }
+    if all_body.contains("_or3(") {
+        w.blank();
+        w.line("private static Boolean _or3(Boolean a, Boolean b) {");
+        w.line("    if (Boolean.TRUE.equals(a) || Boolean.TRUE.equals(b)) return Boolean.TRUE;");
+        w.line("    if (a == null || b == null) return null;");
+        w.line("    return Boolean.FALSE;");
+        w.line("}");
+    }
+    if all_body.contains("_not3(") {
+        w.blank();
+        w.line("private static Boolean _not3(Boolean a) {");
+        w.line("    return a == null ? null : !a;");
+        w.line("}");
+    }
+    // Issue #192 round 3: CHR must preserve NULL and accept boxed numeric
+    // operands — `(char)(Integer-ternary)` does not compile (unbox+narrow
+    // is not a legal cast chain).
+    if all_body.contains("_chr(") {
+        w.blank();
+        w.line("private static String _chr(Object v) {");
+        w.line("    if (v == null) return null;");
+        w.line("    int code;");
+        w.line("    if (v instanceof Number) code = ((Number) v).intValue();");
+        w.line("    else if (v instanceof Character) code = (Character) v;");
+        w.line("    else code = Integer.parseInt(String.valueOf(v).trim());");
+        w.line("    return String.valueOf((char) code);");
         w.line("}");
     }
     // `substrb` byte semantics: slice the UTF-8 encoding so multi-byte
@@ -921,23 +972,29 @@ fn default_for_type(t: &str) -> &'static str {
     if tl.contains("list<") {
         return "new java.util.ArrayList<>()";
     }
+    // Issue #192: PL/pgSQL variables without an explicit DEFAULT start as
+    // NULL, not zero — numeric scalars therefore default to `null`. Primitive
+    // types cannot hold null and keep their zero literal (they only occur
+    // for synthetic loop counters, which never reach this path). The
+    // primitive check must use the original-case type — `tl` is lowercased
+    // and would match boxed `Long`/`Double`/`Float` too.
     if tl.contains("long") {
-        return "0L";
+        return if t == "long" { "0L" } else { "null" };
     }
     if tl.contains("integer") || tl == "int" {
-        return "0";
+        return if t == "int" { "0" } else { "null" };
     }
     if tl.contains("bigdecimal") {
-        return "java.math.BigDecimal.ZERO";
+        return "null";
     }
     if tl.contains("double") {
-        return "0.0d";
+        return if t == "double" { "0.0d" } else { "null" };
     }
     if tl.contains("float") {
-        return "0.0f";
+        return if t == "float" { "0.0f" } else { "null" };
     }
     if tl.contains("boolean") {
-        return "false";
+        return if t == "boolean" { "false" } else { "null" };
     }
     if tl.starts_with("map<") {
         return "new HashMap<>()";
@@ -1245,6 +1302,12 @@ pub(crate) fn coerce_default_value(
 ) -> String {
     let trimmed = default_val.trim();
     let tl = java_type.to_lowercase();
+    // Issue #192 round 2: an explicit NULL default initialises every type
+    // to Java null — downstream coercers (Long/Integer arms, coerce_for_type)
+    // would otherwise fold the literal "null" back to a zero value.
+    if trimmed.eq_ignore_ascii_case("null") {
+        return "null".to_string();
+    }
     if tl.contains("byte[") || tl.contains("byte []") {
         // `byte[] x = 0` / `= /* TOBEFIX */ 0` do not compile — empty_blob()
         // and friends degrade to an empty array (or null) instead.
@@ -1273,13 +1336,21 @@ pub(crate) fn coerce_default_value(
         if trimmed == "1" {
             return "java.math.BigDecimal.ONE".to_string();
         }
-        if trimmed == "null"
-            || trimmed == "java.math.bigdecimal.zero"
-            || trimmed == "java.math.bigdecimal.one"
-            || trimmed == "\"\""
-            || trimmed == "''"
-        {
+        // Issue #192 round 2: explicit NULL (and Oracle empty-string `''`,
+        // which IS NULL under Oracle compatibility) must initialise to
+        // Java null, not BigDecimal.ZERO — only the literal ZERO/ONE
+        // spellings above keep the zero default.
+        if trimmed.eq_ignore_ascii_case("null") {
+            return "null".to_string();
+        }
+        if trimmed == "\"\"" || trimmed == "''" {
+            return "null".to_string();
+        }
+        if trimmed == "java.math.bigdecimal.zero" {
             return "java.math.BigDecimal.ZERO".to_string();
+        }
+        if trimmed == "java.math.bigdecimal.one" {
+            return "java.math.BigDecimal.ONE".to_string();
         }
         if trimmed.parse::<i64>().is_ok() {
             return format!("java.math.BigDecimal.valueOf({})", crate::expr::java_int_lit(trimmed));
@@ -1322,15 +1393,25 @@ pub(crate) fn coerce_default_value(
         return "null".to_string();
     }
     if tl.contains("long") {
-        if trimmed == "\"\"" || trimmed == "''" || trimmed.is_empty() {
+        // Oracle empty string is NULL; an absent default keeps the zero
+        // literal (issue #192 round 2).
+        if trimmed == "\"\"" || trimmed == "''" {
+            return "null".to_string();
+        }
+        if trimmed.is_empty() {
             return "0L".to_string();
         }
         if trimmed.parse::<i64>().is_ok() && !trimmed.ends_with('l') && !trimmed.ends_with('L') {
             return format!("{}L", trimmed);
         }
     }
-    if (tl.contains("integer") || tl == "int") && (trimmed == "\"\"" || trimmed == "''" || trimmed.is_empty()) {
-        return "0".to_string();
+    if tl.contains("integer") || tl == "int" {
+        if trimmed == "\"\"" || trimmed == "''" {
+            return "null".to_string();
+        }
+        if trimmed.is_empty() {
+            return "0".to_string();
+        }
     }
     if tl.contains("double")
         && trimmed.parse::<f64>().is_ok()
@@ -1401,6 +1482,15 @@ pub(crate) fn should_stub_procedure(proc: &crate::types::ProcedureInfo, _object_
 
     let has_goto = lines.iter().any(|l| l.trim().starts_with("// GOTO "));
     if has_goto {
+        return true;
+    }
+
+    // Query-form PERFORM (`PERFORM 1 FROM t WHERE ...`) lowers to a comment
+    // only — the query never runs and FOUND is never set, so downstream
+    // `IF NOT FOUND` branches take the wrong path. Stub rather than emit
+    // silently-wrong control flow.
+    let has_unresolved_perform = lines.iter().any(|l| l.trim().starts_with("// PERFORM"));
+    if has_unresolved_perform {
         return true;
     }
 
@@ -2445,12 +2535,20 @@ fn build_service_method(
                         inner_type, var_java, seed
                     ));
                 } else {
-                    let default_val = proc
-                        .local_var_defaults
-                        .get(&var_name.to_lowercase())
-                        .cloned()
-                        .unwrap_or_else(|| default_for_type(var_type).to_string());
-                    let coerced = coerce_default_value(var_type, &default_val, Some(proc));
+                    // Issue #192: locals without an explicit DEFAULT start as
+                    // NULL — `default_for_type` yields `null` for numeric
+                    // scalars and it must not be coerced back to a zero literal.
+                    let coerced = match proc.local_var_defaults.get(&var_name.to_lowercase()) {
+                        Some(d) => coerce_default_value(var_type, d, Some(proc)),
+                        None => {
+                            let d = default_for_type(var_type);
+                            if d == "null" {
+                                "null".to_string()
+                            } else {
+                                coerce_default_value(var_type, d, Some(proc))
+                            }
+                        }
+                    };
                     let is_object_used_as_map = var_type == "Object"
                         && proc.java_logic_lines.iter().any(|l| {
                             l.contains(&format!("((java.util.Map<String, Object>) {}).put(", var_java))
@@ -4658,5 +4756,57 @@ mod tests {
             std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/BrkService.java")).unwrap();
         assert!(content.contains("[TRANSACTION_BOUNDARY: unsegmented]"), "{}", content);
         assert!(!content.contains("// COMMIT → tx segment"), "{}", content);
+    }
+
+    #[test]
+    fn test_issue192_numeric_locals_without_default_init_null() {
+        // Issue #192: PL/pgSQL variables without an explicit DEFAULT start as
+        // NULL — `v_x number;` must emit `= null`, not BigDecimal.ZERO / 0L / 0.
+        // Explicit DEFAULT initializers must be preserved.
+        let mut proc = make_proc("f");
+        proc.local_vars.insert("v_x".into(), "java.math.BigDecimal".into());
+        proc.local_vars.insert("v_n".into(), "Long".into());
+        proc.local_vars.insert("v_i".into(), "Integer".into());
+        proc.local_vars.insert("v_d".into(), "Double".into());
+        proc.local_vars.insert("v_s".into(), "String".into());
+        proc.local_vars.insert("v_k".into(), "java.math.BigDecimal".into());
+        proc.local_var_defaults.insert("v_k".into(), "42".into());
+        proc.local_vars.insert("v_z".into(), "java.math.BigDecimal".into());
+        proc.local_vars.insert("v_zn".into(), "Long".into());
+        // Explicit `:= NULL` / `DEFAULT NULL` must also initialise to null —
+        // previously coerce_default_value folded the literal "null" back to
+        // BigDecimal.ZERO / 0L (issue #192 round 2).
+        proc.local_var_defaults.insert("v_z".into(), "null".into());
+        proc.local_var_defaults.insert("v_zn".into(), "null".into());
+        let mut pkg = make_pkg("pkg_t", vec![proc]);
+        let dir = tempfile::tempdir().unwrap();
+        write_service_class(
+            dir.path(),
+            &mut pkg,
+            "com.example.demo",
+            &Default::default(),
+            &Default::default(),
+            encoding_rs::UTF_8,
+            false,
+            "segment",
+        )
+        .unwrap();
+        let content =
+            std::fs::read_to_string(dir.path().join("src/main/java/com/example/demo/service/TService.java")).unwrap();
+        assert!(content.contains("java.math.BigDecimal vX = null;"), "{}", content);
+        assert!(content.contains("Long vN = null;"), "{}", content);
+        assert!(content.contains("Integer vI = null;"), "{}", content);
+        assert!(content.contains("Double vD = null;"), "{}", content);
+        assert!(!content.contains("vX = java.math.BigDecimal.ZERO"), "{}", content);
+        assert!(!content.contains("vN = 0L"), "{}", content);
+        assert!(!content.contains("vI = 0;"), "{}", content);
+        // Explicit DEFAULT survives: `v_k number := 42` keeps its initializer.
+        assert!(!content.contains("java.math.BigDecimal vK = null;"), "explicit DEFAULT must be kept:\n{}", content);
+        // Explicit NULL default: `v_z number := NULL` / `v_zn number := NULL`
+        // must emit `= null`, not BigDecimal.ZERO / 0L.
+        assert!(content.contains("java.math.BigDecimal vZ = null;"), "explicit NULL must init null:\n{}", content);
+        assert!(content.contains("Long vZn = null;"), "explicit NULL must init null:\n{}", content);
+        assert!(!content.contains("vZ = java.math.BigDecimal.ZERO"), "{}", content);
+        assert!(!content.contains("vZn = 0L"), "{}", content);
     }
 }

@@ -22,8 +22,8 @@ public class Issue180riService {
     // Source: pkg_issue180ri.prc_retn_into (PROCEDURE) — {FIXTURES_ROOT}/issue_180_returning_into.sql:19-31
     @Transactional
     public void prcRetnInto(long pInstNum, AtomicReference<Long> pGroupId) {
-        Long vCnt = ((Number)(0L)).longValue();
+        Long vCnt = null;
         issue180riMapper.updateDatRetnSrc(pInstNum,  pGroupId.get());
-        { Object _val = issue180riMapper.selectDatRetnSrc(pInstNum,  pGroupId.get()); if (_val != null) vCnt = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); }
+        { Object _val = issue180riMapper.selectDatRetnSrc(pInstNum,  pGroupId.get()); if (_val != null) { vCnt = (_val instanceof Number ? ((Number)_val).longValue() : Long.parseLong(String.valueOf(_val))); } else { vCnt = null; } }
     }
 }

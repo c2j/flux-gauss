@@ -25,13 +25,17 @@ public class Issue56ReturnHandlerService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data());
+            { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
             pResult.set(String.valueOf(vData));
         } catch (BusinessException __e1) { // no_data_found
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
             pResult.set("not_found");
             return;
+        } catch (Exception __e2) {
+            __SQLERRM__ = __e2.getMessage();
+            __SQLCODE__ = -1;
+            // UNREACHABLE: pResult.set("error");
         }
     }
 
@@ -42,7 +46,7 @@ public class Issue56ReturnHandlerService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_1());
+            { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data_1(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
             if (vData == null) {
                 vData = "default";
             }
@@ -51,7 +55,7 @@ public class Issue56ReturnHandlerService {
             __SQLERRM__ = __e1.getMessage();
             __SQLCODE__ = -1;
             try {
-                vTmp = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_2());
+                { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data_2(); vTmp = (_strResult == null) ? null : String.valueOf(_strResult); }
                 pResult.set(String.valueOf(vTmp));
             } catch (Exception __e2) {
                 __SQLERRM__ = __e2.getMessage();
@@ -59,6 +63,10 @@ public class Issue56ReturnHandlerService {
                 pResult.set("nested_fallback_failed");
             }
             return;
+        } catch (Exception __e3) {
+            __SQLERRM__ = __e3.getMessage();
+            __SQLCODE__ = -1;
+            // UNREACHABLE: pResult.set("outer_error");
         }
     }
 
@@ -68,17 +76,32 @@ public class Issue56ReturnHandlerService {
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
         try {
-            vData = _strOrNull(issue56ReturnHandlerMapper.selectTIssue56Data_3());
+            { Object _strResult = issue56ReturnHandlerMapper.selectTIssue56Data_3(); vData = (_strResult == null) ? null : String.valueOf(_strResult); }
             pResult.set(String.valueOf(vData));
-        } catch (BusinessException __e1) { // no_data_found
-            __SQLERRM__ = __e1.getMessage();
+        } catch (BusinessException __e1) { // no_data_found; too_many_rows
+            if ("no_data_found".equalsIgnoreCase(__e1.getPlName()) || "no_data_found".equalsIgnoreCase(__e1.getMessage())) {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                pResult.set("not_found");
+                return;
+            }
+            else if ("too_many_rows".equalsIgnoreCase(__e1.getPlName()) || "too_many_rows".equalsIgnoreCase(__e1.getMessage())) {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                pResult.set("too_many");
+                return;
+            }
+            else {
+                __SQLERRM__ = __e1.getMessage();
+                __SQLCODE__ = -1;
+                pResult.set("error");
+                return;
+            }
+        } catch (Exception __e2) {
+            __SQLERRM__ = __e2.getMessage();
             __SQLCODE__ = -1;
-            pResult.set("not_found");
+            pResult.set("error");
             return;
         }
-    }
-
-    private static String _strOrNull(Object v) {
-        return v == null ? null : String.valueOf(v);
     }
 }

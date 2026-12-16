@@ -32,6 +32,9 @@ public class Issue63RetService {
             if (_row != null) {
                 vMarketPrice = (_row.get("v_market_price") instanceof String ? (String) _row.get("v_market_price") : _row.get("v_market_price") != null ? String.valueOf(_row.get("v_market_price")) : null);
                 vBonusValue = (_row.get("v_bonus_value") instanceof String ? (String) _row.get("v_bonus_value") : _row.get("v_bonus_value") != null ? String.valueOf(_row.get("v_bonus_value")) : null);
+            } else {
+                vMarketPrice = null;
+                vBonusValue = null;
             }
         } catch (Exception __e1) {
             __SQLERRM__ = __e1.getMessage();
@@ -53,7 +56,7 @@ public class Issue63RetService {
     // Source: pkg_issue63_ret.fnc_get_price_num (FUNCTION) — {FIXTURES_ROOT}/issue_63_varchar2_return.sql:65-72
     public Long fncGetPriceNum(String pIId) {
         Long vTotal = 0L;
-        vTotal = (vTotal != null ? vTotal : 0L) + 1;
+        vTotal = ((java.util.Objects.isNull(vTotal != null ? vTotal : 0L)) ? null : (((vTotal != null ? vTotal : 0L) + 1)));
         return ((Number)((vTotal != null ? vTotal : 0L))).longValue();
     }
 }

@@ -23,9 +23,9 @@ public class Issue144ServicetestArgtypesService {
     // Source: issue_144_servicetest_argtypes.prc_argtypes_defaults (PROCEDURE) — {FIXTURES_ROOT}/issue_144_servicetest_argtypes.sql:25-44
     @Transactional
     public void prcArgtypesDefaults(int pCnt, long pParDay, long pParKind, long pRate, double pAmt, java.math.BigDecimal pDec, String pFlag, AtomicReference<String> pResult) {
+        Long vCnt = null;
         String __SQLERRM__ = "";
         int __SQLCODE__ = 0;
-        Long vCnt = ((Number)(0L)).longValue();
         try {
             vCnt = pCnt + pParDay + pParKind;
             issue144ServicetestArgtypesMapper.insertTIssue144Argtypes(pCnt,  pParDay,  pParKind,  pRate,  pAmt,  pDec,  pFlag,  vCnt);

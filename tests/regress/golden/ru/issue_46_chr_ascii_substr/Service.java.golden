@@ -21,12 +21,12 @@ public class Issue46FunctionsService {
 
     // Source: pkg_issue46_functions.proc_convert_trade_code (PROCEDURE) — {FIXTURES_ROOT}/issue_46_chr_ascii_substr.sql:61-76
     public void procConvertTradeCode(String pZqdm, AtomicReference<String> pResult) {
-        Integer vChar1 = 0;
-        Integer vChar2 = 0;
+        Integer vChar1 = null;
+        Integer vChar2 = null;
         String vChr = null;
         vChar1 = (int)(((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (5) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (5) - 1) + (1)))).charAt(0);
         vChar2 = (int)(((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (6) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (6) - 1) + (1)))).charAt(0);
-        vChr = String.valueOf(String.valueOf((char)(vChar1 + 48))).concat(String.valueOf((((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1) + (1))))));
+        vChr = String.valueOf(_chr(((java.util.Objects.isNull(vChar1)) ? null : (vChar1 + 48)))).concat(String.valueOf((((1)) <= 0 ? null : String.valueOf(pZqdm).substring(Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1)), Math.min(String.valueOf(pZqdm).length(), Math.max(0, (7) - 1) + (1))))));
         pResult.set(String.valueOf(vChr));
     }
 
@@ -37,26 +37,51 @@ public class Issue46FunctionsService {
 
     // Source: pkg_issue46_functions.proc_get_char (PROCEDURE) — {FIXTURES_ROOT}/issue_46_chr_ascii_substr.sql:96-103
     public void procGetChar(int pAsciiCode, AtomicReference<String> pChar) {
-        pChar.set(String.valueOf(String.valueOf((char)(pAsciiCode))));
+        pChar.set(String.valueOf(_chr(pAsciiCode)));
     }
 
     // Source: pkg_issue46_functions.proc_substr_mixed (PROCEDURE) — {FIXTURES_ROOT}/issue_46_chr_ascii_substr.sql:110-120
     public void procSubstrMixed(String pText, String pStart, String pLen, AtomicReference<String> pResult) {
-        pResult.set(String.valueOf((((pLen)) <= 0 ? null : String.valueOf(pText).substring(Math.min(String.valueOf(pText).length(), Math.max(0, (pStart) - 1)), Math.min(String.valueOf(pText).length(), Math.max(0, (pStart) - 1) + (pLen))))));
+        pResult.set(String.valueOf(((java.util.Objects.isNull(pStart) || java.util.Objects.isNull(pLen)) ? null : (((_toInteger(pLen)) <= 0 ? null : String.valueOf(pText).substring(Math.min(String.valueOf(pText).length(), Math.max(0, _toInteger(pStart) - 1)), Math.min(String.valueOf(pText).length(), Math.max(0, _toInteger(pStart) - 1) + _toInteger(pLen))))))));
     }
 
     // Source: pkg_issue46_functions.proc_range_mapping (PROCEDURE) — {FIXTURES_ROOT}/issue_46_chr_ascii_substr.sql:126-143
     public void procRangeMapping(String pInput, AtomicReference<String> pResult) {
-        Integer vNum = 0;
+        Integer vNum = null;
         vNum = (int)(((1)) <= 0 ? null : String.valueOf(pInput).substring(Math.min(String.valueOf(pInput).length(), Math.max(0, (1) - 1)), Math.min(String.valueOf(pInput).length(), Math.max(0, (1) - 1) + (1)))).charAt(0);
-        if ((vNum >= 49 && vNum <= 57)) {
-            pResult.set(String.valueOf(String.valueOf((char)(vNum + 16))));
-        } else if ((vNum >= 65 && vNum <= 74)) {
-            pResult.set(String.valueOf(String.valueOf((char)(vNum - 16))));
-        } else if ((vNum >= 75 && vNum <= 84)) {
-            pResult.set(String.valueOf(String.valueOf((char)(vNum - 30))));
+        if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum >= 49)), ((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum <= 57))))) {
+            pResult.set(String.valueOf(_chr(((java.util.Objects.isNull(vNum)) ? null : (vNum + 16)))));
+        } else if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum >= 65)), ((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum <= 74))))) {
+            pResult.set(String.valueOf(_chr(((java.util.Objects.isNull(vNum)) ? null : (vNum - 16)))));
+        } else if (Boolean.TRUE.equals(_and3(((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum >= 75)), ((java.util.Objects.isNull(vNum)) ? (Boolean) null : Boolean.valueOf(vNum <= 84))))) {
+            pResult.set(String.valueOf(_chr(((java.util.Objects.isNull(vNum)) ? null : (vNum - 30)))));
         } else {
-            pResult.set(String.valueOf(String.valueOf((char)(vNum))));
+            pResult.set(String.valueOf(_chr(vNum)));
         }
+    }
+
+    private static Boolean _and3(Boolean a, Boolean b) {
+        if (Boolean.FALSE.equals(a) || Boolean.FALSE.equals(b)) return Boolean.FALSE;
+        if (a == null || b == null) return null;
+        return Boolean.TRUE;
+    }
+
+    private static String _chr(Object v) {
+        if (v == null) return null;
+        int code;
+        if (v instanceof Number) code = ((Number) v).intValue();
+        else if (v instanceof Character) code = (Character) v;
+        else code = Integer.parseInt(String.valueOf(v).trim());
+        return String.valueOf((char) code);
+    }
+
+    private static Integer _toInteger(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof Character) return (int) ((Character) v);
+        String _s = String.valueOf(v);
+        if (_s.isEmpty() || "null".equals(_s)) return null;
+        try { return Integer.parseInt(_s.trim()); }
+        catch (NumberFormatException e) { throw new BusinessException("INVALID_NUMBER: cannot parse Integer from '" + _s + "'", e); }
     }
 }

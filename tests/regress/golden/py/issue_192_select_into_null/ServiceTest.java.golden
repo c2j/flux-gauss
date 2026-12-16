@@ -1,0 +1,73 @@
+package com.example.demo.service;
+
+import com.example.demo.exception.BusinessException;
+import com.example.demo.mapper.Issue192SelectIntoNullMapper;
+import com.example.demo.service.Issue192SelectIntoNullService;
+import java.math.BigDecimal;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class Issue192SelectIntoNullServiceTest {
+
+    @Mock
+    private Issue192SelectIntoNullMapper issue192SelectIntoNullMapper;
+
+    @InjectMocks
+    private Issue192SelectIntoNullService service;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_fncProbe_success() {
+        java.math.BigDecimal pAmt = new java.math.BigDecimal("99.99");
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.TEN);
+        when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(999);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("1");
+        var result = service.fncProbe(pAmt);
+        assertNotNull(result);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcFlags_success() {
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.TEN);
+        when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(999);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("1");
+        service.prcFlags();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGuard_throwsBusinessException() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(false, "auto-generated error test requires domain-specific test data");
+        java.math.BigDecimal pId = new java.math.BigDecimal("99.99");
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.ZERO);
+        when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(0);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("");
+        assertThrows(BusinessException.class, () -> {
+            service.prcGuard(pId);
+        });
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void test_prcGuard_success() {
+        java.math.BigDecimal pId = new java.math.BigDecimal("99.99");
+        var _rowTmpl = new java.util.HashMap<String,Object>();
+        when(issue192SelectIntoNullMapper.selectAcct(any())).thenReturn(java.math.BigDecimal.TEN);
+        when(issue192SelectIntoNullMapper.selectPrcFlags()).thenReturn(999);
+        when(issue192SelectIntoNullMapper.selectEmp(any())).thenReturn("1");
+        service.prcGuard(pId);
+    }
+}

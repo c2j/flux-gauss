@@ -1,0 +1,14 @@
+package com.example.demo.mapper;
+
+import org.apache.ibatis.annotations.*;
+
+@Mapper
+public interface Issue192Mapper {
+
+    // {FIXTURES_ROOT}/issue_192_select_into_null.sql:14 — pkg_issue192.fnc_probe
+    Long selectAcct(@Param("pAmt") Long pAmt);
+    // {FIXTURES_ROOT}/issue_192_select_into_null.sql:40 — pkg_issue192.prc_flags
+    Integer selectSysDummy();
+    // {FIXTURES_ROOT}/issue_192_select_into_null.sql:52 — pkg_issue192.prc_guard
+    String selectEmp(@Param("pId") Long pId);
+}

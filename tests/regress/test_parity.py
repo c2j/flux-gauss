@@ -50,6 +50,11 @@ PARITY_FIXTURES = [
     "issue_144_boxed_num_compare.sql",
     "issue_144_inout_modes.sql",
     "issue_144_cross_type_out.sql",
+    # issue #192 r3: parity asserts service-class sets + cross-call counts
+    # only — the Python engine still emits the pre-#192 semantics
+    # (BigDecimal.ZERO init / NULL→ZERO coercion), tracked by #194;
+    # generated-code equality is NOT asserted here.
+    "issue_192_select_into_null.sql",
 ]
 
 MULTI_PACKAGE_FIXTURES = [

@@ -35,5 +35,32 @@
 #                `__fluxgauss_unresolved_table_name__` 未解析占位符 ——
 #                文本差异 +2 属预期改善（py 分支修复 REPLACE-token 泄漏，
 #                见 #182），非回归；待 Rust 引擎同步该建模后回落。
+#   1779 → 1806  PR#193（issue #192 SELECT INTO / PL 变量 NULL 语义三轮）：
+#                ru 侧按 openGauss 语义修正后与 py（仍旧语义，follow-up
+#                issue 跟踪）产生预期文本分歧。逐 fixture 归因（本地
+#                macOS ogsql 0.11.0 口径，基线 commit 6d974ad → head）：
+#                  issue_144_boxed_num_compare  +4  可空 BigDecimal/装箱
+#                    比较改发 `? null :`/`Boolean.TRUE.equals` 三值形态
+#                  issue_144_cmp_3vl            +4  同上（3VL 比较守卫）
+#                  issue_144_compareto_num      +8  compareTo/排序比较对
+#                    可空操作数发射 isNull→(Boolean) null 守卫三元
+#                  issue_144_testgen_domain    +11  `= null` 声明初始化、
+#                    SELECT INTO 零行 else-置 null、条件边界
+#                    `Boolean.TRUE.equals` 包装（py 均无对应产出）
+#                其余 20 个 fixture +0/-0。本 PR 三轮（AND/OR/NOT 值上下文
+#                `_and3`/`_or3`/`_not3`、CHR→`_chr`、SUBSTR/集合下标
+#                null 守卫）在本语料上对 diff_lines 净增量为 0 ——
+#                `_and3`/`_or3` 仅在操作数可空时发射，可证非空操作数
+#                保持 `&&`/`||`。
+#                测量口径：本地 1761 → 1788（+27）；CI（ubuntu + ogsql@main
+#                zigbuild）实测 round-2 head 1806，本地同点 1788，parser
+#                版本口径差 +18 与既往记录一致 → CI 预期 1806。
+#                py 侧语义对齐属 follow-up issue #194（Python 引擎仍发射
+#                BigDecimal.ZERO 初始化与 NULL→ZERO 强转）。
+#                三轮补充：ru 侧 `BusinessException` 新增 plName 字段/
+#                构造器/getPlName（多 WHEN 命名异常单 catch 分发需要），
+#                converter/flux_gauss.py 模板同步发射同一文件内容，
+#                各 fixture 该文件 diff_lines 净增量 0（本地复测
+#                1788，与 round-2 head 一致）。
 #
-1779
+1806
